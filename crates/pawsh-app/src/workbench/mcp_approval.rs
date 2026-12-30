@@ -523,7 +523,7 @@ mod tests {
         })
         .expect("check no modal when disabled");
 
-        // 2. Enable via Preferences -> Workspace & Window action
+        // 2. Enable via Core MCP toggle action (Preferences -> AI & Agents)
         cx.update_window(win.into(), |view, window, cx| {
             let wb = view.downcast::<PawshWorkbench>().expect("wb");
             wb.update(cx, |wb, cx| {

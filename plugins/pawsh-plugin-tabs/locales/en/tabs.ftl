@@ -2,6 +2,7 @@
 
 # Settings tab & metadata
 tabs-settings-tab_label = Tabs
+tabs-settings-tab_description = Configure tab bar animations, unfocused activity hints, and default session watermarks.
 tabs-settings-section-hints = Unfocused Tab Activity Hints
 tabs-settings-hints-title = Update Hint Style
 tabs-settings-hints-off = Off
@@ -9,10 +10,6 @@ tabs-settings-hints-dot = Dot
 tabs-settings-hints-ring = Ring
 tabs-settings-hints-badge = Badge
 tabs-settings-section-behavior = Tab Bar & Animations
-tabs-settings-active_sessions_display-title = Active Sessions Location
-tabs-settings-active_sessions_display-top_tab = Top Tab Bar
-tabs-settings-active_sessions_display-left_list = Left Sidebar
-tabs-settings-active_sessions_display-both = Both
 tabs-settings-animate_tabs-title = Smooth Tab Animations
 tabs-settings-compact_pinned-title = Compact Pinned Tabs
 tabs-settings-show_sidebar_btn-title = Titlebar Tab Tree Button

@@ -397,6 +397,47 @@ impl CloudSyncUiPlugin {
         view.settings_open && view.active_settings_tab == Some(TAB_CLOUD_SYNC)
     }
 
+    fn focused_settings_field_is_active(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if !Self::is_settings_tab_active(view) {
+            return false;
+        }
+        let Some(focused) = self.coordinator.inner.read().inputs.focused else {
+            return false;
+        };
+        let Some(field_sub) = focused.settings_sub_section() else {
+            return false;
+        };
+        match view.active_settings_sub_section {
+            Some(active_sub) => active_sub == field_sub,
+            None => true,
+        }
+    }
+
+    fn capture_settings_snapshot(&self) -> settings::SettingsRenderSnapshot {
+        let st = self.coordinator.inner.read();
+        let team_unlocked_ids: BTreeSet<String> = st.team_passphrases.keys().cloned().collect();
+        settings::SettingsRenderSnapshot {
+            config: st.config.clone(),
+            inputs: st.inputs.clone(),
+            status: st.status.clone(),
+            status_notice: st.status_notice.clone(),
+            unlocked: st.is_unlocked(),
+            has_vault_on_disk: st.has_encrypted_vault_on_disk_cached(),
+            has_sealed_session_secrets: st.sealed_session_secrets.is_some(),
+            has_ram_secrets: !st.secrets.is_empty(),
+            secrets_dirty: st.has_unsaved_secrets_cached(),
+            saved_secret_hints: st.saved_secret_hints.clone(),
+            has_active_conflict: st.active_conflict.is_some(),
+            personal_history_count: st.personal_history_count(),
+            discovered_contributors: st.discovered_contributors(),
+            personal_scope_statuses: st.personal_scope_statuses.clone(),
+            team_unlocked_ids,
+            team_statuses: st.team_statuses.clone(),
+            team_synced_items: st.team_synced_items.clone(),
+            active_team_unlock_id: st.active_team_unlock_id.clone(),
+        }
+    }
+
     fn is_our_overlay_active(view: &WorkspaceRenderView<'_>) -> bool {
         view.active_overlay.is_some_and(|id| {
             matches!(
@@ -1059,7 +1100,7 @@ impl UiPlugin for CloudSyncUiPlugin {
         if Self::is_our_overlay_active(view) {
             return true;
         }
-        Self::is_settings_tab_active(view) && self.coordinator.inner.read().inputs.focused.is_some()
+        self.focused_settings_field_is_active(view)
     }
 
     fn on_activate(
@@ -1162,7 +1203,7 @@ impl UiPlugin for CloudSyncUiPlugin {
             return None;
         }
         let our_overlay = Self::is_our_overlay_active(view);
-        if !our_overlay && !Self::is_settings_tab_active(view) {
+        if !our_overlay && !self.focused_settings_field_is_active(view) {
             return None;
         }
         self.coordinator.sync_services(view.services);
@@ -1226,7 +1267,7 @@ impl UiPlugin for CloudSyncUiPlugin {
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
         if !self.coordinator.inner.read().active
-            || (!Self::is_our_overlay_active(view) && !Self::is_settings_tab_active(view))
+            || (!Self::is_our_overlay_active(view) && !self.focused_settings_field_is_active(view))
         {
             return None;
         }
@@ -1247,7 +1288,7 @@ impl UiPlugin for CloudSyncUiPlugin {
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
         if !self.coordinator.inner.read().active
-            || (!Self::is_our_overlay_active(view) && !Self::is_settings_tab_active(view))
+            || (!Self::is_our_overlay_active(view) && !self.focused_settings_field_is_active(view))
         {
             return None;
         }
@@ -1402,74 +1443,172 @@ impl UiPlugin for CloudSyncUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        (tab_id == TAB_CLOUD_SYNC).then(|| i18n::CloudSyncKey::TabDescription.key().to_string())
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<pawsh_plugin_api::SettingsSubSectionDescriptor> {
+        if tab_id != TAB_CLOUD_SYNC || !self.coordinator.inner.read().active {
+            return Vec::new();
+        }
+        let snap = self.capture_settings_snapshot();
+        settings::build_settings_sub_sections(&snap, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_CLOUD_SYNC || !self.coordinator.inner.read().active {
+            return None;
+        }
+        self.coordinator.sync_services(view.services);
+        self.attach_sink(sink);
+        if !self
+            .coordinator
+            .inner
+            .read()
+            .history_stores
+            .contains_key(PERSONAL_VAULT_ID)
+        {
+            self.coordinator.ensure_history_store_async(
+                PERSONAL_VAULT_ID.to_string(),
+                PERSONAL_NAMESPACE.to_string(),
+            );
+        }
+        let snap = self.capture_settings_snapshot();
+        Some(settings::render_settings_overview_header(&snap, view, sink))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_CLOUD_SYNC || !self.coordinator.inner.read().active {
+            return None;
+        }
+        self.coordinator.sync_services(view.services);
+        self.attach_sink(sink);
+        if !self
+            .coordinator
+            .inner
+            .read()
+            .history_stores
+            .contains_key(PERSONAL_VAULT_ID)
+        {
+            self.coordinator.ensure_history_store_async(
+                PERSONAL_VAULT_ID.to_string(),
+                PERSONAL_NAMESPACE.to_string(),
+            );
+        }
+        let snap = self.capture_settings_snapshot();
+        settings::render_settings_sub_section(sub_section_id, &snap, view, sink)
+    }
+
+    fn clear_settings_input_focus(&mut self) {
+        let mut st = self.coordinator.inner.write();
+        if st
+            .inputs
+            .focused
+            .is_some_and(CloudSyncInputFocus::is_settings_field)
+        {
+            st.inputs.focused = None;
+        }
+    }
+
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         use i18n::CloudSyncKey as K;
+        use settings::{SUB_ENCRYPTION, SUB_HISTORY_TEAMS, SUB_PROVIDER, SUB_SCOPES};
         vec![
-            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionProvider.key()).with_keywords([
-                K::ProviderGithubGist.key(),
-                K::ProviderWebDav.key(),
-                K::ProviderS3.key(),
-                K::ProviderFolder.key(),
-                K::FieldGithubPat.key(),
-                K::FieldGistId.key(),
-                K::FieldWebDavUrl.key(),
-                K::FieldS3Endpoint.key(),
-                K::FieldS3Bucket.key(),
-                K::FieldS3Region.key(),
-                K::ToggleS3PathStyle.key(),
-                K::ToggleAllowHttp.key(),
-                K::FieldFolderPath.key(),
-                "gist",
-                "webdav",
-                "s3",
-                "backup",
-            ]),
-            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionEncryption.key()).with_keywords([
-                K::FieldPassphrase.key(),
-                K::FieldCipher.key(),
-                K::FieldKdfProfile.key(),
-                K::ToggleRememberCreds.key(),
-                "argon2",
-                "aes",
-                "e2ee",
-                "encrypt",
-            ]),
-            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionScopes.key()).with_keywords([
-                K::ScopeCore.key(),
-                K::ScopeAppearance.key(),
-                K::ScopePlugins.key(),
-                K::ScopeHosts.key(),
-                K::ScopeKeybindings.key(),
-                K::ScopeLaunchConfigs.key(),
-                K::ScopeRunbooks.key(),
-                K::ScopeHistory.key(),
-                K::ToggleAutoSync.key(),
-                K::FieldAutoSyncInterval.key(),
-                "hosts",
-                "keybindings",
-                "launch configs",
-                "runbooks",
-                "command history",
-                "debounce",
-            ]),
-            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionVault.key()).with_keywords([
-                K::ScopeEncryptedVault.key(),
-                K::ScopeVaultSshCreds.key(),
-                K::ScopeVaultSshKeys.key(),
-                K::ScopeVaultPluginScopes.key(),
-            ]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionProvider.key())
+                .with_anchor(SUB_PROVIDER)
+                .with_keywords([
+                    K::ProviderGithubGist.key(),
+                    K::ProviderWebDav.key(),
+                    K::ProviderS3.key(),
+                    K::ProviderFolder.key(),
+                    K::FieldGithubPat.key(),
+                    K::FieldGistId.key(),
+                    K::FieldWebDavUrl.key(),
+                    K::FieldS3Endpoint.key(),
+                    K::FieldS3Bucket.key(),
+                    K::FieldS3Region.key(),
+                    K::ToggleS3PathStyle.key(),
+                    K::ToggleAllowHttp.key(),
+                    K::FieldFolderPath.key(),
+                    "gist",
+                    "webdav",
+                    "s3",
+                    "backup",
+                ]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionEncryption.key())
+                .with_anchor(SUB_ENCRYPTION)
+                .with_keywords([
+                    K::FieldPassphrase.key(),
+                    K::FieldCipher.key(),
+                    K::FieldKdfProfile.key(),
+                    K::ToggleRememberCreds.key(),
+                    "argon2",
+                    "aes",
+                    "e2ee",
+                    "encrypt",
+                ]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionScopes.key())
+                .with_anchor(SUB_SCOPES)
+                .with_keywords([
+                    K::ScopeCore.key(),
+                    K::ScopeAppearance.key(),
+                    K::ScopePlugins.key(),
+                    K::ScopeHosts.key(),
+                    K::ScopeKeybindings.key(),
+                    K::ScopeLaunchConfigs.key(),
+                    K::ScopeRunbooks.key(),
+                    K::ScopeHistory.key(),
+                    K::ToggleAutoSync.key(),
+                    K::FieldAutoSyncInterval.key(),
+                    "hosts",
+                    "keybindings",
+                    "launch configs",
+                    "runbooks",
+                    "command history",
+                    "debounce",
+                ]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionVault.key())
+                .with_anchor(SUB_SCOPES)
+                .with_keywords([
+                    K::ScopeEncryptedVault.key(),
+                    K::ScopeVaultSshCreds.key(),
+                    K::ScopeVaultSshKeys.key(),
+                    K::ScopeVaultPluginScopes.key(),
+                ]),
             SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionHistory.key())
+                .with_anchor(SUB_HISTORY_TEAMS)
                 .with_keywords([K::ActionOpenHistory.key(), K::ActionCreateCheckpoint.key()]),
-            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionTeamVaults.key()).with_keywords([
-                K::TeamSecurityAuditBtn.key(),
-                K::TeamSigningSection.key(),
-                K::TeamAuditSection.key(),
-                "team",
-                "shared vault",
-                "ed25519",
-                "audit",
-                "revoke",
-            ]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionTeamVaults.key())
+                .with_anchor(SUB_HISTORY_TEAMS)
+                .with_keywords([
+                    K::TeamSecurityAuditBtn.key(),
+                    K::TeamSigningSection.key(),
+                    K::TeamAuditSection.key(),
+                    "team",
+                    "shared vault",
+                    "ed25519",
+                    "audit",
+                    "revoke",
+                ]),
         ]
     }
 
@@ -1498,30 +1637,7 @@ impl UiPlugin for CloudSyncUiPlugin {
             );
         }
 
-        let snap = {
-            let st = self.coordinator.inner.read();
-            let team_unlocked_ids: BTreeSet<String> = st.team_passphrases.keys().cloned().collect();
-            settings::SettingsRenderSnapshot {
-                config: st.config.clone(),
-                inputs: st.inputs.clone(),
-                status: st.status.clone(),
-                status_notice: st.status_notice.clone(),
-                unlocked: st.is_unlocked(),
-                has_vault_on_disk: st.has_encrypted_vault_on_disk_cached(),
-                has_sealed_session_secrets: st.sealed_session_secrets.is_some(),
-                has_ram_secrets: !st.secrets.is_empty(),
-                secrets_dirty: st.has_unsaved_secrets_cached(),
-                saved_secret_hints: st.saved_secret_hints.clone(),
-                has_active_conflict: st.active_conflict.is_some(),
-                personal_history_count: st.personal_history_count(),
-                discovered_contributors: st.discovered_contributors(),
-                personal_scope_statuses: st.personal_scope_statuses.clone(),
-                team_unlocked_ids,
-                team_statuses: st.team_statuses.clone(),
-                team_synced_items: st.team_synced_items.clone(),
-                active_team_unlock_id: st.active_team_unlock_id.clone(),
-            }
-        };
+        let snap = self.capture_settings_snapshot();
         Some(settings::render_settings_tab(&snap, view, sink))
     }
 }
@@ -2066,5 +2182,115 @@ mod tests {
             Some(CloudSyncInputFocus::TeamFolderOverride)
         );
         assert_eq!(st.inputs.team_folder_override.text(), "/shared/team-vault");
+    }
+
+    #[test]
+    fn cloud_sync_settings_sub_menus_overview_search_anchors_and_focus_gating() {
+        use gpui_kit::{px, size};
+        use pawsh_config::TerminalSettings;
+        use pawsh_core::{I18nRegistry, TabId, ThemeTone, WindowId};
+        use pawsh_plugin_api::{ActiveSessionsDisplay, CommandRegistry, ServiceRegistry};
+        use pawsh_ui::{ChromeLayoutState, MotionPolicy, ResolvedTheme, host_action_sink};
+
+        let coordinator = Arc::new(CloudSyncCoordinator::default());
+        coordinator.inner.write().active = true;
+        let mut ui = CloudSyncUiPlugin::new(Arc::clone(&coordinator));
+
+        let theme = Arc::new(ResolvedTheme::core_default());
+        let motion = MotionPolicy::instant();
+        let i18n = I18nRegistry::new().snapshot();
+        let term_cfg = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let sink = host_action_sink(|_, _, _| {});
+
+        let mut view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_cfg,
+            active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1100.0), px(760.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_CLOUD_SYNC),
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert!(ui.settings_tab_description(TAB_CLOUD_SYNC, &view).is_some());
+        let subs = ui.settings_sub_sections(TAB_CLOUD_SYNC, &view);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["encryption", "provider", "scopes", "history_teams"]
+        );
+
+        assert!(
+            ui.render_settings_overview_header(TAB_CLOUD_SYNC, &view, &sink)
+                .is_some()
+        );
+        for id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_CLOUD_SYNC, id, &view, &sink)
+                    .is_some()
+            );
+        }
+        assert!(
+            ui.render_settings_sub_section(TAB_CLOUD_SYNC, "unknown", &view, &sink)
+                .is_none()
+        );
+        assert!(
+            ui.render_settings_tab(TAB_CLOUD_SYNC, &view, &sink)
+                .is_some()
+        );
+
+        for item in ui.settings_search_items(&view) {
+            let anchor = item
+                .anchor_id
+                .as_deref()
+                .expect("cloud sync search item must specify anchor");
+            assert!(ids.contains(&anchor), "unknown anchor `{anchor}`");
+        }
+
+        coordinator.inner.write().inputs.focused = Some(CloudSyncInputFocus::Passphrase);
+        view.active_settings_sub_section = Some("encryption");
+        assert!(ui.wants_input(&view));
+        view.active_settings_sub_section = Some("provider");
+        assert!(!ui.wants_input(&view));
+
+        ui.clear_settings_input_focus();
+        assert_eq!(coordinator.inner.read().inputs.focused, None);
+        view.active_settings_sub_section = None;
+        assert!(!ui.wants_input(&view));
+
+        // Modal inputs must remain intact when clearing settings focus.
+        coordinator.inner.write().inputs.focused = Some(CloudSyncInputFocus::TeamName);
+        ui.clear_settings_input_focus();
+        assert_eq!(
+            coordinator.inner.read().inputs.focused,
+            Some(CloudSyncInputFocus::TeamName)
+        );
     }
 }

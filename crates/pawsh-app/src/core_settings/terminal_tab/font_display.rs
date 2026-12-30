@@ -8,16 +8,16 @@ use gpui_kit::{
     Styled, div,
 };
 use pawsh_components::{
-    Badge, Button, ButtonVariant, Chip, ControlSize, IconButton, NumericStepper, SectionHeader,
-    SegmentedControl, SegmentedItem, SettingRow, TextEditState, TextInput, ToggleRow, Tone,
+    Badge, Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, IconButton, NumericStepper,
+    SectionHeader, SegmentedControl, SegmentedItem, SettingRow, TextEditState, TextInput,
+    ToggleRow, Tone,
 };
 use pawsh_config::TerminalSettings;
 use pawsh_core::{CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot};
-use pawsh_motion::{MotionPolicy, lerp_hsla, with_hover_motion};
-use pawsh_ui::I18nUiExt;
+use pawsh_motion::{MotionPolicy, MotionTokens, lerp_hsla, with_hover_motion};
 use pawsh_ui::icons::{ICON_SM, IconName};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
-use pawsh_ui::ui_rem;
+use pawsh_ui::{I18nUiExt, WhenExt, ui_rem};
 
 use super::{
     CoreTerminalAction, CoreTerminalCallback, CoreTerminalUiState, TerminalAdvancedAction,
@@ -158,6 +158,7 @@ pub(super) fn render_font_ligatures_section(
                 terminal.font_ligatures,
                 comp,
             )
+            .group_position(GroupRowPosition::Middle)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -219,6 +220,12 @@ pub(super) fn render_font_fallback_section(
         );
 
     let chain_len = chain.len();
+    let hover_animated = motion.enabled
+        && motion.control_transitions
+        && !motion
+            .scale_duration(MotionTokens::DEFAULT.hover_enter)
+            .is_zero();
+    let inner_r = GroupRowPosition::inner_radius_for_scale(comp.radius_md, comp.ui_scale, 1.0);
     let mut chain_list = div()
         .w_full()
         .rounded(ui_rem(comp.radius_md))
@@ -230,6 +237,7 @@ pub(super) fn render_font_fallback_section(
         .flex_col();
 
     for (idx, family) in chain.iter().enumerate() {
+        let row_pos = GroupRowPosition::from_index(idx, chain_len);
         let is_primary = idx == 0;
         let can_up = idx > 0;
         let can_down = idx + 1 < chain_len;
@@ -259,20 +267,27 @@ pub(super) fn render_font_fallback_section(
             true,
             motion,
             move |hover_t| {
-                let mut row = div()
-                    .id(("font-chain-row", idx))
-                    .w_full()
-                    .px(ui_rem(8.0))
-                    .py(ui_rem(6.0))
-                    .bg(lerp_hsla(
-                        gpui_kit::transparent_black(),
-                        font_row_hover_bg,
-                        hover_t,
-                    ))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(ui_rem(6.0))
+                let mut row = row_pos
+                    .apply_corners(
+                        div()
+                            .id(("font-chain-row", idx))
+                            .w_full()
+                            .px(ui_rem(8.0))
+                            .py(ui_rem(6.0))
+                            .bg(lerp_hsla(
+                                gpui_kit::transparent_black(),
+                                font_row_hover_bg,
+                                hover_t,
+                            ))
+                            .when(!hover_animated, |d| {
+                                d.hover(move |s| s.bg(font_row_hover_bg))
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(ui_rem(6.0)),
+                        inner_r,
+                    )
                     .child(
                         div()
                             .flex_1()

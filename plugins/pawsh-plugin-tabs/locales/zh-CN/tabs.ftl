@@ -2,6 +2,7 @@
 
 # Settings tab & metadata
 tabs-settings-tab_label = 标签页
+tabs-settings-tab_description = 配置标签栏动效、后台更新提示与默认会话水印。
 tabs-settings-section-hints = 后台标签页更新提示
 tabs-settings-hints-title = 更新提示样式
 tabs-settings-hints-off = 关闭
@@ -9,10 +10,6 @@ tabs-settings-hints-dot = 圆点
 tabs-settings-hints-ring = 光环
 tabs-settings-hints-badge = 徽章
 tabs-settings-section-behavior = 标签栏与动效
-tabs-settings-active_sessions_display-title = 活动会话显示位置
-tabs-settings-active_sessions_display-top_tab = 顶部标签栏
-tabs-settings-active_sessions_display-left_list = 左侧边栏
-tabs-settings-active_sessions_display-both = 两者都显示
 tabs-settings-animate_tabs-title = 平滑标签页动画
 tabs-settings-compact_pinned-title = 紧凑固定标签页
 tabs-settings-show_sidebar_btn-title = 标题栏标签树按钮

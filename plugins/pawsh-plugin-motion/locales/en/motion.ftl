@@ -2,6 +2,13 @@
 motion-plugin-name = Smooth Motion
 motion-plugin-desc = Frame-paced animations and performance presets.
 motion-tab-title = Motion
+motion-sub-presets-title = Presets & Sandbox
+motion-sub-presets-desc = Performance presets and interactive animation sandbox
+motion-sub-pacing-title = System & Pacing
+motion-sub-pacing-desc = Reduced motion policy, speed multiplier, and FPS cap
+motion-sub-effects-title = Granular Effects
+motion-sub-effects-desc = Toggle springs, smooth scrolling, transitions, and shadows
+motion-badge-effects_count = { $active }/{ $total } on
 motion-section-presets = Performance Preset
 motion-section-sandbox = Live Preview Sandbox
 motion-section-system = System & Frame Pacing

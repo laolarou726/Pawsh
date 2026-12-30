@@ -21,11 +21,12 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::{HighlightSpan, RgbColor, RowHighlighter};
-use pawsh_plugin_api::PluginActions;
+use pawsh_plugin_api::{PluginActions, SettingsBadgeTone, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, Elevation, EmptyState,
-    IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
-    SettingsGroup, StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone,
+    GroupRowPosition, IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem,
+    SegmentedPillStyle, SettingsGroup, StatusDot, SwatchPill, Switch, TextEditState, TextInput,
+    ToggleRow, Tone,
 };
 use pawsh_ui::motion::{
     MotionExt, SmoothScrollExt, TransitionPreset, lerp_hsla, with_hover_motion,
@@ -33,11 +34,232 @@ use pawsh_ui::motion::{
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, ResolvedTheme, WhenExt, WorkspaceRenderView, labeled_field,
-    labeled_input, rgb_to_hsla,
+    labeled_input, render_icon, rgb_to_hsla,
 };
 use std::rc::Rc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+/// Sub-menu slug for Master Toggle, Presets & Live Preview.
+pub const SUB_PRESETS: &str = "presets";
+/// Sub-menu slug for Highlight Rules & Inline Rule Editor.
+pub const SUB_RULES: &str = "rules";
+
+/// Builds macOS-style secondary sub-menu topics for the `Highlighting` tab.
+#[must_use]
+pub fn build_sub_sections(
+    config: &HighlighterConfig,
+    engine: &HighlighterEngine,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<SettingsSubSectionDescriptor> {
+    let compiled = engine.snapshot();
+    let error_count = compiled.errors().len();
+    let enabled_count = config.rules.iter().filter(|r| r.enabled).count();
+    let total_count = config.rules.len();
+
+    let (master_badge, master_tone) = if config.enabled {
+        (
+            view.msg(HighlighterKey::StatusOn).to_string(),
+            SettingsBadgeTone::Success,
+        )
+    } else {
+        (
+            view.msg(HighlighterKey::StatusOff).to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    };
+
+    let (rules_badge, rules_tone) = if error_count > 0 {
+        (
+            view.fmt(HighlighterKey::status_errors_count(error_count))
+                .to_string(),
+            SettingsBadgeTone::Danger,
+        )
+    } else {
+        (
+            view.fmt(HighlighterKey::status_rules_active(
+                enabled_count,
+                total_count,
+            ))
+            .to_string(),
+            if config.enabled && enabled_count > 0 {
+                SettingsBadgeTone::Accent
+            } else {
+                SettingsBadgeTone::Neutral
+            },
+        )
+    };
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_PRESETS,
+            HighlighterKey::SubPresetsTitle.key(),
+            HighlighterKey::SubPresetsDesc.key(),
+        )
+        .with_icon_path(IconName::Eye.asset_path())
+        .with_badge(master_badge, master_tone)
+        .with_keywords([
+            HighlighterKey::MasterTitle.key(),
+            HighlighterKey::PresetLogLevels.key(),
+            HighlighterKey::PresetHttpStatus.key(),
+            HighlighterKey::PresetNetworkIds.key(),
+            HighlighterKey::PresetGitDiff.key(),
+            HighlighterKey::SectionPreview.key(),
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_RULES,
+            HighlighterKey::SubRulesTitle.key(),
+            HighlighterKey::SubRulesDesc.key(),
+        )
+        .with_icon_path(IconName::Highlighter.asset_path())
+        .with_badge(rules_badge, rules_tone)
+        .with_keywords([
+            HighlighterKey::SectionRules.key(),
+            HighlighterKey::ActionAddRule.key(),
+            HighlighterKey::FieldPattern.key(),
+            HighlighterKey::FieldGroupStyles.key(),
+            "regex",
+            "keyword",
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 status summary card above `Highlighting` sub-menu rows.
+pub fn render_highlighter_overview_header(
+    config: &HighlighterConfig,
+    engine: &HighlighterEngine,
+    view: &WorkspaceRenderView<'_>,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let compiled = engine.snapshot();
+    let error_count = compiled.errors().len();
+    let enabled_count = config.rules.iter().filter(|r| r.enabled).count();
+    let total_count = config.rules.len();
+
+    let mut stats = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(ui_rem(6.0))
+        .child(
+            Badge::new(
+                view.fmt(HighlighterKey::status_rules_active(
+                    enabled_count,
+                    total_count,
+                )),
+                ct,
+            )
+            .tone(if config.enabled {
+                Tone::Accent
+            } else {
+                Tone::Neutral
+            })
+            .size(ControlSize::Xs),
+        );
+
+    if error_count > 0 {
+        stats = stats.child(
+            Badge::new(
+                view.fmt(HighlighterKey::status_errors_count(error_count)),
+                ct,
+            )
+            .tone(Tone::Danger)
+            .bordered(true)
+            .icon(IconName::AlertCircle)
+            .size(ControlSize::Xs),
+        );
+    }
+
+    Card::new(ct)
+        .elevation(Elevation::Flat)
+        .padding(12.0)
+        .gap(8.0)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(8.0))
+                        .child(render_icon(
+                            IconName::Highlighter,
+                            15.0,
+                            if config.enabled {
+                                ct.accent
+                            } else {
+                                ct.text_muted
+                            },
+                        ))
+                        .child(
+                            div()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ct.text)
+                                .truncate()
+                                .child(view.msg(HighlighterKey::TabTitle)),
+                        ),
+                )
+                .child(
+                    Badge::new(
+                        view.msg(if config.enabled {
+                            HighlighterKey::StatusOn
+                        } else {
+                            HighlighterKey::StatusOff
+                        }),
+                        ct,
+                    )
+                    .tone(if config.enabled {
+                        Tone::Success
+                    } else {
+                        Tone::Neutral
+                    })
+                    .size(ControlSize::Sm),
+                ),
+        )
+        .child(stats)
+        .into_any_element()
+}
+
+/// Renders a single drilled-in `Highlighting` sub-section in Sub-Menu mode.
+pub fn render_highlighter_sub_section(
+    sub_section_id: &str,
+    config: &HighlighterConfig,
+    engine: &HighlighterEngine,
+    ui: &HighlighterUiState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let compiled = engine.snapshot();
+    let errors = compiled.errors();
+
+    match sub_section_id {
+        SUB_PRESETS => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(render_master_section(config, errors, view, sink))
+            .child(Divider::horizontal(ct))
+            .child(render_presets_section(config, view, sink))
+            .child(Divider::horizontal(ct))
+            .child(render_live_preview(config.enabled, engine, view))
+            .into_any_element(),
+        SUB_RULES => render_rules_section(config, errors, ui, view, sink),
+        _ => render_highlighter_tab(config, engine, ui, view, sink),
+    }
+}
 
 const PREVIEW_LINES: &[&str] = &[
     "2026-06-15T12:34:56Z ERROR HTTP 502 from 10.0.4.21:8443 https://api.prod.internal/v1",
@@ -120,12 +342,33 @@ pub fn render_highlighter_tab(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
-    let ct = &theme.components;
-    let motion = view.effective_motion();
+    let ct = &view.theme.components;
     let compiled = engine.snapshot();
     let errors = compiled.errors();
 
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(render_master_section(config, errors, view, sink))
+        .child(Divider::horizontal(ct))
+        .child(render_presets_section(config, view, sink))
+        .child(Divider::horizontal(ct))
+        .child(render_live_preview(config.enabled, engine, view))
+        .child(Divider::horizontal(ct))
+        .child(render_rules_section(config, errors, ui, view, sink))
+        .into_any_element()
+}
+
+fn render_master_section(
+    config: &HighlighterConfig,
+    errors: &[CompileError],
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
     let enabled_count = config.rules.iter().filter(|r| r.enabled).count();
     let total_count = config.rules.len();
     let active_badge = view.fmt(HighlighterKey::status_rules_active(
@@ -133,7 +376,6 @@ pub fn render_highlighter_tab(
         total_count,
     ));
 
-    // 1. Master toggle + summary badges
     let mut status_pills = div()
         .w_full()
         .flex()
@@ -160,7 +402,7 @@ pub fn render_highlighter_tab(
         );
     }
 
-    let master_section = div()
+    div()
         .w_full()
         .flex()
         .flex_col()
@@ -173,6 +415,7 @@ pub fn render_highlighter_tab(
                     config.enabled,
                     ct,
                 )
+                .group_position(GroupRowPosition::Only)
                 .motion(motion)
                 .on_toggle(dispatch_msg(
                     sink,
@@ -180,9 +423,18 @@ pub fn render_highlighter_tab(
                 )),
             ),
         )
-        .child(status_pills);
+        .child(status_pills)
+        .into_any_element()
+}
 
-    // 2. Preset quick-action chips + reset button
+fn render_presets_section(
+    config: &HighlighterConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+
     let mut preset_row = div().flex().items_center().flex_wrap().gap(px(6.0));
     for (idx, group) in PresetGroup::ALL.iter().copied().enumerate() {
         let active = is_preset_group_active(&config.rules, group);
@@ -212,7 +464,7 @@ pub fn render_highlighter_tab(
         .on_click(dispatch_msg(sink, HighlighterMessage::ResetDefaults)),
     );
 
-    let presets_section = div()
+    div()
         .w_full()
         .flex()
         .flex_col()
@@ -221,12 +473,20 @@ pub fn render_highlighter_tab(
             SectionHeader::new(view.msg(HighlighterKey::SectionPresets), ct)
                 .icon(IconName::Highlighter),
         )
-        .child(preset_row);
+        .child(preset_row)
+        .into_any_element()
+}
 
-    // 3. Live highlighted terminal preview box
-    let preview_section = render_live_preview(config.enabled, engine, view);
+fn render_rules_section(
+    config: &HighlighterConfig,
+    errors: &[CompileError],
+    ui: &HighlighterUiState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
 
-    // 4. Rules header + Add Rule button + interactive list
     let add_btn = Button::new("hl-add-rule", view.msg(HighlighterKey::ActionAddRule), ct)
         .variant(ButtonVariant::Subtle)
         .size(ControlSize::Sm)
@@ -274,26 +534,13 @@ pub fn render_highlighter_tab(
         }
     }
 
-    let rules_section = div()
+    div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(8.0))
         .child(rules_header)
-        .child(rules_list);
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(master_section)
-        .child(Divider::horizontal(ct))
-        .child(presets_section)
-        .child(Divider::horizontal(ct))
-        .child(preview_section)
-        .child(Divider::horizontal(ct))
-        .child(rules_section)
+        .child(rules_list)
         .into_any_element()
 }
 

@@ -21,6 +21,15 @@ pub(super) fn compute_index_fingerprint(
         tab.owner.hash(&mut tabs_h);
         tab.label.hash(&mut tabs_h);
         tab.priority.hash(&mut tabs_h);
+        ctx.ui_extensions
+            .settings_tab_description(&tab.id, ctx.view)
+            .hash(&mut tabs_h);
+        for sub in ctx.ui_extensions.settings_sub_sections(&tab.id, ctx.view) {
+            sub.id.hash(&mut tabs_h);
+            sub.title.hash(&mut tabs_h);
+            sub.description.hash(&mut tabs_h);
+            sub.keywords.hash(&mut tabs_h);
+        }
     }
     for btn in ctx.ui_extensions.titlebar_buttons() {
         btn.id.hash(&mut tabs_h);

@@ -19,8 +19,8 @@ use pawsh_core::{
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, HookFlags, HostAction, HostEvent, OverlayId, PanelDockRegistry,
     PluginCapabilities, PluginDescriptor, PluginState, QuickConnectProvider, ServiceRegistry,
-    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
-    TitlebarButtonDescriptor, TitlebarSlot,
+    SettingsBadgeTone, SettingsSearchItem, SettingsSubSectionDescriptor, SettingsTabDescriptor,
+    StatusAlign, TerminalBarDock, TitlebarButtonDescriptor, TitlebarSlot,
 };
 use std::any::Any;
 use std::borrow::Cow;
@@ -28,6 +28,19 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// Converts a plugin API [`SettingsBadgeTone`] into the UI component [`pawsh_components::Tone`].
+#[inline]
+#[must_use]
+pub const fn settings_badge_tone_to_tone(tone: SettingsBadgeTone) -> pawsh_components::Tone {
+    match tone {
+        SettingsBadgeTone::Neutral => pawsh_components::Tone::Neutral,
+        SettingsBadgeTone::Accent => pawsh_components::Tone::Accent,
+        SettingsBadgeTone::Success => pawsh_components::Tone::Success,
+        SettingsBadgeTone::Warning => pawsh_components::Tone::Warning,
+        SettingsBadgeTone::Danger => pawsh_components::Tone::Danger,
+    }
+}
 
 /// Deferred action sink backed by `WeakEntity<PawshWorkbench>`.
 pub type HostActionSink = Rc<dyn Fn(HostAction, &mut Window, &mut App) + 'static>;
@@ -269,6 +282,13 @@ pub struct WorkspaceRenderView<'a> {
     pub settings_open: bool,
     /// Active Preferences tab slug (`"terminal"`, `"plugins"`, `"themes"`, `"colors"`, `"acrylic"`, ...).
     pub active_settings_tab: Option<&'a str>,
+    /// Active macOS-style Preferences sub-section slug inside `active_settings_tab`, or `None`
+    /// when viewing the first-level sub-menu overview or when in Flat layout mode.
+    pub active_settings_sub_section: Option<&'a str>,
+    /// Currently highlighted settings section/control anchor ID targeted by Preferences search.
+    pub settings_highlight_anchor: Option<&'a str>,
+    /// Whether Pawsh's opt-in Core MCP server (`pawsh mcp`) is currently enabled.
+    pub mcp_server_enabled: bool,
     pub reduce_motion: bool,
     pub commands: &'a CommandRegistry,
     pub quick_connect: &'a [Arc<dyn QuickConnectProvider>],
@@ -856,6 +876,57 @@ pub trait UiPlugin: 'static {
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
         Vec::new()
     }
+
+    /// Optional subtitle/description rendered beneath the tab title in Core's pinned Preferences
+    /// page header (i18n key or already-localized literal text).
+    fn settings_tab_description(
+        &self,
+        _tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        None
+    }
+
+    /// Optional macOS-style secondary sub-menu topics for `tab_id`.
+    ///
+    /// Returning a non-empty list enables Sub-Menu drill-down layout for `tab_id` when
+    /// Preferences is in Sub-Menu mode; returning an empty `Vec` keeps the tab flat.
+    fn settings_sub_sections(
+        &self,
+        _tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        Vec::new()
+    }
+
+    /// Optional compact first-level overview header (status summary card / quick actions)
+    /// rendered above the sub-menu rows when `tab_id` is showing its Sub-Menu overview.
+    fn render_settings_overview_header(
+        &self,
+        _tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        None
+    }
+
+    /// Renders a specific drilled-in sub-section of `tab_id` in Sub-Menu mode.
+    ///
+    /// Defaults to [`Self::render_settings_tab`] so plugins that only implement flat settings
+    /// tabs require zero boilerplate.
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        _sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        self.render_settings_tab(tab_id, view, sink)
+    }
+
+    /// Clears any focused settings text/secret input owned by this plugin (called by Core on
+    /// tab switches, sub-section exit, layout mode changes, or closing Preferences).
+    fn clear_settings_input_focus(&mut self) {}
 
     fn render_settings_tab(
         &self,
@@ -1979,6 +2050,88 @@ impl UiExtensionRegistry {
         None
     }
 
+    /// Resolves an optional subtitle/description for a plugin settings tab across active
+    /// `SETTINGS_UI` plugins.
+    pub fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        for &idx in &self.active_settings {
+            if let Some(desc) = self.slots[idx]
+                .plugin
+                .settings_tab_description(tab_id, view)
+            {
+                return Some(desc);
+            }
+        }
+        None
+    }
+
+    /// Resolves macOS-style secondary sub-menu topics for a plugin settings tab across active
+    /// `SETTINGS_UI` plugins (returns empty `Vec` for flat tabs).
+    pub fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        for &idx in &self.active_settings {
+            let subs = self.slots[idx].plugin.settings_sub_sections(tab_id, view);
+            if !subs.is_empty() {
+                return subs;
+            }
+        }
+        Vec::new()
+    }
+
+    /// Renders an optional compact first-level overview header above a plugin tab's sub-menu list.
+    pub fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        for &idx in &self.active_settings {
+            if let Some(el) = self.slots[idx]
+                .plugin
+                .render_settings_overview_header(tab_id, view, sink)
+            {
+                return Some(el);
+            }
+        }
+        None
+    }
+
+    /// Renders a specific drilled-in sub-section for a plugin settings tab across active
+    /// `SETTINGS_UI` plugins.
+    pub fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        for &idx in &self.active_settings {
+            if let Some(el) = self.slots[idx].plugin.render_settings_sub_section(
+                tab_id,
+                sub_section_id,
+                view,
+                sink,
+            ) {
+                return Some(el);
+            }
+        }
+        None
+    }
+
+    /// Clears any focused settings text/secret inputs across all active `SETTINGS_UI` plugins.
+    pub fn clear_all_settings_input_focus(&mut self) {
+        for i in 0..self.active_settings.len() {
+            let idx = self.active_settings[i];
+            self.slots[idx].plugin.clear_settings_input_focus();
+        }
+    }
+
     /// Collects structured searchable setting entries from all active settings plugins.
     pub fn settings_search_items(&self, view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         let mut out = Vec::new();
@@ -2966,6 +3119,9 @@ mod tests {
             active_popover: None,
             settings_open: false,
             active_settings_tab: None,
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion,
             commands: &commands,
             quick_connect: &[],
@@ -3240,6 +3396,9 @@ mod tests {
             active_popover: None,
             settings_open: false,
             active_settings_tab: None,
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: false,
             commands: &commands,
             quick_connect: &[],
@@ -3329,6 +3488,9 @@ mod tests {
             active_popover: None,
             settings_open: false,
             active_settings_tab: None,
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: false,
             commands: &commands,
             quick_connect: &[],
@@ -3440,6 +3602,9 @@ mod tests {
             active_popover: None,
             settings_open: false,
             active_settings_tab: None,
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: false,
             commands: &commands,
             quick_connect: &[],
@@ -3590,6 +3755,9 @@ mod tests {
             active_popover: None,
             settings_open: false,
             active_settings_tab: None,
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: false,
             commands: &commands,
             quick_connect: &[],
@@ -3809,6 +3977,9 @@ mod tests {
             active_popover: None,
             settings_open: false,
             active_settings_tab: None,
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: false,
             commands: &commands,
             quick_connect: &[],
@@ -3885,5 +4056,271 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn registry_forwards_settings_sub_menus_overview_header_and_focus_clear(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{IntoElement as _, div};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct SubMenuSettingsPlugin {
+            id: &'static str,
+            tab_id: &'static str,
+            has_sub_menus: bool,
+            focus_cleared: Arc<AtomicUsize>,
+            rendered_sub: Arc<AtomicBool>,
+            rendered_flat: Arc<AtomicBool>,
+            rendered_header: Arc<AtomicBool>,
+        }
+
+        impl UiPlugin for SubMenuSettingsPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from(self.id)
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::SETTINGS_UI
+            }
+
+            fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+                vec![SettingsTabDescriptor {
+                    id: self.tab_id.to_string(),
+                    owner: self.id(),
+                    label: self.tab_id.to_string(),
+                    icon_path: None,
+                    priority: 50,
+                }]
+            }
+
+            fn settings_tab_description(
+                &self,
+                tab_id: &str,
+                _view: &WorkspaceRenderView<'_>,
+            ) -> Option<String> {
+                (tab_id == self.tab_id && self.has_sub_menus)
+                    .then(|| "Plugin tab subtitle".to_string())
+            }
+
+            fn settings_sub_sections(
+                &self,
+                tab_id: &str,
+                _view: &WorkspaceRenderView<'_>,
+            ) -> Vec<SettingsSubSectionDescriptor> {
+                if tab_id == self.tab_id && self.has_sub_menus {
+                    vec![
+                        SettingsSubSectionDescriptor::new("provider", "Provider", "Endpoint & key")
+                            .with_icon_path("icons/key.svg")
+                            .with_badge("Stored", SettingsBadgeTone::Success)
+                            .with_keywords(["openai", "api"]),
+                    ]
+                } else {
+                    Vec::new()
+                }
+            }
+
+            fn render_settings_overview_header(
+                &self,
+                tab_id: &str,
+                _view: &WorkspaceRenderView<'_>,
+                _sink: &HostActionSink,
+            ) -> Option<AnyElement> {
+                if tab_id == self.tab_id && self.has_sub_menus {
+                    self.rendered_header.store(true, Ordering::Relaxed);
+                    Some(div().into_any_element())
+                } else {
+                    None
+                }
+            }
+
+            fn render_settings_sub_section(
+                &self,
+                tab_id: &str,
+                sub_section_id: &str,
+                view: &WorkspaceRenderView<'_>,
+                sink: &HostActionSink,
+            ) -> Option<AnyElement> {
+                if !self.has_sub_menus {
+                    return self.render_settings_tab(tab_id, view, sink);
+                }
+                if tab_id == self.tab_id && sub_section_id == "provider" {
+                    self.rendered_sub.store(true, Ordering::Relaxed);
+                    Some(div().into_any_element())
+                } else {
+                    None
+                }
+            }
+
+            fn render_settings_tab(
+                &self,
+                tab_id: &str,
+                _view: &WorkspaceRenderView<'_>,
+                _sink: &HostActionSink,
+            ) -> Option<AnyElement> {
+                if tab_id == self.tab_id {
+                    self.rendered_flat.store(true, Ordering::Relaxed);
+                    Some(div().into_any_element())
+                } else {
+                    None
+                }
+            }
+
+            fn clear_settings_input_focus(&mut self) {
+                self.focus_cleared.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        // Verify semantic badge tone mapping.
+        assert_eq!(
+            settings_badge_tone_to_tone(SettingsBadgeTone::Neutral),
+            pawsh_components::Tone::Neutral
+        );
+        assert_eq!(
+            settings_badge_tone_to_tone(SettingsBadgeTone::Accent),
+            pawsh_components::Tone::Accent
+        );
+        assert_eq!(
+            settings_badge_tone_to_tone(SettingsBadgeTone::Success),
+            pawsh_components::Tone::Success
+        );
+        assert_eq!(
+            settings_badge_tone_to_tone(SettingsBadgeTone::Warning),
+            pawsh_components::Tone::Warning
+        );
+        assert_eq!(
+            settings_badge_tone_to_tone(SettingsBadgeTone::Danger),
+            pawsh_components::Tone::Danger
+        );
+
+        let sub_cleared = Arc::new(AtomicUsize::new(0));
+        let sub_rendered = Arc::new(AtomicBool::new(false));
+        let sub_flat = Arc::new(AtomicBool::new(false));
+        let sub_header = Arc::new(AtomicBool::new(false));
+
+        let flat_cleared = Arc::new(AtomicUsize::new(0));
+        let flat_rendered = Arc::new(AtomicBool::new(false));
+        let flat_sub_flag = Arc::new(AtomicBool::new(false));
+        let flat_header = Arc::new(AtomicBool::new(false));
+
+        let mut reg = UiExtensionRegistry::new();
+        reg.register(Box::new(SubMenuSettingsPlugin {
+            id: "test.submenu_settings",
+            tab_id: "ai_sample",
+            has_sub_menus: true,
+            focus_cleared: Arc::clone(&sub_cleared),
+            rendered_sub: Arc::clone(&sub_rendered),
+            rendered_flat: Arc::clone(&sub_flat),
+            rendered_header: Arc::clone(&sub_header),
+        }));
+        reg.register(Box::new(SubMenuSettingsPlugin {
+            id: "test.flat_settings",
+            tab_id: "flat_sample",
+            has_sub_menus: false,
+            focus_cleared: Arc::clone(&flat_cleared),
+            rendered_sub: Arc::clone(&flat_sub_flag),
+            rendered_flat: Arc::clone(&flat_rendered),
+            rendered_header: Arc::clone(&flat_header),
+        }));
+
+        let theme = ResolvedTheme::core_default();
+        let motion = MotionPolicy::instant();
+        let i18n = Arc::new(pawsh_core::I18nRegistry::new().snapshot());
+        let term = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let sink = host_action_sink(|_, _, _| {});
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term,
+            active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: crate::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(1200.0), gpui_kit::px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some("ai_sample"),
+            active_settings_sub_section: Some("provider"),
+            settings_highlight_anchor: Some("mcp_server"),
+            mcp_server_enabled: true,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        // Inactive plugins are never dispatched.
+        assert!(reg.settings_tab_description("ai_sample", &view).is_none());
+        assert_eq!(reg.settings_sub_sections("ai_sample", &view), Vec::new());
+        assert!(
+            reg.render_settings_overview_header("ai_sample", &view, &sink)
+                .is_none()
+        );
+        assert!(
+            reg.render_settings_sub_section("ai_sample", "provider", &view, &sink)
+                .is_none()
+        );
+        reg.clear_all_settings_input_focus();
+        assert_eq!(sub_cleared.load(Ordering::Relaxed), 0);
+
+        activate_slot_for_test(&mut reg, "test.submenu_settings");
+        activate_slot_for_test(&mut reg, "test.flat_settings");
+
+        // Sub-menu plugin forwards description, sub-sections, overview header, and drilled sub-section.
+        assert_eq!(
+            reg.settings_tab_description("ai_sample", &view).as_deref(),
+            Some("Plugin tab subtitle")
+        );
+        let subs = reg.settings_sub_sections("ai_sample", &view);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].id, "provider");
+        assert_eq!(subs[0].badge_tone, SettingsBadgeTone::Success);
+        assert!(
+            reg.render_settings_overview_header("ai_sample", &view, &sink)
+                .is_some()
+        );
+        assert!(sub_header.load(Ordering::Relaxed));
+        assert!(
+            reg.render_settings_sub_section("ai_sample", "provider", &view, &sink)
+                .is_some()
+        );
+        assert!(sub_rendered.load(Ordering::Relaxed));
+        assert!(!sub_flat.load(Ordering::Relaxed));
+
+        // Flat plugin falls back to render_settings_tab via default render_settings_sub_section.
+        assert!(reg.settings_tab_description("flat_sample", &view).is_none());
+        assert_eq!(reg.settings_sub_sections("flat_sample", &view), Vec::new());
+        assert!(
+            reg.render_settings_overview_header("flat_sample", &view, &sink)
+                .is_none()
+        );
+        assert!(
+            reg.render_settings_sub_section("flat_sample", "any", &view, &sink)
+                .is_some()
+        );
+        assert!(flat_rendered.load(Ordering::Relaxed));
+
+        // Focus clearing notifies every active settings plugin once.
+        reg.clear_all_settings_input_focus();
+        assert_eq!(sub_cleared.load(Ordering::Relaxed), 1);
+        assert_eq!(flat_cleared.load(Ordering::Relaxed), 1);
+
+        let _ = cx;
     }
 }

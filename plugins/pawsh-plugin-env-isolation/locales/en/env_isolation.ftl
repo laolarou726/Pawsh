@@ -56,3 +56,17 @@ env_isolation-settings-guard-severity-warning = Warning
 env_isolation-settings-guard-severity-high = High
 env_isolation-settings-guard-severity-critical = Critical
 env_isolation-settings-guard-rules_empty = No dangerous command rules configured
+env_isolation-settings-tab_desc = Color-code production and staging terminals and guard against dangerous commands.
+env_isolation-sub-visual_desc = Configure top-bar tint, borders, watermarks, pane badges, and auto theme switching.
+env_isolation-sub-guard_desc = Block or confirm destructive commands in protected environments like production.
+env_isolation-sub-rules_desc = Define ordered environment presets, host patterns, colors, and tag aliases.
+env_isolation-status-layers_count = { $active } / { $total } layers
+env_isolation-status-guard_summary =
+    { $envs ->
+        [one] { $envs } env
+       *[other] { $envs } envs
+    } · { $rules ->
+        [one] { $rules } rule
+       *[other] { $rules } rules
+    }
+env_isolation-status-rules_count = { $active } / { $total } rules

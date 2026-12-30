@@ -1,16 +1,17 @@
 use crate::i18n::AppSettingsKey;
-use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_components::{
-    Button, ButtonVariant, Chip, ControlSize, NumericStepper, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingRow, SettingsGroup, TextEditState, TextInput, ToggleRow,
+    Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, NumericStepper, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextEditState, TextInput,
+    ToggleRow,
 };
 #[cfg(target_os = "macos")]
 use pawsh_config::OptionAsAlt;
 use pawsh_config::{
     AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, MiddleClickAction,
-    PasteSafetySettings, RightClickAction, TerminalSettings, UiSettings, WindowCloseBehavior,
+    PasteSafetySettings, RightClickAction, TerminalSettings,
 };
-use pawsh_core::{CoreKey, I18nSnapshot, Locale};
+use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
 use pawsh_ui::icons::IconName;
 use pawsh_ui::theme_runtime::ResolvedTheme;
@@ -216,6 +217,7 @@ pub(super) fn render_clipboard_section(
             terminal.copy_on_select,
             comp,
         )
+        .group_position(GroupRowPosition::Middle)
         .motion(*motion)
         .on_toggle(move |window, cx| {
             cb_copy(CoreTerminalAction::SetCopyOnSelect(next_copy), window, cx);
@@ -233,6 +235,7 @@ pub(super) fn render_clipboard_section(
                     comp,
                 )
                 .subtitle(i18n.msg_shared(AppSettingsKey::ToggleSmartCtrlCDesc))
+                .group_position(GroupRowPosition::Middle)
                 .motion(*motion)
                 .on_toggle(move |window, cx| {
                     cb_smart_c(CoreTerminalAction::SetSmartCtrlC(next_smart_c), window, cx);
@@ -245,6 +248,7 @@ pub(super) fn render_clipboard_section(
                     terminal.ctrl_v_paste,
                     comp,
                 )
+                .group_position(GroupRowPosition::Middle)
                 .motion(*motion)
                 .on_toggle(move |window, cx| {
                     cb_ctrl_v(CoreTerminalAction::SetCtrlVPaste(next_ctrl_v), window, cx);
@@ -262,6 +266,7 @@ pub(super) fn render_clipboard_section(
             terminal.osc52_clipboard,
             comp,
         )
+        .group_position(GroupRowPosition::Middle)
         .motion(*motion)
         .on_toggle(move |window, cx| {
             cb_osc52(
@@ -384,6 +389,7 @@ pub(super) fn render_paste_safety_section(
                 safety.confirm_multiline,
                 comp,
             )
+            .group_position(GroupRowPosition::First)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -446,6 +452,7 @@ pub(super) fn render_paste_safety_section(
             )
             .indent(true)
             .disabled(threshold_disabled)
+            .group_position(GroupRowPosition::Middle)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -464,6 +471,7 @@ pub(super) fn render_paste_safety_section(
             )
             .indent(true)
             .disabled(threshold_disabled)
+            .group_position(GroupRowPosition::Last)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -547,6 +555,7 @@ pub(super) fn render_audio_bell_section(
                 comp,
             )
             .subtitle(i18n.msg_shared(AppSettingsKey::VisualBellSubtitle))
+            .group_position(GroupRowPosition::First)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -677,72 +686,32 @@ pub(super) fn render_audio_bell_section(
 
 pub(super) fn render_window_and_title_section(
     terminal: &TerminalSettings,
-    ui_settings: &UiSettings,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
     let comp = &theme.components;
-
-    let close_choices = [
-        WindowCloseBehavior::ConfirmWhenActive,
-        WindowCloseBehavior::ExitImmediately,
-    ];
-    let close_idx = close_choices
-        .iter()
-        .position(|&b| b == ui_settings.window_close_behavior)
-        .unwrap_or(0);
-    let close_items = vec![
-        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WindowCloseBehaviorConfirm)),
-        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WindowCloseBehaviorExitNow)),
-    ];
-    let cb_close = on_action.clone();
-    let close_segmented =
-        SegmentedControl::new("term-window-close-segmented", close_items, close_idx, comp)
-            .size(ControlSize::Sm)
-            .motion(*motion)
-            .on_change(move |idx, window, cx| {
-                if let Some(&choice) = close_choices.get(idx) {
-                    cb_close(
-                        CoreTerminalAction::SetWindowCloseBehavior(choice),
-                        window,
-                        cx,
-                    );
-                }
-            });
-
     let cb_show_cmd = on_action.clone();
     let next_show_cmd = !terminal.show_running_command_in_title;
 
-    let group = SettingsGroup::new(comp)
-        .motion(*motion)
-        .child(
-            SettingRow::new(
-                "term-window-close-row",
-                i18n.msg_shared(AppSettingsKey::WindowCloseBehaviorLabel),
-                comp,
-            )
-            .stacked(true)
-            .control(close_segmented)
-            .motion(*motion),
+    let group = SettingsGroup::new(comp).motion(*motion).child(
+        ToggleRow::new(
+            "toggle-show-running-command-in-title",
+            i18n.msg_shared(AppSettingsKey::ToggleShowRunningCommandInTitle),
+            terminal.show_running_command_in_title,
+            comp,
         )
-        .child(
-            ToggleRow::new(
-                "toggle-show-running-command-in-title",
-                i18n.msg_shared(AppSettingsKey::ToggleShowRunningCommandInTitle),
-                terminal.show_running_command_in_title,
-                comp,
-            )
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                cb_show_cmd(
-                    CoreTerminalAction::SetShowRunningCommandInTitle(next_show_cmd),
-                    window,
-                    cx,
-                );
-            }),
-        );
+        .group_position(GroupRowPosition::Only)
+        .motion(*motion)
+        .on_toggle(move |window, cx| {
+            cb_show_cmd(
+                CoreTerminalAction::SetShowRunningCommandInTitle(next_show_cmd),
+                window,
+                cx,
+            );
+        }),
+    );
 
     div()
         .w_full()
@@ -754,75 +723,5 @@ pub(super) fn render_window_and_title_section(
                 .icon(IconName::AppWindow),
         )
         .child(group)
-        .into_any_element()
-}
-
-pub(super) fn render_language_section(
-    ui_settings: &UiSettings,
-    i18n: &I18nSnapshot,
-    theme: &ResolvedTheme,
-    motion: &MotionPolicy,
-    on_action: &CoreTerminalCallback,
-) -> AnyElement {
-    let comp = &theme.components;
-    let active_locale = ui_settings.resolved_locale();
-    let badge = if ui_settings.locale.is_none() {
-        i18n.fmt_shared(AppSettingsKey::language_auto_hint(
-            active_locale.native_name(),
-        ))
-    } else {
-        SharedString::new_static(active_locale.native_name())
-    };
-
-    let available = Locale::available();
-    let mut choices: Vec<Option<Locale>> = Vec::with_capacity(available.len() + 1);
-    choices.push(None);
-    let mut items: Vec<SegmentedItem> = Vec::with_capacity(available.len() + 1);
-    items.push(SegmentedItem::new(
-        i18n.msg_shared(CoreKey::LanguageFollowSystem),
-    ));
-    for loc in available {
-        choices.push(Some(loc));
-        items.push(SegmentedItem::new(loc.native_name()));
-    }
-    if let Some(configured) = ui_settings.locale
-        && !choices.contains(&Some(configured))
-    {
-        choices.push(Some(configured));
-        items.push(SegmentedItem::new(configured.native_name()));
-    }
-    let active_idx = choices
-        .iter()
-        .position(|&c| c == ui_settings.locale)
-        .unwrap_or(0);
-    let cb = on_action.clone();
-    let segmented = SegmentedControl::new("term-language-segmented", items, active_idx, comp)
-        .size(ControlSize::Sm)
-        .motion(*motion)
-        .on_change(move |idx, window, cx| {
-            if let Some(&choice) = choices.get(idx) {
-                cb(CoreTerminalAction::SetLocale(choice), window, cx);
-            }
-        });
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(6.0))
-        .child(
-            SectionHeader::new(i18n.msg_shared(AppSettingsKey::LanguageSection), comp)
-                .icon(IconName::Globe)
-                .trailing(badge),
-        )
-        .child(
-            SettingsGroup::new(comp).motion(*motion).child(
-                div()
-                    .w_full()
-                    .px(ui_rem(comp.metrics.row_pad_x))
-                    .py(ui_rem(comp.metrics.row_pad_y + 2.0))
-                    .child(segmented),
-            ),
-        )
         .into_any_element()
 }

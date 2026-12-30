@@ -26,7 +26,7 @@ use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsSearchItem, SettingsTabDescriptor,
+    PluginResult, SettingsSearchItem, SettingsSubSectionDescriptor, SettingsTabDescriptor,
 };
 use pawsh_ui::{IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -527,34 +527,133 @@ impl UiPlugin for MotionUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        (tab_id == TAB_MOTION).then(|| i18n::MotionKey::PluginDesc.key().to_string())
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_MOTION {
+            return Vec::new();
+        }
+        let Ok(guard) = self.shared.read() else {
+            return Vec::new();
+        };
+        let settings = guard.settings.clone();
+        let os_reduce_motion = guard.os_reduce_motion;
+        drop(guard);
+        let effective_policy = resolve_settings_tab_policy(
+            &settings,
+            os_reduce_motion,
+            view.motion,
+            view.reduce_motion,
+        );
+        settings_tab::build_sub_sections(&settings, effective_policy, view.i18n.as_ref())
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        _sink: &pawsh_ui::HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_MOTION {
+            return None;
+        }
+        let guard = self.shared.read().ok()?;
+        let settings = guard.settings.clone();
+        let os_reduce_motion = guard.os_reduce_motion;
+        drop(guard);
+        let effective_policy = resolve_settings_tab_policy(
+            &settings,
+            os_reduce_motion,
+            view.motion,
+            view.reduce_motion,
+        );
+        Some(settings_tab::render_motion_overview_header(
+            &settings,
+            effective_policy,
+            os_reduce_motion,
+            view.i18n.as_ref(),
+            view.theme.as_ref(),
+        ))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &pawsh_ui::HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_MOTION {
+            return None;
+        }
+        let guard = self.shared.read().ok()?;
+        let settings = guard.settings.clone();
+        let preview = guard.preview.clone();
+        let os_reduce_motion = guard.os_reduce_motion;
+        drop(guard);
+        let effective_policy = resolve_settings_tab_policy(
+            &settings,
+            os_reduce_motion,
+            view.motion,
+            view.reduce_motion,
+        );
+        Some(settings_tab::render_motion_sub_section(
+            sub_section_id,
+            &settings,
+            &preview,
+            effective_policy,
+            os_reduce_motion,
+            view.i18n.as_ref(),
+            view.theme.as_ref(),
+            sink,
+        ))
+    }
+
+    fn clear_settings_input_focus(&mut self) {}
+
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         use i18n::MotionKey as K;
         vec![
-            SettingsSearchItem::new(TAB_MOTION, K::SectionPresets.key()).with_keywords([
-                K::PresetUltraName.key(),
-                K::PresetUltraDesc.key(),
-                K::PresetBalancedName.key(),
-                K::PresetBalancedDesc.key(),
-                K::PresetLowEndName.key(),
-                K::PresetLowEndDesc.key(),
-                K::PresetMinimalName.key(),
-                K::PresetMinimalDesc.key(),
-                K::PresetOffName.key(),
-                K::PresetOffDesc.key(),
-                "animation",
-                "performance",
-            ]),
-            SettingsSearchItem::new(TAB_MOTION, K::SectionSystem.key()).with_keywords([
-                K::BadgeOsReduced.key(),
-                K::BadgeNativeHz.key(),
-                K::ActionIgnoreOs.key(),
-                "fps",
-                "reduced motion",
-                "frame rate",
-                "60",
-                "120",
-            ]),
+            SettingsSearchItem::new(TAB_MOTION, K::SectionPresets.key())
+                .with_anchor(settings_tab::SUB_PRESETS)
+                .with_keywords([
+                    K::PresetUltraName.key(),
+                    K::PresetUltraDesc.key(),
+                    K::PresetBalancedName.key(),
+                    K::PresetBalancedDesc.key(),
+                    K::PresetLowEndName.key(),
+                    K::PresetLowEndDesc.key(),
+                    K::PresetMinimalName.key(),
+                    K::PresetMinimalDesc.key(),
+                    K::PresetOffName.key(),
+                    K::PresetOffDesc.key(),
+                    "animation",
+                    "performance",
+                ]),
+            SettingsSearchItem::new(TAB_MOTION, K::SectionSystem.key())
+                .with_anchor(settings_tab::SUB_PACING)
+                .with_keywords([
+                    K::BadgeOsReduced.key(),
+                    K::BadgeNativeHz.key(),
+                    K::ActionIgnoreOs.key(),
+                    "fps",
+                    "reduced motion",
+                    "frame rate",
+                    "60",
+                    "120",
+                ]),
             SettingsSearchItem::new(TAB_MOTION, K::SectionEffectsCore.key())
+                .with_anchor(settings_tab::SUB_EFFECTS)
                 .with_section(K::SectionEffects.key())
                 .with_keywords([
                     K::ToggleSpringsTitle.key(),
@@ -564,6 +663,7 @@ impl UiPlugin for MotionUiPlugin {
                     "smooth scroll",
                 ]),
             SettingsSearchItem::new(TAB_MOTION, K::SectionEffectsTransitions.key())
+                .with_anchor(settings_tab::SUB_EFFECTS)
                 .with_section(K::SectionEffects.key())
                 .with_keywords([
                     K::TogglePagesTitle.key(),
@@ -574,9 +674,11 @@ impl UiPlugin for MotionUiPlugin {
                     K::ToggleOobeTitle.key(),
                 ]),
             SettingsSearchItem::new(TAB_MOTION, K::SectionEffectsRendering.key())
+                .with_anchor(settings_tab::SUB_EFFECTS)
                 .with_section(K::SectionEffects.key())
                 .with_keywords([K::ToggleShadowsTitle.key(), K::ToggleCursorTitle.key()]),
             SettingsSearchItem::new(TAB_MOTION, K::SectionSandbox.key())
+                .with_anchor(settings_tab::SUB_PRESETS)
                 .with_keyword(K::ActionReplay.key()),
         ]
     }
@@ -1329,5 +1431,75 @@ smooth_cursor_breathing = false
             (dy[0] - dy[1]).abs() < 0.5 && (dy[1] - dy[2]).abs() < 0.5,
             "description top baselines must align across 1-line and 2-line cards: {dy:?}"
         );
+    }
+
+    #[test]
+    fn motion_sub_menus_overview_and_search_anchors() {
+        let (_domain, ui) = create_plugin();
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let motion = MotionPolicy::instant();
+        let i18n_reg = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En);
+        i18n_reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
+        let i18n = i18n_reg.snapshot();
+        let term_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(1024.0), gpui_kit::px(720.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_MOTION),
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert!(ui.settings_tab_description(TAB_MOTION, &view).is_some());
+        let subs = ui.settings_sub_sections(TAB_MOTION, &view);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["presets", "pacing", "effects"]);
+        assert!(
+            ui.render_settings_overview_header(TAB_MOTION, &view, &sink)
+                .is_some()
+        );
+        assert!(ui.render_settings_tab(TAB_MOTION, &view, &sink).is_some());
+        for sub_id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_MOTION, sub_id, &view, &sink)
+                    .is_some()
+            );
+        }
+        for item in ui.settings_search_items(&view) {
+            let anchor = item.anchor_id.as_deref().expect("search anchor set");
+            assert!(ids.contains(&anchor), "unexpected anchor {anchor}");
+        }
+        assert!(!ui.wants_input(&view));
     }
 }

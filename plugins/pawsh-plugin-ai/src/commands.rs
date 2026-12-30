@@ -156,68 +156,86 @@ pub fn render_failed_command_badge(
 }
 
 /// Builds Preferences global search items for `pawsh.ai` (Provider, Limits, Pricing, Redaction,
-/// Agent Mode, and MCP Servers).
+/// Agent Mode, Pawsh MCP Server, and External MCP Servers).
 pub fn build_settings_search_items(cfg: Option<&AiConfig>) -> Vec<SettingsSearchItem> {
+    use crate::settings_tab::{SUB_AGENT_MCP, SUB_LIMITS_PRICING, SUB_PROVIDER, SUB_SAFETY};
     use i18n::AiKey as K;
     let mut items = vec![
-        SettingsSearchItem::new(TAB_AI, K::SectionProvider.key()).with_keywords([
-            K::ProviderOpenAi.key(),
-            K::ProviderAnthropic.key(),
-            K::ProviderGemini.key(),
-            K::ProviderOpenAiCompatible.key(),
-            K::ProviderOllama.key(),
-            "deepseek",
-            "openrouter",
-            "claude",
-            "gpt",
-            "llm",
-        ]),
+        SettingsSearchItem::new(TAB_AI, K::SectionProvider.key())
+            .with_anchor(SUB_PROVIDER)
+            .with_keywords([
+                K::ProviderOpenAi.key(),
+                K::ProviderAnthropic.key(),
+                K::ProviderGemini.key(),
+                K::ProviderOpenAiCompatible.key(),
+                K::ProviderOllama.key(),
+                "deepseek",
+                "openrouter",
+                "claude",
+                "gpt",
+                "llm",
+            ]),
         SettingsSearchItem::new(TAB_AI, K::FieldModel.key())
+            .with_anchor(SUB_PROVIDER)
             .with_section(K::SectionProvider.key())
             .with_keywords([K::PlaceholderModel.key(), K::ActionFetchModels.key()]),
         SettingsSearchItem::new(TAB_AI, K::FieldMaxTokens.key())
+            .with_anchor(SUB_LIMITS_PRICING)
             .with_section(K::SectionLimits.key())
             .with_description(K::DescMaxTokens.key())
             .with_keywords(["max_tokens", "limit", "output", "budget"]),
         SettingsSearchItem::new(TAB_AI, K::FieldTemperature.key())
+            .with_anchor(SUB_LIMITS_PRICING)
             .with_section(K::SectionLimits.key())
             .with_keywords(["temperature", "sampling", "creativity"]),
         SettingsSearchItem::new(TAB_AI, K::FieldMaxRetries.key())
+            .with_anchor(SUB_LIMITS_PRICING)
             .with_section(K::SectionLimits.key())
             .with_description(K::DescMaxRetries.key())
             .with_keywords(["retry", "429", "5xx", "backoff", "rate limit"]),
         SettingsSearchItem::new(TAB_AI, K::SectionPricing.key())
+            .with_anchor(SUB_LIMITS_PRICING)
             .with_description(K::PricingOverview.key())
             .with_keywords(["cost", "price", "usd", "billing", "usage", "token"]),
         SettingsSearchItem::new(TAB_AI, K::FieldBaseUrl.key())
+            .with_anchor(SUB_PROVIDER)
             .with_section(K::SectionProvider.key())
             .with_keyword(K::HintOpenAiCompatUrl.key()),
         SettingsSearchItem::new(TAB_AI, K::FieldApiKey.key())
+            .with_anchor(SUB_PROVIDER)
             .with_section(K::SectionCredentials.key())
             .with_keywords([K::ActionSetKey.key(), K::ActionTestKey.key(), "token"]),
         SettingsSearchItem::new(TAB_AI, K::ToggleAllowHttp.key())
+            .with_anchor(SUB_SAFETY)
             .with_section(K::SectionContext.key())
             .with_description(K::ToggleAllowHttpDesc.key()),
         SettingsSearchItem::new(TAB_AI, K::ToggleOsVerify.key())
+            .with_anchor(SUB_SAFETY)
             .with_section(K::SectionContext.key())
             .with_description(K::ToggleOsVerifyDesc.key()),
         SettingsSearchItem::new(TAB_AI, K::ToggleIncludeCwd.key())
+            .with_anchor(SUB_SAFETY)
             .with_section(K::SectionContext.key()),
         SettingsSearchItem::new(TAB_AI, K::ToggleFailedBadge.key())
+            .with_anchor(SUB_SAFETY)
             .with_section(K::SectionContext.key()),
         SettingsSearchItem::new(TAB_AI, K::FieldRedactionDenylist.key())
+            .with_anchor(SUB_SAFETY)
             .with_section(K::SectionRedaction.key())
             .with_description(K::DescRedactionDenylist.key())
             .with_keywords(["redact", "secret", "denylist", "regex", "mask"]),
         SettingsSearchItem::new(TAB_AI, K::FieldRedactionAllowlist.key())
+            .with_anchor(SUB_SAFETY)
             .with_section(K::SectionRedaction.key())
             .with_description(K::DescRedactionAllowlist.key())
             .with_keywords(["redact", "allowlist", "exempt", "regex"]),
         SettingsSearchItem::new(TAB_AI, AiAgentKey::FieldMaxAgentSteps.key())
+            .with_anchor(SUB_AGENT_MCP)
             .with_section(AiAgentKey::SectionAgent.key())
             .with_description(AiAgentKey::DescMaxAgentSteps.key())
             .with_keywords(["agent", "steps", "approval", "audit"]),
         SettingsSearchItem::new(TAB_AI, AiAgentKey::FieldMaxAgentTimeout.key())
+            .with_anchor(SUB_AGENT_MCP)
             .with_section(AiAgentKey::SectionAgent.key())
             .with_description(AiAgentKey::DescMaxAgentTimeout.key())
             .with_keywords([
@@ -228,7 +246,21 @@ pub fn build_settings_search_items(cfg: Option<&AiConfig>) -> Vec<SettingsSearch
                 "duration",
                 "limit",
             ]),
+        SettingsSearchItem::new(TAB_AI, AiAgentKey::PawshMcpServerTitle.key())
+            .with_anchor(SUB_AGENT_MCP)
+            .with_section(AiAgentKey::SectionPawshMcpServer.key())
+            .with_description(AiAgentKey::PawshMcpServerDesc.key())
+            .with_keywords([
+                "pawsh mcp",
+                "mcp server",
+                "claude",
+                "cursor",
+                "external agent",
+                "bridge",
+                "mcp",
+            ]),
         SettingsSearchItem::new(TAB_AI, AiAgentKey::SectionMcp.key())
+            .with_anchor(SUB_AGENT_MCP)
             .with_description(AiAgentKey::McpOverview.key())
             .with_keywords(["mcp", "stdio", "http", "tools", "json-rpc"]),
     ];
@@ -237,6 +269,7 @@ pub fn build_settings_search_items(cfg: Option<&AiConfig>) -> Vec<SettingsSearch
         if !prof.model.trim().is_empty() {
             items.push(
                 SettingsSearchItem::new(TAB_AI, K::FieldModel.key())
+                    .with_anchor(SUB_PROVIDER)
                     .with_section(K::SectionProvider.key())
                     .with_keyword(prof.model.clone()),
             );
@@ -244,6 +277,7 @@ pub fn build_settings_search_items(cfg: Option<&AiConfig>) -> Vec<SettingsSearch
         if !prof.base_url.trim().is_empty() {
             items.push(
                 SettingsSearchItem::new(TAB_AI, K::FieldBaseUrl.key())
+                    .with_anchor(SUB_PROVIDER)
                     .with_section(K::SectionProvider.key())
                     .with_keyword(prof.base_url),
             );

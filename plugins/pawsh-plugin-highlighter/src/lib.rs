@@ -28,7 +28,7 @@ use pawsh_core::{PluginId, RgbColor, RowHighlighter, global_i18n};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsSearchItem, SettingsTabDescriptor,
+    PluginResult, SettingsSearchItem, SettingsSubSectionDescriptor, SettingsTabDescriptor,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
@@ -898,6 +898,10 @@ impl HighlighterUiPlugin {
     fn tab_is_interactive(view: &WorkspaceRenderView<'_>) -> bool {
         view.settings_open
             && view.active_settings_tab == Some(TAB_HIGHLIGHTER)
+            && matches!(
+                view.active_settings_sub_section,
+                None | Some(settings_tab::SUB_RULES)
+            )
             && view.active_overlay.is_none()
             && view.active_popover.is_none()
     }
@@ -989,9 +993,87 @@ impl UiPlugin for HighlighterUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        (tab_id == TAB_HIGHLIGHTER).then(|| HighlighterKey::PluginDescription.key().to_string())
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_HIGHLIGHTER {
+            return Vec::new();
+        }
+        let guard = self.shared.read();
+        if !guard.active {
+            return Vec::new();
+        }
+        let config = guard.config.clone();
+        drop(guard);
+        settings_tab::build_sub_sections(&config, &self.engine, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_HIGHLIGHTER {
+            return None;
+        }
+        let guard = self.shared.read();
+        if !guard.active {
+            return None;
+        }
+        let config = guard.config.clone();
+        drop(guard);
+        Some(settings_tab::render_highlighter_overview_header(
+            &config,
+            &self.engine,
+            view,
+        ))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_HIGHLIGHTER {
+            return None;
+        }
+        let guard = self.shared.read();
+        if !guard.active {
+            return None;
+        }
+        let config = guard.config.clone();
+        drop(guard);
+        Some(settings_tab::render_highlighter_sub_section(
+            sub_section_id,
+            &config,
+            &self.engine,
+            &self.ui,
+            view,
+            sink,
+        ))
+    }
+
+    fn clear_settings_input_focus(&mut self) {
+        self.ui.focused_field = None;
+    }
+
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         let mut items = vec![
             SettingsSearchItem::new(TAB_HIGHLIGHTER, HighlighterKey::SectionPresets.key())
+                .with_anchor(settings_tab::SUB_PRESETS)
                 .with_keywords([
                     HighlighterKey::PresetLogLevels.key(),
                     HighlighterKey::PresetHttpStatus.key(),
@@ -1012,6 +1094,7 @@ impl UiPlugin for HighlighterUiPlugin {
                     "mode",
                 ]),
             SettingsSearchItem::new(TAB_HIGHLIGHTER, HighlighterKey::SectionRules.key())
+                .with_anchor(settings_tab::SUB_RULES)
                 .with_keywords([
                     HighlighterKey::ActionAddRule.key(),
                     HighlighterKey::FieldPattern.key(),
@@ -1028,6 +1111,7 @@ impl UiPlugin for HighlighterUiPlugin {
             for rule in &st.config.rules {
                 items.push(
                     SettingsSearchItem::new(TAB_HIGHLIGHTER, rule.name.clone())
+                        .with_anchor(settings_tab::SUB_RULES)
                         .with_section(HighlighterKey::SectionRules.key())
                         .with_keyword(rule.pattern.clone()),
                 );
@@ -1096,7 +1180,13 @@ impl UiPlugin for HighlighterUiPlugin {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<Vec<HostAction>> {
-        if !view.settings_open || view.active_settings_tab != Some(TAB_HIGHLIGHTER) {
+        if !view.settings_open
+            || view.active_settings_tab != Some(TAB_HIGHLIGHTER)
+            || !matches!(
+                view.active_settings_sub_section,
+                None | Some(settings_tab::SUB_RULES)
+            )
+        {
             self.ui.focused_field = None;
             return None;
         }
@@ -1568,5 +1658,105 @@ mod tests {
         assert_eq!(ui.ui.selected_group_index, None);
         assert_eq!(ui.ui.focused_field, Some(EditField::Pattern));
         assert_eq!(ui.active_focused_field(), Some(EditField::Pattern));
+    }
+
+    #[test]
+    fn highlighter_sub_menus_overview_search_anchors_and_focus_gating() {
+        let shared = Arc::new(RwLock::new(SharedHighlighterState::default()));
+        let engine = Arc::new(HighlighterEngine::default());
+        let mut ui = HighlighterUiPlugin {
+            shared,
+            engine,
+            ui: HighlighterUiState::default(),
+        };
+        {
+            let mut guard = ui.shared.write();
+            guard.active = true;
+            guard.config = HighlighterConfig::default();
+            ui.engine.update(guard.config.enabled, &guard.config.rules);
+        }
+        let first_rule_id = ui.shared.read().config.rules[0].id.clone();
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let i18n_reg = pawsh_core::I18nRegistry::with_core_bundles(Locale::En);
+        i18n_reg.register_bundles(&PluginId::from(PLUGIN_ID), TRANSLATION_BUNDLES);
+        let i18n = i18n_reg.snapshot();
+        let term_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+
+        let make_view = |sub: Option<&'static str>| WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(1024.0), gpui_kit::px(720.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_HIGHLIGHTER),
+            active_settings_sub_section: sub,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let overview = make_view(None);
+        assert!(
+            ui.settings_tab_description(TAB_HIGHLIGHTER, &overview)
+                .is_some()
+        );
+        let subs = ui.settings_sub_sections(TAB_HIGHLIGHTER, &overview);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["presets", "rules"]);
+        assert!(
+            ui.render_settings_overview_header(TAB_HIGHLIGHTER, &overview, &sink)
+                .is_some()
+        );
+        assert!(
+            ui.render_settings_tab(TAB_HIGHLIGHTER, &overview, &sink)
+                .is_some()
+        );
+        for sub_id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_HIGHLIGHTER, sub_id, &overview, &sink)
+                    .is_some()
+            );
+        }
+        for item in ui.settings_search_items(&overview) {
+            let anchor = item.anchor_id.as_deref().expect("search anchor set");
+            assert!(ids.contains(&anchor), "unexpected anchor {anchor}");
+        }
+
+        ui.apply_message(HighlighterMessage::SelectRule(Some(first_rule_id)));
+        ui.apply_message(HighlighterMessage::FocusField(Some(EditField::Pattern)));
+        assert!(ui.wants_input(&make_view(Some(settings_tab::SUB_RULES))));
+        assert!(!ui.wants_input(&make_view(Some(settings_tab::SUB_PRESETS))));
+        assert!(ui.wants_input(&make_view(None)));
+
+        ui.clear_settings_input_focus();
+        assert!(!ui.wants_input(&make_view(None)));
+        assert!(!ui.wants_input(&make_view(Some(settings_tab::SUB_RULES))));
     }
 }

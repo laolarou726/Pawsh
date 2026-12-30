@@ -10,18 +10,328 @@ use pawsh_motion::{
     MAX_DURATION_SCALE, MIN_DURATION_SCALE, MotionExt, MotionPolicy, MotionPreset, MotionSettings,
     ReducedMotionMode, TransitionDirection, TransitionPreset,
 };
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::{HostAction, SettingsBadgeTone, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, IconButton, SectionHeader,
-    SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, SettingsGroup, Slider,
-    SliderPickHandler, Switch, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, Elevation,
+    GroupRowPosition, IconButton, SectionHeader, SegmentedControl, SegmentedItem,
+    SegmentedPillStyle, SelectableCard, SettingsGroup, Slider, SliderPickHandler, Switch,
+    ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{ControlSize, HostActionSink, I18nUiExt, IconName, ResolvedTheme};
+use pawsh_ui::{ControlSize, HostActionSink, I18nUiExt, IconName, ResolvedTheme, render_icon};
 use std::rc::Rc;
 
 const FPS_CHOICES: [Option<u16>; 4] = [None, Some(60), Some(30), Some(20)];
 const SPEED_CHIPS: [f32; 5] = [0.5, 0.75, 1.0, 1.25, 1.5];
+
+/// Sub-menu slug for Performance Presets & Interactive Sandbox.
+pub const SUB_PRESETS: &str = "presets";
+/// Sub-menu slug for System Reduced Motion, Speed & FPS Cap.
+pub const SUB_PACING: &str = "pacing";
+/// Sub-menu slug for Granular Feature Toggles.
+pub const SUB_EFFECTS: &str = "effects";
+
+const TOTAL_EFFECT_TOGGLES: usize = 11;
+
+fn active_effects_count(settings: &MotionSettings) -> usize {
+    usize::from(settings.springs_enabled)
+        + usize::from(settings.smooth_scrolling)
+        + usize::from(settings.control_transitions)
+        + usize::from(settings.page_transitions)
+        + usize::from(settings.page_transitions && settings.page_slide_motion)
+        + usize::from(settings.stagger_enabled)
+        + usize::from(settings.panel_animations)
+        + usize::from(settings.overlay_animations)
+        + usize::from(settings.oobe_simplified)
+        + usize::from(settings.animated_shadows)
+        + usize::from(settings.smooth_cursor_breathing)
+}
+
+fn fps_badge_text(policy: MotionPolicy, i18n: &I18nSnapshot) -> (String, SettingsBadgeTone) {
+    if !policy.enabled {
+        (
+            i18n.msg(MotionKey::BadgeInstant).to_string(),
+            SettingsBadgeTone::Warning,
+        )
+    } else if let Some(fps) = policy.max_fps() {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "FPS cap is a small positive display refresh rate"
+        )]
+        let fps_cap = fps.round() as u32;
+        (
+            i18n.fmt(MotionKey::badge_fps_cap(fps_cap)),
+            SettingsBadgeTone::Success,
+        )
+    } else {
+        (
+            i18n.msg(MotionKey::BadgeNativeHz).to_string(),
+            SettingsBadgeTone::Accent,
+        )
+    }
+}
+
+/// Builds macOS-style secondary sub-menu topics for the `Motion` tab.
+#[must_use]
+pub fn build_sub_sections(
+    settings: &MotionSettings,
+    effective_policy: MotionPolicy,
+    i18n: &I18nSnapshot,
+) -> Vec<SettingsSubSectionDescriptor> {
+    let (preset_label, preset_tone) = if let Some(preset) = settings.matched_preset() {
+        let (name_key, _, _) = preset_copy_keys(preset);
+        let tone = match preset {
+            MotionPreset::LowEnd | MotionPreset::Minimal => SettingsBadgeTone::Success,
+            MotionPreset::Off => SettingsBadgeTone::Warning,
+            MotionPreset::Ultra | MotionPreset::Balanced => SettingsBadgeTone::Accent,
+        };
+        (i18n.msg(name_key).to_string(), tone)
+    } else {
+        (
+            i18n.msg(CoreKey::CommonCustom).to_string(),
+            SettingsBadgeTone::Warning,
+        )
+    };
+
+    let (fps_text, fps_tone) = fps_badge_text(effective_policy, i18n);
+    let suppressed = effective_policy.effective_reduced_motion();
+    let effects_badge = if suppressed {
+        (
+            i18n.msg(MotionKey::PresetOffName).to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    } else {
+        let active = active_effects_count(settings);
+        (
+            i18n.fmt(MotionKey::badge_effects_count(active, TOTAL_EFFECT_TOGGLES)),
+            SettingsBadgeTone::Neutral,
+        )
+    };
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_PRESETS,
+            MotionKey::SubPresetsTitle.key(),
+            MotionKey::SubPresetsDesc.key(),
+        )
+        .with_icon_path(IconName::Sparkles.asset_path())
+        .with_badge(preset_label, preset_tone)
+        .with_keywords([
+            MotionKey::PresetUltraName.key(),
+            MotionKey::PresetBalancedName.key(),
+            MotionKey::PresetLowEndName.key(),
+            MotionKey::PresetMinimalName.key(),
+            MotionKey::PresetOffName.key(),
+            MotionKey::SectionSandbox.key(),
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_PACING,
+            MotionKey::SubPacingTitle.key(),
+            MotionKey::SubPacingDesc.key(),
+        )
+        .with_icon_path(IconName::Spline.asset_path())
+        .with_badge(fps_text, fps_tone)
+        .with_keywords([
+            MotionKey::ReducedLabel.key(),
+            MotionKey::SpeedLabel.key(),
+            MotionKey::FpsLabel.key(),
+            "fps",
+            "reduced motion",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_EFFECTS,
+            MotionKey::SubEffectsTitle.key(),
+            MotionKey::SubEffectsDesc.key(),
+        )
+        .with_icon_path(IconName::Sliders.asset_path())
+        .with_badge(effects_badge.0, effects_badge.1)
+        .with_keywords([
+            MotionKey::ToggleSpringsTitle.key(),
+            MotionKey::ToggleSmoothScrollTitle.key(),
+            MotionKey::TogglePagesTitle.key(),
+            MotionKey::ToggleShadowsTitle.key(),
+            MotionKey::ToggleCursorTitle.key(),
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 status summary card displayed above `Motion` sub-menu rows.
+pub fn render_motion_overview_header(
+    settings: &MotionSettings,
+    effective_policy: MotionPolicy,
+    os_reduce_motion: bool,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+) -> AnyElement {
+    let ct = &theme.components;
+    let suppressed = effective_policy.effective_reduced_motion();
+
+    let (preset_label, preset_tone) = if let Some(preset) = settings.matched_preset() {
+        let (name_key, _, _) = preset_copy_keys(preset);
+        let tone = match preset {
+            MotionPreset::LowEnd | MotionPreset::Minimal => Tone::Success,
+            MotionPreset::Off => Tone::Warning,
+            MotionPreset::Ultra | MotionPreset::Balanced => Tone::Accent,
+        };
+        (i18n.msg_shared(name_key), tone)
+    } else {
+        (i18n.msg_shared(CoreKey::CommonCustom), Tone::Warning)
+    };
+
+    let (fps_label, fps_tone) = fps_badge_text(effective_policy, i18n);
+    let speed_text = if suppressed {
+        "0×".to_string()
+    } else {
+        format!("{:.2}×", settings.duration_scale)
+    };
+
+    Card::new(ct)
+        .elevation(Elevation::Flat)
+        .padding(12.0)
+        .gap(8.0)
+        .motion(effective_policy)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(8.0))
+                        .child(render_icon(IconName::Spline, 15.0, ct.accent))
+                        .child(
+                            div()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ct.text)
+                                .truncate()
+                                .child(i18n.msg_shared(MotionKey::TabTitle)),
+                        ),
+                )
+                .child(
+                    Badge::new(preset_label, ct)
+                        .tone(preset_tone)
+                        .size(ControlSize::Sm),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_rem(6.0))
+                .child(
+                    Badge::new(fps_label, ct)
+                        .tone(pawsh_ui::settings_badge_tone_to_tone(fps_tone))
+                        .size(ControlSize::Xs),
+                )
+                .child(
+                    Badge::new(speed_text, ct)
+                        .monospace(true)
+                        .tone(Tone::Neutral)
+                        .size(ControlSize::Xs),
+                )
+                .child(
+                    Badge::new(
+                        i18n.msg_shared(if os_reduce_motion {
+                            MotionKey::BadgeOsReduced
+                        } else {
+                            MotionKey::BadgeOsNormal
+                        }),
+                        ct,
+                    )
+                    .tone(if os_reduce_motion {
+                        Tone::Warning
+                    } else {
+                        Tone::Neutral
+                    })
+                    .size(ControlSize::Xs),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Renders a drilled-in `Motion` sub-section in Sub-Menu mode.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Motion sub-section renderer mirrors render_motion_tab arguments plus sub_section_id"
+)]
+pub fn render_motion_sub_section(
+    sub_section_id: &str,
+    settings: &MotionSettings,
+    preview: &MotionPreviewState,
+    effective_policy: MotionPolicy,
+    os_reduce_motion: bool,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+    let matched_preset = settings.matched_preset();
+    let is_default = *settings == MotionSettings::default();
+    let animations_suppressed = effective_policy.effective_reduced_motion();
+
+    match sub_section_id {
+        SUB_PRESETS => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(render_presets_section(
+                matched_preset,
+                is_default,
+                effective_policy,
+                i18n,
+                theme,
+                sink,
+            ))
+            .child(Divider::horizontal(ct))
+            .child(render_preview_sandbox(
+                preview,
+                effective_policy,
+                os_reduce_motion,
+                i18n,
+                theme,
+                sink,
+            ))
+            .into_any_element(),
+        SUB_PACING => render_system_and_pacing_section(
+            settings,
+            effective_policy,
+            os_reduce_motion,
+            animations_suppressed,
+            i18n,
+            theme,
+            sink,
+        ),
+        SUB_EFFECTS => render_granular_toggles_section(
+            settings,
+            effective_policy,
+            animations_suppressed,
+            i18n,
+            theme,
+            sink,
+        ),
+        _ => render_motion_tab(
+            settings,
+            preview,
+            effective_policy,
+            os_reduce_motion,
+            i18n,
+            theme,
+            sink,
+        ),
+    }
+}
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -771,9 +1081,10 @@ fn render_granular_toggles_section(
     };
 
     let group_card = |heading_key: MotionKey, rows: Vec<ToggleRow>| -> AnyElement {
+        let len = rows.len();
         let mut group = SettingsGroup::new(ct).motion(policy);
-        for row in rows {
-            group = group.child(row);
+        for (idx, row) in rows.into_iter().enumerate() {
+            group = group.child(row.group_position(GroupRowPosition::from_index(idx, len)));
         }
         div()
             .w_full()

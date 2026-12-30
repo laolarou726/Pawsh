@@ -173,6 +173,9 @@ impl Render for AppChromeHarnessView {
             active_popover: self.popover_slot.target(),
             settings_open: self.settings_motion.target_open(),
             active_settings_tab: Some(self.active_tab.as_str()),
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: cx.reduce_motion(),
             commands: &commands,
             quick_connect: &[],
@@ -4898,6 +4901,9 @@ fn reset_plugin_panel_docks_restores_history_to_right_consistently(
                     active_popover: None,
                     settings_open: false,
                     active_settings_tab: None,
+                    active_settings_sub_section: None,
+                    settings_highlight_anchor: None,
+                    mcp_server_enabled: false,
                     reduce_motion: true,
                     commands: $wb.services.plugin_host.commands(),
                     quick_connect: &[],
@@ -5649,7 +5655,9 @@ fn settings_submenu_exit_shortcut_and_layout_switch_clear_input_focus(
         // 2. Drill into Terminal -> Display, focus a field, then dispatch ExitSubSection
         //    (emitted by the `< Category` back button and parent breadcrumb).
         let display_sub = SettingsSubSection::Terminal(TerminalSettingsCategory::Display);
-        wb.state.settings_search_ui.enter_sub_section(display_sub);
+        wb.state
+            .settings_search_ui
+            .enter_sub_section(display_sub.clone());
         wb.state.settings_search_ui.highlighted_target = Some(SettingsHighlightTarget {
             tab_id: TAB_TERMINAL.to_string(),
             anchor_id: "fonts".to_string(),
@@ -5727,5 +5735,182 @@ fn settings_submenu_exit_shortcut_and_layout_switch_clear_input_focus(
         wb.sessions.manager.close_all();
     })
     .expect("settings sub-menu focus clearing integration assertions");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn host_action_mcp_toggle_and_plugin_settings_focus_clearing_work_end_to_end(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::{
+        CoreSettingsSearchAction, CoreWorkspaceAction, SettingsSubSection, TAB_TERMINAL,
+        TAB_WORKSPACE,
+    };
+    use gpui_kit::{KeyDownEvent, Keystroke, Modifiers};
+    use pawsh_config::SettingsLayoutMode;
+    use pawsh_core::PluginId;
+    use pawsh_plugin_api::{HostAction, PluginCapabilities, SettingsTabDescriptor};
+    use pawsh_ui::UiPlugin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FocusTrackingPlugin {
+        clear_calls: Arc<AtomicUsize>,
+        swallow_keys: bool,
+    }
+
+    impl UiPlugin for FocusTrackingPlugin {
+        fn id(&self) -> PluginId {
+            PluginId::from("test.focus_tracker")
+        }
+        fn capabilities(&self) -> PluginCapabilities {
+            PluginCapabilities::SETTINGS_UI
+        }
+        fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+            vec![SettingsTabDescriptor {
+                id: "focus_tab".to_string(),
+                owner: PluginId::from("test.focus_tracker"),
+                label: "Focus Tab".to_string(),
+                icon_path: None,
+                priority: 80,
+            }]
+        }
+        fn clear_settings_input_focus(&mut self) {
+            self.clear_calls.fetch_add(1, Ordering::SeqCst);
+        }
+        fn handle_key_down(
+            &mut self,
+            _keystroke: &Keystroke,
+            view: &WorkspaceRenderView<'_>,
+            _window: &mut Window,
+            _cx: &mut gpui_kit::App,
+        ) -> Option<Vec<HostAction>> {
+            if self.swallow_keys
+                && view.settings_open
+                && view.active_settings_tab == Some("focus_tab")
+            {
+                Some(Vec::new())
+            } else {
+                None
+            }
+        }
+    }
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let clear_calls = Arc::new(AtomicUsize::new(0));
+    let clear_calls_clone = Arc::clone(&clear_calls);
+    let win = cx.open_window(size(px(1080.0), px(720.0)), {
+        let dir = dir.clone();
+        move |window, cx| {
+            let (mut wb, _, _) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+            wb.services
+                .ui_extensions
+                .register(Box::new(FocusTrackingPlugin {
+                    clear_calls: clear_calls_clone,
+                    swallow_keys: true,
+                }));
+            let _ = wb.services.ui_extensions.activate(
+                &PluginId::from("test.focus_tracker"),
+                None,
+                &dir,
+                window,
+                cx,
+            );
+            wb
+        }
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        // 1. HostAction::SetMcpServerEnabled toggles Core's canonical MCP state + config.
+        assert!(!wb.state.workspace_ui.mcp_server_enabled);
+        wb.dispatch_host_actions(vec![HostAction::SetMcpServerEnabled(true)], window, cx);
+        assert!(wb.state.workspace_ui.mcp_server_enabled);
+        assert!(crate::mcp_server::read_mcp_server_config(&wb.state.config).enabled);
+
+        wb.dispatch_host_actions(vec![HostAction::SetMcpServerEnabled(false)], window, cx);
+        assert!(!wb.state.workspace_ui.mcp_server_enabled);
+        assert!(!crate::mcp_server::read_mcp_server_config(&wb.state.config).enabled);
+
+        // 2. Plugin settings input focus is cleared on tab switch, layout switch, Back shortcut
+        //    (which MUST NOT be swallowed by the plugin's handle_key_down!), and settings close.
+        wb.set_settings_open(true, cx);
+        wb.handle_core_workspace_action(
+            CoreWorkspaceAction::SetSettingsLayoutMode(SettingsLayoutMode::SubMenu),
+            window,
+            cx,
+        );
+        let after_layout = clear_calls.load(Ordering::SeqCst);
+        assert!(
+            after_layout >= 1,
+            "layout switch must clear plugin settings focus"
+        );
+
+        wb.open_settings_tab("focus_tab".to_string(), cx);
+        let after_tab = clear_calls.load(Ordering::SeqCst);
+        assert!(
+            after_tab > after_layout,
+            "left-rail tab switch must clear plugin settings focus"
+        );
+
+        wb.state
+            .settings_search_ui
+            .enter_sub_section(SettingsSubSection::plugin("focus_tab", "sub_a"));
+        let back_shortcut = if cfg!(target_os = "macos") {
+            KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers {
+                        platform: true,
+                        ..Modifiers::default()
+                    },
+                    key: "[".to_string(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }
+        } else {
+            KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers {
+                        alt: true,
+                        ..Modifiers::default()
+                    },
+                    key: "left".to_string(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }
+        };
+        wb.on_key_down(&back_shortcut, window, cx);
+        assert_eq!(
+            wb.state
+                .settings_search_ui
+                .active_sub_section_for_tab("focus_tab"),
+            None,
+            "Back shortcut must exit plugin sub-section even when plugin swallows other keys"
+        );
+        let after_back = clear_calls.load(Ordering::SeqCst);
+        assert!(
+            after_back > after_tab,
+            "sub-section exit must clear plugin settings focus"
+        );
+
+        wb.handle_core_settings_search_action(CoreSettingsSearchAction::ExitSubSection, window, cx);
+        assert!(clear_calls.load(Ordering::SeqCst) > after_back);
+
+        wb.open_settings_tab(TAB_WORKSPACE.to_string(), cx);
+        wb.open_settings_tab(TAB_TERMINAL.to_string(), cx);
+        let before_close = clear_calls.load(Ordering::SeqCst);
+        wb.set_settings_open(false, cx);
+        assert!(
+            clear_calls.load(Ordering::SeqCst) > before_close,
+            "closing settings must clear plugin settings focus"
+        );
+
+        wb.sessions.manager.close_all();
+    })
+    .expect("host action MCP & plugin focus clearing assertions");
     let _ = std::fs::remove_dir_all(&dir);
 }

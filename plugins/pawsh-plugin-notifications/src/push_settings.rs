@@ -10,9 +10,9 @@ use crate::state::{NotificationInputField, NotificationsMessage, NotificationsSt
 use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Chip, ControlSize, FormField, SecretInput, SectionHeader,
-    SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup, TextEditState, TextInput,
-    ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Chip, ControlSize, FormField, GroupRowPosition,
+    SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup,
+    TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -379,6 +379,7 @@ pub fn render_remote_push_section(
                 routing.on_command_finished,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(0, 4))
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -392,6 +393,7 @@ pub fn render_remote_push_section(
                 routing.on_trigger_match,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(1, 4))
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -405,6 +407,7 @@ pub fn render_remote_push_section(
                 routing.on_silence_alert,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(2, 4))
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -418,6 +421,7 @@ pub fn render_remote_push_section(
                 routing.on_activity_alert,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(3, 4))
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,

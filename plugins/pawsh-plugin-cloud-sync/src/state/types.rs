@@ -79,6 +79,42 @@ impl CloudSyncInputFocus {
     pub const fn idx(self) -> usize {
         self as usize
     }
+
+    /// Returns the Preferences sub-section slug owning this input when it lives inside the
+    /// Cloud Sync settings tab, or `None` when it belongs to a modal overlay.
+    #[inline]
+    pub const fn settings_sub_section(self) -> Option<&'static str> {
+        match self {
+            Self::Passphrase => Some(crate::settings::SUB_ENCRYPTION),
+            Self::GistId
+            | Self::GistFilename
+            | Self::GithubPat
+            | Self::WebDavUrl
+            | Self::WebDavPath
+            | Self::WebDavUsername
+            | Self::WebDavPassword
+            | Self::S3Endpoint
+            | Self::S3Region
+            | Self::S3Bucket
+            | Self::S3ObjectKey
+            | Self::S3AccessKeyId
+            | Self::S3SecretKey
+            | Self::FolderPath
+            | Self::FolderFilename => Some(crate::settings::SUB_PROVIDER),
+            Self::TeamUnlockPassphrase => Some(crate::settings::SUB_HISTORY_TEAMS),
+            Self::TeamName
+            | Self::TeamVaultId
+            | Self::TeamPassphrase
+            | Self::TeamFolderOverride
+            | Self::TeamGistOverride
+            | Self::TeamAuditSearch => None,
+        }
+    }
+
+    #[inline]
+    pub const fn is_settings_field(self) -> bool {
+        self.settings_sub_section().is_some()
+    }
 }
 
 /// Active background operation currently running on `"pawsh-io"`.

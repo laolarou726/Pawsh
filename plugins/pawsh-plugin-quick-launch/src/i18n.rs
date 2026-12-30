@@ -22,6 +22,15 @@ pawsh_core::define_catalog! {
         OsTaskClearHistory => "os.task.clear_history",
 
         // Settings Tab Sections & Controls
+        SettingsSubBehaviorTitle => "settings.sub.behavior.title",
+        SettingsSubBehaviorDesc => "settings.sub.behavior.desc",
+        SettingsSubListsTitle => "settings.sub.lists.title",
+        SettingsSubListsDesc => "settings.sub.lists.desc",
+        SettingsOverviewOn => "settings.overview.on",
+        SettingsOverviewOff => "settings.overview.off",
+        SettingsOverviewSources => "settings.overview.sources" (fn settings_overview_sources(active, total)),
+        SettingsOverviewConfigs => "settings.overview.configs" (fn settings_overview_configs(count)),
+        SettingsOverviewPinnedRecent => "settings.overview.pinned_recent" (fn settings_overview_pinned_recent(pinned, recent)),
         SettingsSectionGeneral => "settings.section.general",
         SettingsEnabledTitle => "settings.enabled.title",
         SettingsEnabledSubtitle => "settings.enabled.subtitle",

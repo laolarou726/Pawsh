@@ -21,15 +21,24 @@ use crate::state::{
 };
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_core::RgbColor;
-use pawsh_plugin_api::{HostAction, NotificationUrgency};
+use pawsh_plugin_api::{
+    HostAction, NotificationUrgency, SettingsBadgeTone, SettingsSubSectionDescriptor,
+};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, Elevation, EmptyState,
-    IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
-    SettingsGroup, SwatchPill, Switch, TextInput, ToggleRow, Tone,
+    GroupRowPosition, IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem,
+    SettingRow, SettingsGroup, StatusDot, SwatchPill, Switch, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, ICON_SM, IconName, WorkspaceRenderView, rgb_to_hsla};
 use std::rc::Rc;
+
+/// Sub-section slug for Trigger Rules & inline editor.
+pub const SUB_RULES: &str = "rules";
+/// Sub-section slug for Live Rule Tester.
+pub const SUB_TESTER: &str = "tester";
+/// Sub-section slug for Audit Log & Guardrails.
+pub const SUB_AUDIT: &str = "audit";
 
 const BADGE_SWATCHES: &[(&str, RgbColor)] = &[
     ("#EF4444", RgbColor::new(239, 68, 68)),
@@ -87,6 +96,456 @@ fn dispatch_selection(
             window,
             cx,
         );
+    }
+}
+
+/// Builds the macOS-style secondary sub-menu descriptors for `Output Triggers`.
+pub fn build_triggers_sub_sections(
+    shared: &TriggersSharedState,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<SettingsSubSectionDescriptor> {
+    let guard = shared.read();
+    let compiled = shared.engine.snapshot();
+    let error_count = compiled.errors().len();
+    let status = guard.guardrails.status_snapshot();
+    let active_count = guard.config.rules.iter().filter(|r| r.enabled).count();
+    let total_count = guard.config.rules.len();
+
+    let (rules_badge, rules_tone) = if error_count > 0 {
+        (
+            view.fmt(TriggersKey::status_errors_count(error_count))
+                .to_string(),
+            SettingsBadgeTone::Danger,
+        )
+    } else {
+        (
+            view.fmt(TriggersKey::status_rules_active(active_count, total_count))
+                .to_string(),
+            if guard.config.enabled {
+                SettingsBadgeTone::Accent
+            } else {
+                SettingsBadgeTone::Neutral
+            },
+        )
+    };
+
+    let mut tester_desc = SettingsSubSectionDescriptor::new(
+        SUB_TESTER,
+        TriggersKey::SectionTester.key(),
+        TriggersKey::SubTesterDesc.key(),
+    )
+    .with_icon_path(IconName::Play.asset_path())
+    .with_keywords([
+        TriggersKey::TesterLineLabel.key(),
+        TriggersKey::TesterHostLabel.key(),
+        TriggersKey::ActionTestRun.key(),
+        "tester",
+        "regex",
+        "sample",
+        "match",
+    ]);
+    if guard.tester_ran {
+        let matched = guard.tester_results.len();
+        let (label, tone) = if matched > 0 {
+            (
+                view.fmt(TriggersKey::tester_matched_count(matched))
+                    .to_string(),
+                SettingsBadgeTone::Success,
+            )
+        } else {
+            (
+                view.msg(TriggersKey::TesterNoMatch).to_string(),
+                SettingsBadgeTone::Neutral,
+            )
+        };
+        tester_desc = tester_desc.with_badge(label, tone);
+    }
+
+    let (audit_badge, audit_tone) = if status.total_suppressed > 0 {
+        (
+            view.fmt(TriggersKey::status_suppressed_count(
+                status.total_suppressed,
+            ))
+            .to_string(),
+            SettingsBadgeTone::Warning,
+        )
+    } else {
+        (
+            view.fmt(TriggersKey::badge_audit_count(guard.audit_log.len()))
+                .to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    };
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_RULES,
+            TriggersKey::SectionRules.key(),
+            TriggersKey::SubRulesDesc.key(),
+        )
+        .with_icon_path(IconName::Zap.asset_path())
+        .with_badge(rules_badge, rules_tone)
+        .with_keywords([
+            TriggersKey::MasterTitle.key(),
+            TriggersKey::ActionAddRule.key(),
+            TriggersKey::FieldPattern.key(),
+            TriggersKey::FieldActionType.key(),
+            TriggersKey::FieldGuardrails.key(),
+            "rules",
+            "trigger",
+            "automation",
+            "webhook",
+            "script",
+            "regex",
+        ]),
+        tester_desc,
+        SettingsSubSectionDescriptor::new(
+            SUB_AUDIT,
+            TriggersKey::SectionAudit.key(),
+            TriggersKey::SubAuditDesc.key(),
+        )
+        .with_icon_path(IconName::History.asset_path())
+        .with_badge(audit_badge, audit_tone)
+        .with_keywords([
+            TriggersKey::ActionClearLog.key(),
+            TriggersKey::ActionResetGuardrails.key(),
+            TriggersKey::AuditFired.key(),
+            TriggersKey::AuditSuppressed.key(),
+            "audit",
+            "log",
+            "guardrails",
+            "cooldown",
+            "rate limit",
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 overview summary card shown above the sub-menu rows.
+pub fn render_triggers_overview_header(
+    shared: &TriggersSharedState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let guard = shared.read();
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let compiled = shared.engine.snapshot();
+    let error_count = compiled.errors().len();
+    let status = guard.guardrails.status_snapshot();
+    let active_count = guard.config.rules.iter().filter(|r| r.enabled).count();
+    let total_count = guard.config.rules.len();
+    let captured_count = guard.captured_output.len();
+    let enabled = guard.config.enabled;
+
+    let status_tone = if enabled {
+        Tone::Success
+    } else {
+        Tone::Neutral
+    };
+    let status_label = view.msg(if enabled {
+        TriggersKey::StatusEnabled
+    } else {
+        TriggersKey::StatusDisabled
+    });
+
+    let mut pills = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .child(
+            Badge::new(status_label, ct)
+                .tone(status_tone)
+                .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.fmt(TriggersKey::status_rules_active(active_count, total_count)),
+                ct,
+            )
+            .tone(if enabled { Tone::Accent } else { Tone::Neutral })
+            .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.fmt(TriggersKey::status_fired_count(status.total_fired)),
+                ct,
+            )
+            .tone(Tone::Success)
+            .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.fmt(TriggersKey::status_suppressed_count(
+                    status.total_suppressed,
+                )),
+                ct,
+            )
+            .tone(if status.total_suppressed > 0 {
+                Tone::Warning
+            } else {
+                Tone::Neutral
+            })
+            .size(ControlSize::Xs),
+        );
+
+    if captured_count > 0 {
+        pills = pills.child(
+            Badge::new(
+                view.fmt(TriggersKey::badge_captured_count(captured_count)),
+                ct,
+            )
+            .tone(Tone::Neutral)
+            .size(ControlSize::Xs),
+        );
+    }
+
+    if error_count > 0 {
+        pills = pills.child(
+            Badge::new(view.fmt(TriggersKey::status_errors_count(error_count)), ct)
+                .tone(Tone::Danger)
+                .bordered(true)
+                .icon(IconName::AlertCircle)
+                .size(ControlSize::Xs),
+        );
+    }
+
+    Card::new(ct)
+        .padding(12.0)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(ui_rem(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(ui_rem(8.0))
+                                .min_w(ui_rem(0.0))
+                                .flex_1()
+                                .child(StatusDot::from_tone(status_tone, ct).size(7.0))
+                                .child(
+                                    div()
+                                        .min_w(ui_rem(0.0))
+                                        .text_size(ui_rem(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(view.msg(TriggersKey::MasterTitle)),
+                                ),
+                        )
+                        .child(
+                            Switch::new("trig-overview-master-sw", enabled, ct)
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_toggle(dispatch(
+                                    sink,
+                                    TriggersMessage::SetMasterEnabled(!enabled),
+                                )),
+                        ),
+                )
+                .child(pills)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(ui_rem(6.0))
+                        .child(
+                            Button::new(
+                                "trig-overview-open-captured",
+                                view.msg(TriggersKey::CapturedPanelTitle),
+                                ct,
+                            )
+                            .variant(ButtonVariant::Subtle)
+                            .size(ControlSize::Sm)
+                            .icon(IconName::Flag)
+                            .motion(motion)
+                            .on_click(dispatch(sink, TriggersMessage::ToggleCapturedPanel)),
+                        )
+                        .child(
+                            Button::new(
+                                "trig-overview-reset-guardrails",
+                                view.msg(TriggersKey::ActionResetGuardrails),
+                                ct,
+                            )
+                            .variant(ButtonVariant::Secondary)
+                            .size(ControlSize::Sm)
+                            .icon(IconName::RefreshCw)
+                            .motion(motion)
+                            .on_click(dispatch(sink, TriggersMessage::ResetGuardrails)),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Renders a drilled-in sub-section for `Output Triggers` in Sub-Menu mode.
+pub fn render_triggers_sub_section(
+    shared: &TriggersSharedState,
+    sub_section_id: &str,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let guard = shared.read();
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+
+    match sub_section_id {
+        SUB_RULES => {
+            let compiled = shared.engine.snapshot();
+            let errors = compiled.errors();
+            let active_count = guard.config.rules.iter().filter(|r| r.enabled).count();
+            let total_count = guard.config.rules.len();
+
+            let mut header_bar = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(6.0))
+                .child(
+                    div().flex().items_center().flex_wrap().gap(px(6.0)).child(
+                        Badge::new(
+                            view.fmt(TriggersKey::status_rules_active(active_count, total_count)),
+                            ct,
+                        )
+                        .tone(if guard.config.enabled {
+                            Tone::Accent
+                        } else {
+                            Tone::Neutral
+                        })
+                        .size(ControlSize::Sm),
+                    ),
+                )
+                .child(
+                    Button::new(
+                        "trig-sub-reset-defaults",
+                        view.msg(TriggersKey::ActionResetDefaults),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::RotateCcw)
+                    .motion(motion)
+                    .on_click(dispatch(sink, TriggersMessage::ResetDefaults)),
+                );
+
+            if !errors.is_empty() {
+                header_bar = header_bar.child(
+                    Badge::new(view.fmt(TriggersKey::status_errors_count(errors.len())), ct)
+                        .tone(Tone::Danger)
+                        .bordered(true)
+                        .icon(IconName::AlertCircle)
+                        .size(ControlSize::Sm),
+                );
+            }
+
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    SettingsGroup::new(ct).motion(motion).child(
+                        ToggleRow::new(
+                            "trig-sub-master-toggle",
+                            view.msg(TriggersKey::MasterTitle),
+                            guard.config.enabled,
+                            ct,
+                        )
+                        .group_position(GroupRowPosition::Only)
+                        .motion(motion)
+                        .on_toggle(dispatch(
+                            sink,
+                            TriggersMessage::SetMasterEnabled(!guard.config.enabled),
+                        )),
+                    ),
+                )
+                .child(header_bar)
+                .child(render_rules_section(&guard, view, sink))
+                .into_any_element()
+        }
+        SUB_TESTER => render_tester_section(&guard, view, sink),
+        SUB_AUDIT => {
+            let status = guard.guardrails.status_snapshot();
+            let stats_row = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(
+                            Badge::new(
+                                view.fmt(TriggersKey::status_fired_count(status.total_fired)),
+                                ct,
+                            )
+                            .tone(Tone::Success)
+                            .size(ControlSize::Sm),
+                        )
+                        .child(
+                            Badge::new(
+                                view.fmt(TriggersKey::status_suppressed_count(
+                                    status.total_suppressed,
+                                )),
+                                ct,
+                            )
+                            .tone(if status.total_suppressed > 0 {
+                                Tone::Warning
+                            } else {
+                                Tone::Neutral
+                            })
+                            .size(ControlSize::Sm),
+                        ),
+                )
+                .child(
+                    Button::new(
+                        "trig-sub-reset-guardrails",
+                        view.msg(TriggersKey::ActionResetGuardrails),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::RefreshCw)
+                    .motion(motion)
+                    .on_click(dispatch(sink, TriggersMessage::ResetGuardrails)),
+                );
+
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(stats_row)
+                .child(render_audit_section(&guard, view, sink))
+                .into_any_element()
+        }
+        _ => {
+            drop(guard);
+            render_triggers_tab(shared, view, sink)
+        }
     }
 }
 
@@ -171,6 +630,7 @@ pub fn render_triggers_tab(
                     guard.config.enabled,
                     ct,
                 )
+                .group_position(GroupRowPosition::Only)
                 .motion(motion)
                 .on_toggle(dispatch(
                     sink,
@@ -900,6 +1360,7 @@ fn render_inline_editor(
                     rule.case_insensitive,
                     ct,
                 )
+                .group_position(GroupRowPosition::Only)
                 .motion(motion)
                 .on_toggle(dispatch(
                     sink,
@@ -950,6 +1411,7 @@ fn render_inline_editor(
                                 *append_newline,
                                 ct,
                             )
+                            .group_position(GroupRowPosition::First)
                             .motion(motion)
                             .on_toggle(dispatch(
                                 sink,
@@ -963,6 +1425,7 @@ fn render_inline_editor(
                                 *mask_in_log,
                                 ct,
                             )
+                            .group_position(GroupRowPosition::Last)
                             .motion(motion)
                             .on_toggle(dispatch(
                                 sink,
@@ -1266,6 +1729,7 @@ fn render_inline_editor(
                         g.fire_once,
                         ct,
                     )
+                    .group_position(GroupRowPosition::Middle)
                     .motion(motion)
                     .on_toggle(dispatch(
                         sink,
@@ -1279,6 +1743,7 @@ fn render_inline_editor(
                         rule.stop_on_match,
                         ct,
                     )
+                    .group_position(GroupRowPosition::Last)
                     .motion(motion)
                     .on_toggle(dispatch(sink, TriggersMessage::ToggleStopOnMatch(rule_id))),
                 ),

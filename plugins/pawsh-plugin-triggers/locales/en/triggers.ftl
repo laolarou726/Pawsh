@@ -139,3 +139,15 @@ triggers-guard-rate_limit = Rate limit ({ $limit }/min)
 triggers-guard-consecutive = Auto-send cap ({ $limit })
 triggers-error-invalid_regex = Invalid regex: { $message }
 triggers-error-empty_pattern = Pattern cannot be empty
+triggers-settings-tab_desc = Automate terminal responses, notifications, badges, and scripts on matching output.
+triggers-sub-rules_desc = Manage output match patterns, trigger actions, and per-rule rate limits.
+triggers-sub-tester_desc = Test sample output lines and host patterns against your active rules.
+triggers-sub-audit_desc = Inspect recent trigger fires, rate-limit suppressions, and reset guardrails.
+triggers-status-enabled = Enabled
+triggers-status-disabled = Disabled
+triggers-badge-audit_count =
+    { $count ->
+        [one] { $count } entry
+       *[other] { $count } entries
+    }
+triggers-badge-captured_count = { $count } captured

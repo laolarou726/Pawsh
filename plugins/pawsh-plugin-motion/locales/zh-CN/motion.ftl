@@ -2,6 +2,13 @@
 motion-plugin-name = 平滑动效
 motion-plugin-desc = 帧率同步动画与性能预设。
 motion-tab-title = 动效
+motion-sub-presets-title = 预设与实时预览
+motion-sub-presets-desc = 性能预设与交互式动效预览沙盒
+motion-sub-pacing-title = 系统与帧率节奏
+motion-sub-pacing-desc = 减弱动效策略、动画速度倍率与帧率上限
+motion-sub-effects-title = 细粒度动效开关
+motion-sub-effects-desc = 单独开关弹簧、平滑滚动、页面过渡与动态阴影
+motion-badge-effects_count = 已开启 { $active }/{ $total }
 motion-section-presets = 性能预设
 motion-section-sandbox = 实时交互预览
 motion-section-system = 系统与帧率控制

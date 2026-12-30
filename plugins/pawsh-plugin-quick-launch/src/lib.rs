@@ -56,7 +56,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, LaunchConfigService, PawshPlugin,
     PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
-    SettingsTabDescriptor,
+    SettingsSubSectionDescriptor, SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -804,14 +804,80 @@ impl UiPlugin for QuickLaunchUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        (tab_id == TAB_QUICK_LAUNCH)
+            .then(|| i18n::QuickLaunchKey::PluginDescription.key().to_string())
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_QUICK_LAUNCH {
+            return Vec::new();
+        }
+        let guard = self.shared.read();
+        if !guard.active {
+            return Vec::new();
+        }
+        settings_tab::build_sub_sections(&guard, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_QUICK_LAUNCH {
+            return None;
+        }
+        let guard = self.shared.read();
+        if !guard.active {
+            return None;
+        }
+        Some(settings_tab::render_overview_header(&guard, view, sink))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_QUICK_LAUNCH {
+            return None;
+        }
+        let guard = self.shared.read();
+        if !guard.active {
+            return None;
+        }
+        Some(settings_tab::render_settings_sub_section(
+            sub_section_id,
+            &guard,
+            view,
+            sink,
+        ))
+    }
+
+    fn clear_settings_input_focus(&mut self) {}
+
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         use i18n::QuickLaunchKey as K;
         vec![
             SettingsSearchItem::new(TAB_QUICK_LAUNCH, K::SettingsEnabledTitle.key())
+                .with_anchor(settings_tab::SUB_BEHAVIOR)
                 .with_section(K::SettingsSectionGeneral.key())
                 .with_description(K::SettingsEnabledSubtitle.key())
                 .with_keywords(["jump list", "dock", "tray", "recent"]),
             SettingsSearchItem::new(TAB_QUICK_LAUNCH, K::SettingsOpenBehaviorTitle.key())
+                .with_anchor(settings_tab::SUB_BEHAVIOR)
                 .with_section(K::SettingsSectionBehavior.key())
                 .with_keywords([
                     K::SettingsOpenBehaviorReuse.key(),
@@ -820,12 +886,22 @@ impl UiPlugin for QuickLaunchUiPlugin {
                     K::SettingsQuickTasksTitle.key(),
                 ]),
             SettingsSearchItem::new(TAB_QUICK_LAUNCH, K::SettingsSectionSources.key())
+                .with_anchor(settings_tab::SUB_BEHAVIOR)
                 .with_keywords([
                     K::SettingsTrackLocalTitle.key(),
                     K::SettingsTrackSshTitle.key(),
                     K::SettingsTrackOtherTitle.key(),
                 ]),
+            SettingsSearchItem::new(TAB_QUICK_LAUNCH, K::SettingsSectionLaunchConfigs.key())
+                .with_anchor(settings_tab::SUB_LISTS)
+                .with_keywords([
+                    K::SettingsLaunchConfigsSaveCurrent.key(),
+                    K::SettingsShowLaunchConfigsTitle.key(),
+                    "workspace",
+                    "layout",
+                ]),
             SettingsSearchItem::new(TAB_QUICK_LAUNCH, K::SettingsSectionHistory.key())
+                .with_anchor(settings_tab::SUB_LISTS)
                 .with_keywords([K::SettingsHistoryClear.key(), K::SettingsSyncNow.key()]),
         ]
     }
@@ -1404,6 +1480,9 @@ Exec=/usr/bin/pawsh --cwd /tmp
                     active_popover: None,
                     settings_open: true,
                     active_settings_tab: Some(TAB_QUICK_LAUNCH),
+                    active_settings_sub_section: None,
+                    settings_highlight_anchor: None,
+                    mcp_server_enabled: false,
                     reduce_motion: true,
                     commands: &commands,
                     quick_connect: &[],
@@ -1471,6 +1550,9 @@ Exec=/usr/bin/pawsh --cwd /tmp
                 active_popover: None,
                 settings_open: true,
                 active_settings_tab: Some(TAB_QUICK_LAUNCH),
+                active_settings_sub_section: None,
+                settings_highlight_anchor: None,
+                mcp_server_enabled: false,
                 reduce_motion: true,
                 commands: &commands,
                 quick_connect: &[],
@@ -1698,6 +1780,86 @@ Exec=/usr/bin/pawsh --cwd /tmp
         assert!(shared.read().launch_configs_service.is_none());
         assert_eq!(shared.read().visible_launch_configs().len(), 0);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quick_launch_sub_menus_overview_and_search_anchors() {
+        let dir = temp_config_dir("sub-menus");
+        let shared = Arc::new(RwLock::new(QuickLaunchState::default()));
+        let ui = QuickLaunchUiPlugin { shared };
+        ui.shared.write().activate_with(None, dir.clone());
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let i18n_reg = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En);
+        i18n_reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
+        let i18n = i18n_reg.snapshot();
+        let term_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(1024.0), gpui_kit::px(720.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_QUICK_LAUNCH),
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert!(
+            ui.settings_tab_description(TAB_QUICK_LAUNCH, &view)
+                .is_some()
+        );
+        let subs = ui.settings_sub_sections(TAB_QUICK_LAUNCH, &view);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["behavior", "lists"]);
+        assert!(
+            ui.render_settings_overview_header(TAB_QUICK_LAUNCH, &view, &sink)
+                .is_some()
+        );
+        assert!(
+            ui.render_settings_tab(TAB_QUICK_LAUNCH, &view, &sink)
+                .is_some()
+        );
+        for sub_id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_QUICK_LAUNCH, sub_id, &view, &sink)
+                    .is_some()
+            );
+        }
+        for item in ui.settings_search_items(&view) {
+            let anchor = item.anchor_id.as_deref().expect("search anchor set");
+            assert!(ids.contains(&anchor), "unexpected anchor {anchor}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

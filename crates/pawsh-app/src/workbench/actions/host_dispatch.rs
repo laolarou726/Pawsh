@@ -373,6 +373,9 @@ impl PawshWorkbench {
             HostAction::SetLocale(locale) => {
                 self.apply_locale_setting(Some(locale), queue, window, cx);
             }
+            HostAction::SetMcpServerEnabled(enabled) => {
+                self.set_mcp_server_enabled(enabled, cx);
+            }
             HostAction::SetLogLevel(level) => {
                 self.state.config.logging.level = level;
                 self.services.log_runtime.set_level(level);

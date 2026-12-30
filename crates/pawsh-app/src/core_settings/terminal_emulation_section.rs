@@ -13,8 +13,8 @@ use crate::core_settings::terminal_tab::{
 use crate::i18n::AppSettingsKey;
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
 use pawsh_components::{
-    Button, ButtonVariant, Chip, ControlSize, NumericStepper, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingRow, SettingsGroup, TextInput, ToggleRow,
+    Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, NumericStepper, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput, ToggleRow,
 };
 use pawsh_config::{TerminalSettings, default_word_separators};
 use pawsh_core::{AmbiguousWidth, I18nSnapshot};
@@ -268,6 +268,7 @@ pub fn render_emulation_section(
         comp,
     )
     .subtitle(i18n.msg_shared(AppSettingsKey::ExperimentalBidiDesc))
+    .group_position(GroupRowPosition::Last)
     .motion(*motion)
     .on_toggle(move |window, cx| {
         dispatch_advanced(

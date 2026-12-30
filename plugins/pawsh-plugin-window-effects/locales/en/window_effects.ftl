@@ -1,5 +1,19 @@
 # Fluent translation catalog `WindowEffectsKey` (`window_effects.*`) — English (`en`)
 window_effects-tab-acrylic = Acrylic
+window_effects-tab-description = Translucent backdrops, opacity, blur radius, pane effects, custom wallpaper, and visual shaders.
+window_effects-submenu-backdrop-title = Backdrop & Opacity
+window_effects-submenu-backdrop-desc = Acrylic/transparent/opaque surface mode, window & chrome opacity, and in-app blur radius.
+window_effects-submenu-panes-title = Padding & Pane Effects
+window_effects-submenu-panes-desc = Terminal inner padding, active pane focus glow, and unfocused pane dimming.
+window_effects-submenu-wallpaper-title = Custom Wallpaper
+window_effects-submenu-wallpaper-desc = Background image path, fit mode, opacity, blur, and color tint overlay.
+window_effects-submenu-shaders-title = Visual Shaders
+window_effects-submenu-shaders-desc = Subtle CRT scanlines, soft bloom, cursor trail presets, and effect intensity.
+window_effects-overview-opacity_badge = Win { $win }% · Chrome { $chrome }%
+window_effects-overview-blur_badge = Blur { $blur } px
+window_effects-overview-padding_badge = { $pad } px
+window_effects-overview-wallpaper_badge = Wallpaper: { $status }
+window_effects-overview-shader_badge = Shader: { $preset }
 window_effects-section-backdrop = BACKDROP
 window_effects-section-window_opacity = WINDOW OPACITY
 window_effects-section-chrome_opacity = CHROME OPACITY

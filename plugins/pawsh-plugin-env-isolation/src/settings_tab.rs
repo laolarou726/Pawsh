@@ -12,12 +12,14 @@ use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
 };
-use pawsh_plugin_api::{GuardSeverity, PluginActions};
+use pawsh_plugin_api::{
+    GuardSeverity, PluginActions, SettingsBadgeTone, SettingsSubSectionDescriptor,
+};
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, IconButton,
-    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup,
-    Slider, StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone,
-    labeled_field, labeled_input,
+    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, GroupRowPosition,
+    IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
+    SettingsGroup, Slider, StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow,
+    Tone, labeled_field, labeled_input,
 };
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::ui_rem;
@@ -29,6 +31,292 @@ use std::rc::Rc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 const WATERMARK_TIER_SCALES: [f32; 4] = [0.50, 1.00, 1.50, 2.00];
+
+/// Sub-section slug for Visual Indicators.
+pub const SUB_ENV_VISUAL: &str = "visual";
+/// Sub-section slug for Dangerous Command Guard.
+pub const SUB_ENV_GUARD: &str = "guard";
+/// Sub-section slug for Environment Rules & Presets.
+pub const SUB_ENV_RULES: &str = "rules";
+
+const TOTAL_VISUAL_LAYERS: usize = 7;
+
+fn active_visual_layers_count(cfg: &EnvIsolationConfig) -> usize {
+    [
+        cfg.enable_titlebar_tint,
+        cfg.enable_border_highlight,
+        cfg.enable_watermark,
+        cfg.enable_tab_accent,
+        cfg.enable_pane_badge,
+        cfg.enable_terminal_bg_tint,
+        cfg.enable_auto_theme,
+    ]
+    .into_iter()
+    .filter(|&enabled| enabled)
+    .count()
+}
+
+/// Builds the macOS-style secondary sub-menu descriptors for `Environment Isolation`.
+pub fn build_env_sub_sections(
+    state: &EnvIsolationState,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<SettingsSubSectionDescriptor> {
+    let cfg = &state.config;
+    let active_layers = active_visual_layers_count(cfg);
+    let guard_cfg = &cfg.command_guard;
+    let guard_active_rules = guard_cfg.rules.iter().filter(|r| r.enabled).count();
+    let active_env_rules = cfg.rules.iter().filter(|r| r.enabled).count();
+    let total_env_rules = cfg.rules.len();
+
+    let guard_on = cfg.enabled && guard_cfg.enabled;
+    let guard_badge = if guard_on {
+        view.fmt(EnvIsolationKey::status_guard_summary(
+            guard_cfg.protected_envs.len(),
+            guard_active_rules,
+        ))
+        .to_string()
+    } else {
+        view.msg(EnvIsolationKey::SettingsRuleDisabled).to_string()
+    };
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_ENV_VISUAL,
+            EnvIsolationKey::SettingsSectionVisuals.key(),
+            EnvIsolationKey::SubVisualDesc.key(),
+        )
+        .with_icon_path(IconName::Palette.asset_path())
+        .with_badge(
+            view.fmt(EnvIsolationKey::status_layers_count(
+                active_layers,
+                TOTAL_VISUAL_LAYERS,
+            ))
+            .to_string(),
+            if cfg.enabled {
+                SettingsBadgeTone::Accent
+            } else {
+                SettingsBadgeTone::Neutral
+            },
+        )
+        .with_keywords([
+            EnvIsolationKey::SettingsEnabledTitle.key(),
+            EnvIsolationKey::SettingsTitlebarTintTitle.key(),
+            EnvIsolationKey::SettingsBorderTitle.key(),
+            EnvIsolationKey::SettingsWatermarkTitle.key(),
+            EnvIsolationKey::SettingsTabAccentTitle.key(),
+            EnvIsolationKey::SettingsPaneBadgeTitle.key(),
+            EnvIsolationKey::SettingsTerminalBgTintTitle.key(),
+            EnvIsolationKey::SettingsAutoThemeTitle.key(),
+            "visual",
+            "watermark",
+            "tint",
+            "auto theme",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_ENV_GUARD,
+            EnvIsolationKey::SettingsSectionGuard.key(),
+            EnvIsolationKey::SubGuardDesc.key(),
+        )
+        .with_icon_path(IconName::ShieldAlert.asset_path())
+        .with_badge(
+            guard_badge,
+            if guard_on {
+                SettingsBadgeTone::Warning
+            } else {
+                SettingsBadgeTone::Neutral
+            },
+        )
+        .with_keywords([
+            EnvIsolationKey::SettingsGuardEnabledTitle.key(),
+            EnvIsolationKey::SettingsGuardEnvsLabel.key(),
+            "dangerous command",
+            "command guard",
+            "rm -rf",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_ENV_RULES,
+            EnvIsolationKey::SettingsSectionRules.key(),
+            EnvIsolationKey::SubRulesDesc.key(),
+        )
+        .with_icon_path(IconName::Layers.asset_path())
+        .with_badge(
+            view.fmt(EnvIsolationKey::status_rules_count(
+                active_env_rules,
+                total_env_rules,
+            ))
+            .to_string(),
+            if active_env_rules > 0 {
+                SettingsBadgeTone::Accent
+            } else {
+                SettingsBadgeTone::Neutral
+            },
+        )
+        .with_keywords([
+            EnvIsolationKey::SettingsAddRule.key(),
+            EnvIsolationKey::SettingsResetPresets.key(),
+            "prod",
+            "staging",
+            "dev",
+            "rules",
+            "presets",
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 overview summary card shown above Environment Isolation sub-menu rows.
+pub fn render_env_overview_header(
+    state: &EnvIsolationState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let cfg = &state.config;
+    let active_layers = active_visual_layers_count(cfg);
+    let guard_cfg = &cfg.command_guard;
+    let guard_on = cfg.enabled && guard_cfg.enabled;
+    let guard_active_rules = guard_cfg.rules.iter().filter(|r| r.enabled).count();
+    let active_env_rules = cfg.rules.iter().filter(|r| r.enabled).count();
+    let total_env_rules = cfg.rules.len();
+
+    let master_tone = if cfg.enabled {
+        Tone::Success
+    } else {
+        Tone::Neutral
+    };
+    let master_label = view.msg(if cfg.enabled {
+        EnvIsolationKey::SettingsRuleEnabled
+    } else {
+        EnvIsolationKey::SettingsRuleDisabled
+    });
+    let guard_label = if guard_on {
+        format!(
+            "{}: {}",
+            view.msg(EnvIsolationKey::SettingsSectionGuard),
+            view.fmt(EnvIsolationKey::status_guard_summary(
+                guard_cfg.protected_envs.len(),
+                guard_active_rules,
+            ))
+        )
+    } else {
+        format!(
+            "{}: {}",
+            view.msg(EnvIsolationKey::SettingsSectionGuard),
+            view.msg(EnvIsolationKey::SettingsRuleDisabled),
+        )
+    };
+
+    Card::new(ct)
+        .padding(12.0)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(ui_rem(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(ui_rem(8.0))
+                                .min_w(ui_rem(0.0))
+                                .flex_1()
+                                .child(StatusDot::from_tone(master_tone, ct).size(7.0))
+                                .child(
+                                    div()
+                                        .min_w(ui_rem(0.0))
+                                        .text_size(ui_rem(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(view.msg(EnvIsolationKey::SettingsEnabledTitle)),
+                                ),
+                        )
+                        .child(
+                            Switch::new("env-overview-master-sw", cfg.enabled, ct)
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_toggle(dispatch_msg(
+                                    sink,
+                                    EnvIsolationMessage::SetEnabled(!cfg.enabled),
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(ui_rem(6.0))
+                        .child(
+                            Badge::new(master_label, ct)
+                                .tone(master_tone)
+                                .size(ControlSize::Xs),
+                        )
+                        .child(
+                            Badge::new(
+                                view.fmt(EnvIsolationKey::status_layers_count(
+                                    active_layers,
+                                    TOTAL_VISUAL_LAYERS,
+                                )),
+                                ct,
+                            )
+                            .tone(if cfg.enabled {
+                                Tone::Accent
+                            } else {
+                                Tone::Neutral
+                            })
+                            .size(ControlSize::Xs),
+                        )
+                        .child(
+                            Badge::new(guard_label, ct)
+                                .tone(if guard_on {
+                                    Tone::Warning
+                                } else {
+                                    Tone::Neutral
+                                })
+                                .size(ControlSize::Xs),
+                        )
+                        .child(
+                            Badge::new(
+                                view.fmt(EnvIsolationKey::status_rules_count(
+                                    active_env_rules,
+                                    total_env_rules,
+                                )),
+                                ct,
+                            )
+                            .tone(Tone::Neutral)
+                            .size(ControlSize::Xs),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Renders a drilled-in sub-section for `Environment Isolation` in Sub-Menu mode.
+pub fn render_settings_sub_section(
+    state: &EnvIsolationState,
+    sub_section_id: &str,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    match sub_section_id {
+        SUB_ENV_VISUAL => render_visuals_section(state, view, sink),
+        SUB_ENV_GUARD => render_command_guard_section(state, view, sink),
+        SUB_ENV_RULES => render_rules_section(state, view, sink),
+        _ => render_settings_tab(state, view, sink),
+    }
+}
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -52,8 +340,25 @@ fn nearest_watermark_tier(scale: f32) -> usize {
     }
 }
 
-/// Renders the `Environment Isolation` Preferences tab.
+/// Renders the `Environment Isolation` Preferences tab (Flat mode).
 pub fn render_settings_tab(
+    state: &EnvIsolationState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0))
+        .child(render_visuals_section(state, view, sink))
+        .child(render_command_guard_section(state, view, sink))
+        .child(render_rules_section(state, view, sink))
+        .into_any_element()
+}
+
+fn render_visuals_section(
     state: &EnvIsolationState,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -144,62 +449,6 @@ pub fn render_settings_tab(
     )
     .motion(motion);
 
-    // Rules header with Add + Reset actions
-    let rules_header = SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionRules), ct)
-        .icon(IconName::ShieldAlert)
-        .trailing_element(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap(ui_rem(6.0))
-                .child(
-                    Button::new(
-                        "env-add-custom-rule",
-                        view.msg(EnvIsolationKey::SettingsAddRule),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Xs)
-                    .icon(IconName::Plus)
-                    .motion(motion)
-                    .on_click(dispatch_msg(sink, EnvIsolationMessage::AddCustomRule)),
-                )
-                .child(
-                    Button::new(
-                        "env-reset-presets",
-                        view.msg(EnvIsolationKey::SettingsResetPresets),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Xs)
-                    .icon(IconName::RotateCcw)
-                    .motion(motion)
-                    .on_click(dispatch_msg(sink, EnvIsolationMessage::ResetPresets)),
-                ),
-        );
-
-    let mut rules_list = div().w_full().flex().flex_col().gap(ui_rem(8.0));
-    if cfg.rules.is_empty() {
-        rules_list = rules_list.child(
-            Card::new(ct).padding(4.0).motion(motion).child(
-                EmptyState::new(view.msg(EnvIsolationKey::SettingsRulePatternsEmpty), ct)
-                    .icon(IconName::ShieldAlert)
-                    .action(
-                        view.msg(EnvIsolationKey::SettingsAddRule),
-                        dispatch_msg(sink, EnvIsolationMessage::AddCustomRule),
-                    )
-                    .motion(motion),
-            ),
-        );
-    } else {
-        for rule in &cfg.rules {
-            let active_editor = state.editor.as_ref().filter(|ed| ed.rule_id == rule.id);
-            rules_list = rules_list.child(render_rule_card(rule, active_editor, view, sink));
-        }
-    }
-
     let visuals_group = SettingsGroup::new(ct)
         .motion(motion)
         .child(
@@ -209,6 +458,7 @@ pub fn render_settings_tab(
                 cfg.enabled,
                 ct,
             )
+            .group_position(GroupRowPosition::First)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -222,6 +472,7 @@ pub fn render_settings_tab(
                 cfg.enable_titlebar_tint,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .indent(true)
             .disabled(layers_disabled)
             .motion(motion)
@@ -237,6 +488,7 @@ pub fn render_settings_tab(
                 cfg.enable_border_highlight,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .indent(true)
             .disabled(layers_disabled)
             .motion(motion)
@@ -252,6 +504,7 @@ pub fn render_settings_tab(
                 cfg.enable_watermark,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .indent(true)
             .disabled(layers_disabled)
             .motion(motion)
@@ -268,6 +521,7 @@ pub fn render_settings_tab(
                 cfg.enable_tab_accent,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .indent(true)
             .disabled(layers_disabled)
             .motion(motion)
@@ -283,6 +537,7 @@ pub fn render_settings_tab(
                 cfg.enable_pane_badge,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .indent(true)
             .disabled(layers_disabled)
             .motion(motion)
@@ -298,6 +553,7 @@ pub fn render_settings_tab(
                 cfg.detect_nested_remote_sessions,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .indent(true)
             .disabled(layers_disabled)
             .motion(motion)
@@ -313,6 +569,7 @@ pub fn render_settings_tab(
                 cfg.enable_terminal_bg_tint,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .indent(true)
             .disabled(layers_disabled)
             .motion(motion)
@@ -371,6 +628,7 @@ pub fn render_settings_tab(
                 cfg.enable_auto_theme,
                 ct,
             )
+            .group_position(GroupRowPosition::Last)
             .indent(true)
             .disabled(layers_disabled)
             .motion(motion)
@@ -385,31 +643,87 @@ pub fn render_settings_tab(
         .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(ui_rem(14.0))
+        .gap(ui_rem(6.0))
         .child(
+            SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionVisuals), ct)
+                .icon(IconName::Palette),
+        )
+        .child(visuals_group)
+        .into_any_element()
+}
+
+fn render_rules_section(
+    state: &EnvIsolationState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let cfg = &state.config;
+
+    let rules_header = SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionRules), ct)
+        .icon(IconName::ShieldAlert)
+        .trailing_element(
             div()
-                .w_full()
-                .min_w(ui_rem(0.0))
+                .flex_shrink_0()
                 .flex()
-                .flex_col()
+                .items_center()
+                .flex_wrap()
                 .gap(ui_rem(6.0))
                 .child(
-                    SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionVisuals), ct)
-                        .icon(IconName::Palette),
+                    Button::new(
+                        "env-add-custom-rule",
+                        view.msg(EnvIsolationKey::SettingsAddRule),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::Plus)
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, EnvIsolationMessage::AddCustomRule)),
                 )
-                .child(visuals_group),
-        )
-        .child(render_command_guard_section(state, view, sink))
-        .child(
-            div()
-                .w_full()
-                .min_w(ui_rem(0.0))
-                .flex()
-                .flex_col()
-                .gap(ui_rem(6.0))
-                .child(rules_header)
-                .child(rules_list),
-        )
+                .child(
+                    Button::new(
+                        "env-reset-presets",
+                        view.msg(EnvIsolationKey::SettingsResetPresets),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::RotateCcw)
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, EnvIsolationMessage::ResetPresets)),
+                ),
+        );
+
+    let mut rules_list = div().w_full().flex().flex_col().gap(ui_rem(8.0));
+    if cfg.rules.is_empty() {
+        rules_list = rules_list.child(
+            Card::new(ct).padding(4.0).motion(motion).child(
+                EmptyState::new(view.msg(EnvIsolationKey::SettingsRulePatternsEmpty), ct)
+                    .icon(IconName::ShieldAlert)
+                    .action(
+                        view.msg(EnvIsolationKey::SettingsAddRule),
+                        dispatch_msg(sink, EnvIsolationMessage::AddCustomRule),
+                    )
+                    .motion(motion),
+            ),
+        );
+    } else {
+        for rule in &cfg.rules {
+            let active_editor = state.editor.as_ref().filter(|ed| ed.rule_id == rule.id);
+            rules_list = rules_list.child(render_rule_card(rule, active_editor, view, sink));
+        }
+    }
+
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(rules_header)
+        .child(rules_list)
         .into_any_element()
 }
 
@@ -445,6 +759,7 @@ fn render_command_guard_section(
         guard_cfg.enabled,
         ct,
     )
+    .group_position(GroupRowPosition::First)
     .disabled(!state.config.enabled)
     .motion(motion)
     .on_toggle(dispatch_msg(

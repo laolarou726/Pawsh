@@ -190,3 +190,14 @@ rdp-settings-saved_count =
 rdp-settings-open_connect = New RDP Connection
 rdp-settings-clear_certs = Clear All
 rdp-settings-revoke_cert = Revoke
+rdp-settings-tab_desc = Manage saved RDP profiles, NLA/TLS certificate policy, graphics pipeline, and desktop experience.
+rdp-sub-profiles_desc = Browse, edit, or delete saved Remote Desktop connection profiles.
+rdp-sub-security_title = Security & Certificates
+rdp-sub-security_desc = Configure default security protocol, TLS certificate verification, and trusted TOFU hosts.
+rdp-sub-display_title = Display, Performance & Experience
+rdp-sub-display_desc = Configure network preset, graphics codec, frame rate, DPI scaling, audio, and visual flags.
+rdp-settings-certs_count =
+    { $count ->
+        [one] { $count } trusted cert
+       *[other] { $count } trusted certs
+    }

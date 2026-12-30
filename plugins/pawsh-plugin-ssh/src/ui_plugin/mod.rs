@@ -61,6 +61,7 @@ use pawsh_plugin_api::OverlayId;
 use pawsh_plugin_api::PluginActions;
 use pawsh_plugin_api::PluginCapabilities;
 use pawsh_plugin_api::SettingsSearchItem;
+use pawsh_plugin_api::SettingsSubSectionDescriptor;
 use pawsh_plugin_api::SettingsTabDescriptor;
 use pawsh_plugin_api::StatusAlign;
 use pawsh_plugin_api::TerminalBarDock;
@@ -488,6 +489,47 @@ impl UiPlugin for SshUiPlugin {
             priority: 40,
         }]
     }
+
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        if tab_id == TAB_SSH {
+            Some(SshKey::SettingsTabDesc.key().to_string())
+        } else {
+            None
+        }
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        self.settings_sub_sections_impl(tab_id, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        self.render_settings_overview_header_impl(tab_id, view, sink)
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        self.render_settings_sub_section_impl(tab_id, sub_section_id, view, sink)
+    }
+
+    fn clear_settings_input_focus(&mut self) {}
 
     fn settings_search_items(&self, view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         self.settings_search_items_impl(view)

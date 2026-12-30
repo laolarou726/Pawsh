@@ -290,6 +290,14 @@ impl WindowEffectsUiPlugin {
             vec![HostAction::NotifyPluginUi]
         }
     }
+
+    fn wallpaper_input_is_active(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        Self::tab_is_interactive(view)
+            && (self.wallpaper_path_focused || self.wallpaper_tint_focused)
+            && view
+                .active_settings_sub_section
+                .is_none_or(|sub| sub == acrylic_tab::SUB_WALLPAPER)
+    }
 }
 
 impl UiPlugin for WindowEffectsUiPlugin {
@@ -313,9 +321,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
         let popover_open = view
             .active_popover
             .is_some_and(|id| id.as_str() == OVERLAY_ACRYLIC_POPOVER);
-        popover_open
-            || (Self::tab_is_interactive(view)
-                && (self.wallpaper_path_focused || self.wallpaper_tint_focused))
+        popover_open || self.wallpaper_input_is_active(view)
     }
 
     fn on_activate(
@@ -389,6 +395,67 @@ impl UiPlugin for WindowEffectsUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        (tab_id == TAB_ACRYLIC).then(|| i18n::WindowEffectsKey::TabDescription.key().to_string())
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<pawsh_plugin_api::SettingsSubSectionDescriptor> {
+        if tab_id != TAB_ACRYLIC {
+            return Vec::new();
+        }
+        let Ok(guard) = self.shared.read() else {
+            return Vec::new();
+        };
+        acrylic_tab::build_settings_sub_sections(&guard.config, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_ACRYLIC {
+            return None;
+        }
+        let config = self.shared.read().ok()?.config.clone();
+        Some(acrylic_tab::render_settings_overview_header(&config, view))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_ACRYLIC {
+            return None;
+        }
+        let config = self.shared.read().ok()?.config.clone();
+        let inputs = acrylic_tab::AcrylicTabInputs {
+            path: &self.wallpaper_path_edit,
+            path_focused: self.wallpaper_path_focused,
+            tint: &self.wallpaper_tint_edit,
+            tint_focused: self.wallpaper_tint_focused,
+            tint_invalid: self.wallpaper_tint_invalid,
+        };
+        acrylic_tab::render_acrylic_sub_section(sub_section_id, &config, &inputs, view, sink)
+    }
+
+    fn clear_settings_input_focus(&mut self) {
+        self.wallpaper_path_focused = false;
+        self.wallpaper_tint_focused = false;
+    }
+
     fn render_settings_tab(
         &self,
         tab_id: &str,
@@ -412,10 +479,12 @@ impl UiPlugin for WindowEffectsUiPlugin {
     }
 
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        use acrylic_tab::{SUB_BACKDROP, SUB_PANES, SUB_SHADERS, SUB_WALLPAPER};
         use i18n::WindowEffectsKey as K;
-        let mut items =
-            vec![
-                SettingsSearchItem::new(TAB_ACRYLIC, K::SectionBackdrop.key()).with_keywords([
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionBackdrop.key())
+                .with_anchor(SUB_BACKDROP)
+                .with_keywords([
                     K::ModeAcrylic.key(),
                     K::ModeTransparent.key(),
                     K::ModeGlass.key(),
@@ -424,19 +493,27 @@ impl UiPlugin for WindowEffectsUiPlugin {
                     "mica",
                     "blur",
                 ]),
-                SettingsSearchItem::new(TAB_ACRYLIC, K::SectionWindowOpacity.key())
-                    .with_keywords([K::HintLowLegibility.key(), "transparency", "alpha"]),
-                SettingsSearchItem::new(TAB_ACRYLIC, K::SectionChromeOpacity.key())
-                    .with_keywords(["titlebar", "opacity"]),
-                SettingsSearchItem::new(TAB_ACRYLIC, K::SectionBlurRadius.key())
-                    .with_keywords(["blur", "gaussian", "backdrop"]),
-                SettingsSearchItem::new(TAB_ACRYLIC, K::SectionTerminalPadding.key())
-                    .with_keywords(["padding", "margin"]),
-                SettingsSearchItem::new(TAB_ACRYLIC, K::ToggleFocusGlowTitle.key())
-                    .with_section(K::SectionPaneEffects.key()),
-                SettingsSearchItem::new(TAB_ACRYLIC, K::ToggleDimUnfocusedTitle.key())
-                    .with_section(K::SectionPaneEffects.key()),
-                SettingsSearchItem::new(TAB_ACRYLIC, K::SectionWallpaper.key()).with_keywords([
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionWindowOpacity.key())
+                .with_anchor(SUB_BACKDROP)
+                .with_keywords([K::HintLowLegibility.key(), "transparency", "alpha"]),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionChromeOpacity.key())
+                .with_anchor(SUB_BACKDROP)
+                .with_keywords(["titlebar", "opacity"]),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionBlurRadius.key())
+                .with_anchor(SUB_BACKDROP)
+                .with_keywords(["blur", "gaussian", "backdrop"]),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionTerminalPadding.key())
+                .with_anchor(SUB_PANES)
+                .with_keywords(["padding", "margin"]),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::ToggleFocusGlowTitle.key())
+                .with_anchor(SUB_PANES)
+                .with_section(K::SectionPaneEffects.key()),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::ToggleDimUnfocusedTitle.key())
+                .with_anchor(SUB_PANES)
+                .with_section(K::SectionPaneEffects.key()),
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionWallpaper.key())
+                .with_anchor(SUB_WALLPAPER)
+                .with_keywords([
                     K::WallpaperPathTitle.key(),
                     K::WallpaperPathPlaceholder.key(),
                     K::WallpaperFitTitle.key(),
@@ -454,7 +531,9 @@ impl UiPlugin for WindowEffectsUiPlugin {
                     "jpg",
                     "webp",
                 ]),
-                SettingsSearchItem::new(TAB_ACRYLIC, K::SectionShaders.key()).with_keywords([
+            SettingsSearchItem::new(TAB_ACRYLIC, K::SectionShaders.key())
+                .with_anchor(SUB_SHADERS)
+                .with_keywords([
                     K::ShaderPresetNone.key(),
                     K::ShaderPresetSubtleCrt.key(),
                     K::ShaderPresetSoftBloom.key(),
@@ -471,12 +550,13 @@ impl UiPlugin for WindowEffectsUiPlugin {
                     "bloom",
                     "shader",
                 ]),
-            ];
+        ];
         if let Ok(guard) = self.shared.read()
             && let Some(ref path) = guard.config.background_image_path
         {
             items.push(
                 SettingsSearchItem::new(TAB_ACRYLIC, K::WallpaperPathTitle.key())
+                    .with_anchor(SUB_WALLPAPER)
                     .with_section(K::SectionWallpaper.key())
                     .with_keyword(path.display().to_string()),
             );
@@ -823,9 +903,11 @@ impl UiPlugin for WindowEffectsUiPlugin {
             return Some(vec![HostAction::ClosePopover]);
         }
 
-        if !Self::tab_is_interactive(view) {
-            self.wallpaper_path_focused = false;
-            self.wallpaper_tint_focused = false;
+        if !self.wallpaper_input_is_active(view) {
+            if !Self::tab_is_interactive(view) {
+                self.wallpaper_path_focused = false;
+                self.wallpaper_tint_focused = false;
+            }
             return None;
         }
 
@@ -876,7 +958,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
-        if !Self::tab_is_interactive(view) {
+        if !self.wallpaper_input_is_active(view) {
             return None;
         }
         if self.wallpaper_path_focused {
@@ -901,7 +983,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !Self::tab_is_interactive(view) {
+        if !self.wallpaper_input_is_active(view) {
             return None;
         }
         let clean = text.replace(['\r', '\n'], "").trim().to_string();
@@ -925,7 +1007,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !Self::tab_is_interactive(view) {
+        if !self.wallpaper_input_is_active(view) {
             return None;
         }
         if self.wallpaper_path_focused {
@@ -1309,6 +1391,9 @@ terminal_padding = 99.0
                 active_popover: None,
                 settings_open: true,
                 active_settings_tab: Some(TAB_ACRYLIC),
+                active_settings_sub_section: None,
+                settings_highlight_anchor: None,
+                mcp_server_enabled: false,
                 reduce_motion: self.reduce_motion,
                 commands: &self.commands,
                 quick_connect: &[],
@@ -1473,5 +1558,101 @@ terminal_padding = 99.0
             assert_eq!(noop.len(), 0);
         })
         .unwrap();
+    }
+
+    #[test]
+    fn window_effects_sub_menus_overview_search_anchors_and_focus_gating() {
+        let mut ui = WindowEffectsUiPlugin {
+            shared: Arc::new(RwLock::new(WindowEffectsState::default())),
+            wallpaper_path_edit: TextEditState::default(),
+            wallpaper_path_focused: false,
+            wallpaper_tint_edit: TextEditState::default(),
+            wallpaper_tint_focused: false,
+            wallpaper_tint_invalid: false,
+        };
+
+        let theme = Arc::new(pawsh_ui::ResolvedTheme::core_default());
+        let motion = MotionPolicy::instant();
+        let i18n = pawsh_core::I18nRegistry::new().snapshot();
+        let term_cfg = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+
+        let mut view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_cfg,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(px(1024.0), px(720.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_ACRYLIC),
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert!(ui.settings_tab_description(TAB_ACRYLIC, &view).is_some());
+        let subs = ui.settings_sub_sections(TAB_ACRYLIC, &view);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["backdrop", "panes", "wallpaper", "shaders"]);
+
+        assert!(
+            ui.render_settings_overview_header(TAB_ACRYLIC, &view, &sink)
+                .is_some()
+        );
+        for id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_ACRYLIC, id, &view, &sink)
+                    .is_some()
+            );
+        }
+        assert!(
+            ui.render_settings_sub_section(TAB_ACRYLIC, "unknown", &view, &sink)
+                .is_none()
+        );
+        assert!(ui.render_settings_tab(TAB_ACRYLIC, &view, &sink).is_some());
+
+        for item in ui.settings_search_items(&view) {
+            let anchor = item
+                .anchor_id
+                .as_deref()
+                .expect("window effects search item must specify anchor");
+            assert!(ids.contains(&anchor), "unknown anchor `{anchor}`");
+        }
+
+        ui.wallpaper_path_focused = true;
+        view.active_settings_sub_section = Some("wallpaper");
+        assert!(ui.wants_input(&view));
+        view.active_settings_sub_section = Some("backdrop");
+        assert!(!ui.wants_input(&view));
+
+        ui.clear_settings_input_focus();
+        assert!(!ui.wallpaper_path_focused);
+        assert!(!ui.wallpaper_tint_focused);
+        view.active_settings_sub_section = None;
+        assert!(!ui.wants_input(&view));
     }
 }

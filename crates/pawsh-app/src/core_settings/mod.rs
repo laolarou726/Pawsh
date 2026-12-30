@@ -39,8 +39,8 @@ pub use keybindings_tab::{
     TAB_KEYBINDINGS,
 };
 use pawsh_components::{
-    ButtonVariant, Chip, ControlSize, Icon, IconButton, IconSource, NavGroupHeader, NavRailItem,
-    SearchInput, Tone,
+    ButtonVariant, Chip, ControlSize, GroupRowPosition, Icon, IconButton, IconSource,
+    NavGroupHeader, NavRailItem, SearchInput, Tone,
 };
 use pawsh_config::{
     KeybindingConflict, KeybindingsConfig, LogConfig, UiSettings, UpdateSettings, WindowSettings,
@@ -132,62 +132,35 @@ pub const TAB_ABOUT: &str = "about";
 pub const TAB_UPDATES: &str = "updates";
 /// Canonical slug for Core's built-in `Plugins` manager tab.
 pub const TAB_PLUGINS: &str = "plugins";
+/// Canonical slug for Core's fallback `AI & MCP` tab shown only when `pawsh.ai` is inactive.
+pub const TAB_AI_MCP: &str = "ai_mcp";
 
-/// Logical section group in the Preferences left navigation rail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Returns `true` when the `pawsh.ai` plugin has registered its `"ai"` settings tab.
+#[inline]
+#[must_use]
+pub(crate) fn is_ai_plugin_tab_registered(ui_extensions: &UiExtensionRegistry) -> bool {
+    ui_extensions.settings_tabs().iter().any(|t| t.id == "ai")
+}
+
+/// Unified logical & visual section group in the Preferences left navigation rail and search results.
+///
+/// Splits 25–30+ plugin tabs into scannable collapsible buckets (`<= 7` items per group) whose
+/// labels stay 100% consistent between the left rail and Settings Search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsNavGroup {
-    Appearance,
-    Tools,
-    Remote,
-    Extensions,
+    Appearance = 0,
+    AiAgents = 1,
+    TerminalTools = 2,
+    Workflow = 3,
+    SshTransfers = 4,
+    ProtocolsSecurity = 5,
+    Extensions = 6,
 }
 
 impl SettingsNavGroup {
-    const fn i18n_key(self) -> AppSettingsKey {
-        match self {
-            Self::Appearance => AppSettingsKey::PrefsGroupAppearance,
-            Self::Tools => AppSettingsKey::PrefsGroupTools,
-            Self::Remote => AppSettingsKey::PrefsGroupRemote,
-            Self::Extensions => AppSettingsKey::PrefsGroupExtensions,
-        }
-    }
-}
-
-/// Classifies a plugin-contributed [`SettingsTabDescriptor`] into a clean left-rail group.
-#[must_use]
-pub fn classify_settings_tab_group(tab: &SettingsTabDescriptor) -> SettingsNavGroup {
-    match tab.id.as_str() {
-        "themes" | "colors" | "acrylic" | "motion" | "minimap" => SettingsNavGroup::Appearance,
-        "highlighter" | "intellisense" | "command_blocks" | "telemetry" | "tabs" | "search"
-        | "notifications" | "quick_launch" | "history_panel" | "cloud_sync" | "shortcuts_hud"
-        | "triggers" | "recorder" | "ai" => SettingsNavGroup::Tools,
-        "ssh" | "env_isolation" | "ssh_tunnels" | "scp" | "sftp" | "serial" | "telnet"
-        | "containers" | "mosh" | "mux" | "vnc" | "rdp" => SettingsNavGroup::Remote,
-        _ => {
-            if tab.priority < 40 {
-                SettingsNavGroup::Appearance
-            } else {
-                SettingsNavGroup::Extensions
-            }
-        }
-    }
-}
-
-/// Finer-grained visual sidebar grouping used inside the Preferences left rail so 25–30+
-/// plugin tabs break into scannable 4–7 item collapsible buckets rather than 14-item walls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum VisualNavGroup {
-    Appearance = 0,
-    TerminalTools = 1,
-    Workflow = 2,
-    SshTransfers = 3,
-    ProtocolsSecurity = 4,
-    Extensions = 5,
-}
-
-impl VisualNavGroup {
-    const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Appearance,
+        Self::AiAgents,
         Self::TerminalTools,
         Self::Workflow,
         Self::SshTransfers,
@@ -200,9 +173,10 @@ impl VisualNavGroup {
         self as u8
     }
 
-    const fn i18n_key(self) -> AppSettingsKey {
+    pub(crate) const fn i18n_key(self) -> AppSettingsKey {
         match self {
             Self::Appearance => AppSettingsKey::PrefsGroupAppearance,
+            Self::AiAgents => AppSettingsKey::PrefsGroupAiAgents,
             Self::TerminalTools => AppSettingsKey::PrefsGroupTools,
             Self::Workflow => AppSettingsKey::PrefsGroupWorkflow,
             Self::SshTransfers => AppSettingsKey::PrefsGroupSshTransfers,
@@ -210,24 +184,27 @@ impl VisualNavGroup {
             Self::Extensions => AppSettingsKey::PrefsGroupExtensions,
         }
     }
+}
 
-    fn classify(tab: &SettingsTabDescriptor) -> Self {
-        match tab.id.as_str() {
-            "themes" | "colors" | "acrylic" | "motion" | "minimap" => Self::Appearance,
-            "highlighter" | "intellisense" | "command_blocks" | "telemetry" | "search"
-            | "recorder" | "ai" => Self::TerminalTools,
-            "tabs" | "notifications" | "quick_launch" | "history_panel" | "cloud_sync"
-            | "shortcuts_hud" | "triggers" => Self::Workflow,
-            "ssh" | "env_isolation" | "ssh_tunnels" | "scp" | "sftp" => Self::SshTransfers,
-            "serial" | "telnet" | "containers" | "mosh" | "mux" | "vnc" | "rdp" => {
-                Self::ProtocolsSecurity
-            }
-            _ => {
-                if tab.priority < 40 {
-                    Self::Appearance
-                } else {
-                    Self::Extensions
-                }
+/// Classifies a plugin-contributed [`SettingsTabDescriptor`] into its left-rail & search group.
+#[must_use]
+pub fn classify_settings_tab_group(tab: &SettingsTabDescriptor) -> SettingsNavGroup {
+    match tab.id.as_str() {
+        "themes" | "colors" | "acrylic" | "motion" | "minimap" => SettingsNavGroup::Appearance,
+        "ai" => SettingsNavGroup::AiAgents,
+        "highlighter" | "intellisense" | "command_blocks" | "telemetry" | "search" | "recorder"
+        | "mux" => SettingsNavGroup::TerminalTools,
+        "tabs" | "notifications" | "quick_launch" | "history_panel" | "cloud_sync"
+        | "shortcuts_hud" | "triggers" => SettingsNavGroup::Workflow,
+        "ssh" | "ssh_tunnels" | "scp" | "sftp" => SettingsNavGroup::SshTransfers,
+        "env_isolation" | "serial" | "telnet" | "containers" | "mosh" | "vnc" | "rdp" => {
+            SettingsNavGroup::ProtocolsSecurity
+        }
+        _ => {
+            if tab.priority < 40 {
+                SettingsNavGroup::Appearance
+            } else {
+                SettingsNavGroup::Extensions
             }
         }
     }
@@ -237,10 +214,13 @@ impl VisualNavGroup {
 /// so vertical [`PageTransitionController`] slides travel in the natural rail direction.
 #[must_use]
 pub fn ordered_settings_tabs(ui_extensions: &UiExtensionRegistry) -> Vec<&str> {
-    let mut buckets: [Vec<&str>; 6] = Default::default();
+    let mut buckets: [Vec<&str>; 7] = Default::default();
     for ptab in ui_extensions.settings_tabs() {
-        let idx = usize::from(VisualNavGroup::classify(ptab).id());
+        let idx = usize::from(classify_settings_tab_group(ptab).id());
         buckets[idx].push(ptab.id.as_str());
+    }
+    if !is_ai_plugin_tab_registered(ui_extensions) {
+        buckets[usize::from(SettingsNavGroup::AiAgents.id())].push(TAB_AI_MCP);
     }
     let total_plugins: usize = buckets.iter().map(Vec::len).sum();
     let mut out = Vec::with_capacity(5 + total_plugins);
@@ -314,6 +294,13 @@ pub fn resolve_active_settings_tab<'a>(
     }
     if requested == TAB_UPDATES {
         return TAB_ABOUT;
+    }
+    if requested == TAB_AI_MCP {
+        return if is_ai_plugin_tab_registered(ui_extensions) {
+            "ai"
+        } else {
+            TAB_AI_MCP
+        };
     }
     if ui_extensions
         .settings_tabs()
@@ -518,14 +505,26 @@ pub fn render_core_settings_modal(
             let covers_anchor = settings_search_ui
                 .active_sub_section_for_tab(effective_tab)
                 .is_some_and(|sub| sub.includes_anchor(&target.anchor_id));
-            if !covers_anchor
-                && let Some(sub) = SettingsSubSection::for_search_target(
+            if !covers_anchor {
+                let plugin_subs = if tab_has_sub_menu(effective_tab)
+                    || effective_tab == TAB_KEYBINDINGS
+                    || effective_tab == TAB_AI_MCP
+                {
+                    Vec::new()
+                } else {
+                    ui_extensions.settings_sub_sections(effective_tab, view)
+                };
+                if let Some(sub) = SettingsSubSection::for_search_target_with_plugins(
                     effective_tab,
                     Some(&target.anchor_id),
                     false,
-                )
-            {
-                settings_search_ui.enter_sub_section(sub);
+                    &plugin_subs,
+                ) {
+                    settings_search_ui.enter_sub_section(sub);
+                } else if matches!(effective_tab, TAB_ABOUT | TAB_UPDATES) {
+                    // Overview-resident About anchors (`hero`, `build_info`, `links`) live on Level 1.
+                    settings_search_ui.exit_sub_section();
+                }
             }
         }
         match effective_tab {
@@ -562,9 +561,10 @@ pub fn render_core_settings_modal(
     let nav_cells = settings_search_ui.nav_cells();
 
     // Grouped collapsible Left Navigation Rail (never wraps or collides even with 30+ plugins).
-    let mut plugin_buckets: [Vec<&SettingsTabDescriptor>; 6] = Default::default();
+    let ai_plugin_registered = is_ai_plugin_tab_registered(ui_extensions);
+    let mut plugin_buckets: [Vec<&SettingsTabDescriptor>; 7] = Default::default();
     for ptab in ui_extensions.settings_tabs() {
-        let idx = usize::from(VisualNavGroup::classify(ptab).id());
+        let idx = usize::from(classify_settings_tab_group(ptab).id());
         plugin_buckets[idx].push(ptab);
     }
 
@@ -730,18 +730,21 @@ pub fn render_core_settings_modal(
         );
     }
 
-    for group in VisualNavGroup::ALL {
+    for group in SettingsNavGroup::ALL {
         let visible_items: Vec<_> = plugin_buckets[usize::from(group.id())]
             .iter()
             .copied()
             .filter(|ptab| tab_visible(&ptab.id))
             .collect();
-        if visible_items.is_empty() {
+        let show_ai_mcp_fallback =
+            group == SettingsNavGroup::AiAgents && !ai_plugin_registered && tab_visible(TAB_AI_MCP);
+        if visible_items.is_empty() && !show_ai_mcp_fallback {
             continue;
         }
         let group_id = group.id();
-        let contains_active =
-            !showing_search_results && visible_items.iter().any(|ptab| ptab.id == effective_tab);
+        let contains_active = !showing_search_results
+            && (visible_items.iter().any(|ptab| ptab.id == effective_tab)
+                || (show_ai_mcp_fallback && effective_tab == TAB_AI_MCP));
         if contains_active {
             // Auto-uncollapse cleanly when navigating into a tab inside a collapsed group
             // so switching away later does not unexpectedly re-collapse it.
@@ -865,6 +868,19 @@ pub fn render_core_settings_modal(
                     sink,
                 ));
             }
+            if show_ai_mcp_fallback {
+                section = section.child(render_nav_item(
+                    TAB_AI_MCP,
+                    i18n.msg_shared(AppSettingsKey::TabAiMcp),
+                    Some(IconSource::from(IconName::Sparkles)),
+                    tab_badge_override(TAB_AI_MCP, None).as_deref(),
+                    !showing_search_results && effective_tab == TAB_AI_MCP,
+                    exiting,
+                    comp,
+                    motion,
+                    sink,
+                ));
+            }
         }
         nav_scroll = nav_scroll.child(section);
     }
@@ -955,6 +971,8 @@ pub fn render_core_settings_modal(
         ));
     }
 
+    let left_rail_inner_bl =
+        GroupRowPosition::inner_radius_for_scale(comp.radius_lg, vp_metrics.scale.factor(), 1.0);
     let left_rail = div()
         .id("settings-nav-rail")
         .role(gpui_kit::Role::Navigation)
@@ -962,6 +980,7 @@ pub fn render_core_settings_modal(
         .w(px(nav_w))
         .h_full()
         .flex_shrink_0()
+        .rounded_bl(left_rail_inner_bl)
         .bg(theme.control_bg)
         .border_r_1()
         .border_color(if nav_a11y_focused {
@@ -975,156 +994,197 @@ pub fn render_core_settings_modal(
         .child(nav_scroll.smooth_scroll())
         .child(nav_footer);
 
+    let faulted_plugins = view
+        .plugin_descriptors
+        .iter()
+        .filter(|p| p.state == PluginState::Faulted)
+        .count();
     let sub_menu_ctx = sub_menu::SubMenuOverviewContext {
         terminal_settings: view.terminal_settings,
+        local_profiles,
+        log_config,
         ui_settings,
+        workspace_settings,
         window_settings,
-        mcp_server_enabled: workspace_ui.mcp_server_enabled,
         active_plugins,
         total_plugins: view.plugin_descriptors.len(),
+        faulted_plugins,
         installed_external_plugins: plugins_ui.browser.installed.len(),
         update_snapshot,
         update_settings,
     };
 
-    let render_tab_body =
-        |slug: &str, with_highlight: bool, drilled_sub: Option<SettingsSubSection>| -> AnyElement {
-            let target_opt = if with_highlight {
-                active_highlight_target
-            } else {
-                None
-            };
-            let scroll_opt = with_highlight.then_some(&settings_search_ui.content_scroll);
-            let vp_opt = with_highlight.then_some(&settings_search_ui.content_viewport_bounds);
-            let pending_opt = with_highlight.then_some(&settings_search_ui.pending_anchor_scroll);
-            let search_cb_opt = with_highlight.then_some(on_search_action);
-            match slug {
-                TAB_TERMINAL => {
-                    let term_cat = match drilled_sub {
-                        Some(SettingsSubSection::Terminal(c)) => c,
-                        _ => active_term_cat,
-                    };
-                    terminal_tab::render_terminal_tab_with_highlight(
-                        terminal_ui,
-                        local_profiles,
-                        view.terminal_settings,
-                        ui_settings,
-                        log_config,
-                        log_dir,
-                        i18n,
-                        theme,
-                        &motion,
-                        on_terminal_action,
-                        term_cat,
-                        target_opt,
-                        scroll_opt,
-                        vp_opt,
-                        pending_opt,
-                        search_cb_opt,
-                    )
-                }
-                TAB_KEYBINDINGS => keybindings_tab::render_keybindings_tab(
-                    keybindings_ui,
-                    view.commands,
-                    keybindings_cfg,
-                    keybinding_conflicts,
+    let render_tab_body = |slug: &str,
+                           with_highlight: bool,
+                           drilled_sub: Option<&SettingsSubSection>|
+     -> AnyElement {
+        let target_opt = if with_highlight {
+            active_highlight_target
+        } else {
+            None
+        };
+        let scroll_opt = with_highlight.then_some(&settings_search_ui.content_scroll);
+        let vp_opt = with_highlight.then_some(&settings_search_ui.content_viewport_bounds);
+        let pending_opt = with_highlight.then_some(&settings_search_ui.pending_anchor_scroll);
+        let search_cb_opt = with_highlight.then_some(on_search_action);
+        match slug {
+            TAB_TERMINAL => {
+                let term_cat = match drilled_sub {
+                    Some(SettingsSubSection::Terminal(c)) => *c,
+                    _ => active_term_cat,
+                };
+                terminal_tab::render_terminal_tab_with_highlight(
+                    terminal_ui,
+                    local_profiles,
+                    view.terminal_settings,
+                    ui_settings,
+                    log_config,
+                    log_dir,
                     i18n,
                     theme,
                     &motion,
-                    on_keybindings_action,
-                ),
-                TAB_WORKSPACE => {
-                    let ws_cat = match drilled_sub {
-                        Some(SettingsSubSection::Workspace(c)) => c,
-                        _ => active_ws_cat,
-                    };
-                    let all_tb_buttons =
-                        crate::workbench::titlebar::all_titlebar_buttons(ui_extensions);
-                    workspace_tab::render_workspace_tab_with_highlight(
-                        workspace_ui,
-                        workspace_settings,
-                        window_settings,
-                        current_window_size,
-                        ui_settings.active_sessions_display,
-                        ui_settings.resolved_ui_scale(),
-                        ui_settings.ui_density,
-                        ui_settings.settings_layout_mode,
-                        &all_tb_buttons,
-                        &ui_settings.hidden_titlebar_buttons,
-                        ui_extensions.dockable_side_panels(),
-                        &ui_settings.plugin_panel_docks,
-                        &view.terminal_settings.audio_bell,
-                        i18n,
-                        theme,
-                        &motion,
-                        on_workspace_action,
-                        ws_cat,
-                        target_opt,
-                        scroll_opt,
-                        vp_opt,
-                        pending_opt,
-                        search_cb_opt,
-                    )
-                }
-                TAB_ABOUT | TAB_UPDATES => {
-                    let about_cat = match drilled_sub {
-                        Some(SettingsSubSection::About(c)) => c,
-                        _ => active_about_cat,
-                    };
-                    about_tab::render_about_tab_with_highlight(
-                        update_snapshot,
-                        update_settings,
-                        active_plugins,
-                        view.plugin_descriptors.len(),
-                        settings_bundle_ui,
-                        i18n,
-                        theme,
-                        &motion,
-                        on_update_action,
-                        on_settings_bundle_action,
-                        about_cat,
-                        target_opt,
-                        scroll_opt,
-                        vp_opt,
-                        pending_opt,
-                        search_cb_opt,
-                    )
-                }
-                TAB_PLUGINS => {
-                    let (show_mode_switch, forced_mode) = match drilled_sub {
-                        Some(SettingsSubSection::Plugins(mode)) => (false, Some(mode)),
-                        _ => (true, None),
-                    };
-                    plugins_tab::render_plugins_tab_with_options(
-                        plugins_ui,
-                        view.plugin_descriptors,
-                        i18n,
-                        theme,
-                        &motion,
-                        sink,
-                        on_plugins_action,
-                        show_mode_switch,
-                        forced_mode,
-                    )
-                }
-                other => ui_extensions
-                    .render_settings_tab(other, view, sink)
-                    .unwrap_or_else(|| {
-                        terminal_tab::render_terminal_tab(
-                            terminal_ui,
-                            local_profiles,
-                            view.terminal_settings,
-                            ui_settings,
-                            log_config,
-                            log_dir,
-                            i18n,
-                            theme,
-                            &motion,
-                            on_terminal_action,
-                        )
-                    }),
+                    on_terminal_action,
+                    term_cat,
+                    target_opt,
+                    scroll_opt,
+                    vp_opt,
+                    pending_opt,
+                    search_cb_opt,
+                )
             }
-        };
+            TAB_KEYBINDINGS => keybindings_tab::render_keybindings_tab(
+                keybindings_ui,
+                view.commands,
+                keybindings_cfg,
+                keybinding_conflicts,
+                i18n,
+                theme,
+                &motion,
+                on_keybindings_action,
+            ),
+            TAB_WORKSPACE => {
+                let ws_cat = match drilled_sub {
+                    Some(SettingsSubSection::Workspace(c)) => *c,
+                    _ => active_ws_cat,
+                };
+                let all_tb_buttons =
+                    crate::workbench::titlebar::all_titlebar_buttons(ui_extensions);
+                workspace_tab::render_workspace_tab_with_highlight(
+                    workspace_ui,
+                    workspace_settings,
+                    window_settings,
+                    current_window_size,
+                    ui_settings.locale,
+                    ui_settings.window_close_behavior,
+                    ui_settings.active_sessions_display,
+                    ui_settings.resolved_ui_scale(),
+                    ui_settings.ui_density,
+                    ui_settings.settings_layout_mode,
+                    &all_tb_buttons,
+                    &ui_settings.hidden_titlebar_buttons,
+                    ui_extensions.dockable_side_panels(),
+                    &ui_settings.plugin_panel_docks,
+                    i18n,
+                    theme,
+                    &motion,
+                    on_workspace_action,
+                    ws_cat,
+                    target_opt,
+                    scroll_opt,
+                    vp_opt,
+                    pending_opt,
+                    search_cb_opt,
+                )
+            }
+            TAB_AI_MCP => workspace_tab::render_mcp_server_fallback_tab(
+                workspace_ui.mcp_server_enabled,
+                i18n,
+                theme,
+                &motion,
+                on_workspace_action,
+                target_opt,
+                scroll_opt,
+                vp_opt,
+                pending_opt,
+                search_cb_opt,
+            ),
+            TAB_ABOUT | TAB_UPDATES => {
+                let about_cat = match drilled_sub {
+                    Some(SettingsSubSection::About(c)) => *c,
+                    _ => active_about_cat,
+                };
+                // In Sub-menu mode, the Hero card lives on About Level 1 overview so drilled
+                // sub-pages (`Updates & Release Notes`, `Backup & Reset`) don't duplicate it.
+                let include_hero = drilled_sub.is_none();
+                about_tab::render_about_tab_with_highlight(
+                    update_snapshot,
+                    update_settings,
+                    active_plugins,
+                    view.plugin_descriptors.len(),
+                    settings_bundle_ui,
+                    i18n,
+                    theme,
+                    &motion,
+                    on_update_action,
+                    on_settings_bundle_action,
+                    about_cat,
+                    include_hero,
+                    target_opt,
+                    scroll_opt,
+                    vp_opt,
+                    pending_opt,
+                    search_cb_opt,
+                )
+            }
+            TAB_PLUGINS => {
+                let (show_mode_switch, forced_mode) = match drilled_sub {
+                    Some(SettingsSubSection::Plugins(mode)) => (false, Some(*mode)),
+                    _ => (true, None),
+                };
+                plugins_tab::render_plugins_tab_with_options(
+                    plugins_ui,
+                    view.plugin_descriptors,
+                    i18n,
+                    theme,
+                    &motion,
+                    sink,
+                    on_plugins_action,
+                    show_mode_switch,
+                    forced_mode,
+                )
+            }
+            other => {
+                if let Some(SettingsSubSection::Plugin { tab_id, sub_id }) = drilled_sub
+                    && tab_id.as_ref() == other
+                    && let Some(sub_el) = ui_extensions.render_settings_sub_section(
+                        tab_id.as_ref(),
+                        sub_id.as_ref(),
+                        view,
+                        sink,
+                    )
+                {
+                    sub_el
+                } else {
+                    ui_extensions
+                        .render_settings_tab(other, view, sink)
+                        .unwrap_or_else(|| {
+                            terminal_tab::render_terminal_tab(
+                                terminal_ui,
+                                local_profiles,
+                                view.terminal_settings,
+                                ui_settings,
+                                log_config,
+                                log_dir,
+                                i18n,
+                                theme,
+                                &motion,
+                                on_terminal_action,
+                            )
+                        })
+                }
+            }
+        }
+    };
 
     let content_px = if vp_metrics.scale.to_design(modal_w) < 640.0 {
         16.0
@@ -1133,60 +1193,89 @@ pub fn render_core_settings_modal(
     };
     let build_scroll_pane = |scroll_id: ElementId, slug: &str, primary: bool| {
         let (page_icon, group_label, page_title, page_desc) =
-            resolve_settings_page_meta(slug, ui_extensions, i18n);
+            resolve_settings_page_meta(slug, ui_extensions, view, i18n);
+        let plugin_sub_sections =
+            if tab_has_sub_menu(slug) || slug == TAB_KEYBINDINGS || slug == TAB_AI_MCP {
+                Vec::new()
+            } else {
+                ui_extensions.settings_sub_sections(slug, view)
+            };
+        let has_sub_menu = tab_has_sub_menu(slug) || !plugin_sub_sections.is_empty();
         let drilled_sub = layout_mode
             .is_sub_menu()
             .then(|| settings_search_ui.active_sub_section_for_tab(slug))
-            .flatten();
-        let showing_sub_menu =
-            layout_mode.is_sub_menu() && tab_has_sub_menu(slug) && drilled_sub.is_none();
+            .flatten()
+            .filter(|sub| match sub {
+                SettingsSubSection::Plugin { sub_id, .. } => {
+                    plugin_sub_sections.iter().any(|d| d.id == sub_id.as_ref())
+                }
+                _ => true,
+            });
+        let showing_sub_menu = layout_mode.is_sub_menu() && has_sub_menu && drilled_sub.is_none();
 
-        let (display_icon, display_title, display_desc, top_nav_row) =
-            if let Some(sub) = drilled_sub {
-                let sub_title = sub.title(i18n);
-                let sub_desc = sub.description(i18n);
-                let back_bar = sub_menu::render_sub_menu_back_bar(
-                    group_label,
-                    page_title,
-                    sub_title.clone(),
-                    &nav_cells,
-                    exiting || !primary,
-                    i18n,
-                    theme,
-                    motion,
-                    on_search_action,
-                );
-                (
+        let (display_icon, display_title, display_desc, top_nav_row) = if let Some(ref sub) =
+            drilled_sub
+        {
+            let (sub_icon, sub_title, sub_desc) = match sub {
+                SettingsSubSection::Plugin { sub_id, .. } => {
+                    if let Some(desc) = plugin_sub_sections.iter().find(|d| d.id == sub_id.as_ref())
+                    {
+                        let icon = desc
+                            .icon_path
+                            .as_ref()
+                            .map(|p| IconSource::from(p.clone()))
+                            .or_else(|| page_icon.clone());
+                        let title = sub_menu::resolve_plugin_sub_text(&desc.title, i18n);
+                        let subtitle = (!desc.description.trim().is_empty())
+                            .then(|| sub_menu::resolve_plugin_sub_text(&desc.description, i18n));
+                        (icon, title, subtitle)
+                    } else {
+                        (page_icon, sub.title(i18n), None)
+                    }
+                }
+                _ => (
                     Some(IconSource::from(sub.icon())),
-                    sub_title,
-                    Some(sub_desc),
-                    back_bar,
-                )
-            } else {
-                let breadcrumb = div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(ui_rem(4.0))
-                    .text_size(ui_rem(10.5))
-                    .text_color(theme.text_muted.alpha(0.82))
-                    .child(group_label)
-                    .child(Icon::new(
-                        IconName::ChevronRight,
-                        10.0,
-                        theme.text_muted.alpha(0.55),
-                    ))
-                    .child(
-                        div()
-                            .text_color(theme.text_muted)
-                            .font_weight(FontWeight::MEDIUM)
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(page_title.clone()),
-                    )
-                    .into_any_element();
-                (page_icon, page_title, page_desc, breadcrumb)
+                    sub.title(i18n),
+                    Some(sub.description(i18n)),
+                ),
             };
+            let back_bar = sub_menu::render_sub_menu_back_bar(
+                group_label,
+                page_title,
+                sub_title.clone(),
+                &nav_cells,
+                exiting || !primary,
+                i18n,
+                theme,
+                motion,
+                on_search_action,
+            );
+            (sub_icon, sub_title, sub_desc, back_bar)
+        } else {
+            let breadcrumb = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(ui_rem(4.0))
+                .text_size(ui_rem(10.5))
+                .text_color(theme.text_muted.alpha(0.82))
+                .child(group_label)
+                .child(Icon::new(
+                    IconName::ChevronRight,
+                    10.0,
+                    theme.text_muted.alpha(0.55),
+                ))
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(page_title.clone()),
+                )
+                .into_any_element();
+            (page_icon, page_title, page_desc, breadcrumb)
+        };
 
         let mut title_row = div()
             .w_full()
@@ -1326,20 +1415,50 @@ pub fn render_core_settings_modal(
         let uses_native_vlist =
             slug == TAB_KEYBINDINGS || (slug == TAB_PLUGINS && !showing_sub_menu);
         let body_content = if showing_sub_menu {
-            sub_menu::render_sub_menu_overview(
-                slug,
-                &sub_menu_ctx,
-                &nav_cells,
-                primary && active_highlight_target.is_some(),
-                exiting || !primary,
-                i18n,
-                theme,
-                motion,
-                on_search_action,
-                on_plugins_action,
-            )
+            if plugin_sub_sections.is_empty() {
+                let target_opt = if primary {
+                    active_highlight_target
+                } else {
+                    None
+                };
+                let scroll_opt = primary.then_some(&settings_search_ui.content_scroll);
+                let vp_opt = primary.then_some(&settings_search_ui.content_viewport_bounds);
+                let pending_opt = primary.then_some(&settings_search_ui.pending_anchor_scroll);
+                sub_menu::render_sub_menu_overview(
+                    slug,
+                    &sub_menu_ctx,
+                    &nav_cells,
+                    primary && active_highlight_target.is_some(),
+                    exiting || !primary,
+                    i18n,
+                    theme,
+                    motion,
+                    on_search_action,
+                    on_plugins_action,
+                    on_update_action,
+                    target_opt,
+                    scroll_opt,
+                    vp_opt,
+                    pending_opt,
+                )
+            } else {
+                let overview_header =
+                    ui_extensions.render_settings_overview_header(slug, view, sink);
+                sub_menu::render_plugin_sub_menu_overview(
+                    slug,
+                    &plugin_sub_sections,
+                    overview_header,
+                    &nav_cells,
+                    primary && active_highlight_target.is_some(),
+                    exiting || !primary,
+                    i18n,
+                    theme,
+                    motion,
+                    on_search_action,
+                )
+            }
         } else {
-            render_tab_body(slug, primary, drilled_sub)
+            render_tab_body(slug, primary, drilled_sub.as_ref())
         };
         let body_area: AnyElement = if uses_native_vlist {
             div()
@@ -1695,6 +1814,7 @@ pub use render_core_settings_modal as render_core_settings_drawer;
 fn resolve_settings_page_meta(
     slug: &str,
     ui_extensions: &UiExtensionRegistry,
+    view: &WorkspaceRenderView<'_>,
     i18n: &pawsh_core::I18nSnapshot,
 ) -> (
     Option<IconSource>,
@@ -1720,6 +1840,12 @@ fn resolve_settings_page_meta(
             i18n.msg_shared(AppSettingsKey::PrefsGroupGeneral),
             i18n.msg_shared(AppSettingsKey::TabWorkspace),
             Some(i18n.msg_shared(AppSettingsKey::TabDescWorkspace)),
+        ),
+        TAB_AI_MCP => (
+            Some(IconSource::from(IconName::Sparkles)),
+            i18n.msg_shared(AppSettingsKey::PrefsGroupAiAgents),
+            i18n.msg_shared(AppSettingsKey::TabAiMcp),
+            Some(i18n.msg_shared(AppSettingsKey::TabDescAiMcp)),
         ),
         TAB_PLUGINS => (
             Some(IconSource::from(IconName::Puzzle)),
@@ -1747,12 +1873,16 @@ fn resolve_settings_page_meta(
                     )
                 },
                 |t| {
-                    let grp = VisualNavGroup::classify(t);
+                    let grp = classify_settings_tab_group(t);
+                    let desc = ui_extensions
+                        .settings_tab_description(other, view)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| sub_menu::resolve_plugin_sub_text(&s, i18n));
                     (
                         t.icon_path.as_ref().map(|p| IconSource::from(p.clone())),
                         i18n.msg_shared(grp.i18n_key()),
                         i18n.resolve_settings_tab_label(t),
-                        None,
+                        desc,
                     )
                 },
             ),
@@ -2049,64 +2179,68 @@ mod tests {
             SettingsNavGroup::Appearance
         );
         assert_eq!(
-            classify_settings_tab_group(&sample_tab("intellisense", 45)),
-            SettingsNavGroup::Tools
+            classify_settings_tab_group(&sample_tab("ai", 70)),
+            SettingsNavGroup::AiAgents
         );
         assert_eq!(
-            classify_settings_tab_group(&sample_tab("tabs", 42)),
-            SettingsNavGroup::Tools
+            classify_settings_tab_group(&sample_tab("intellisense", 45)),
+            SettingsNavGroup::TerminalTools
         );
         assert_eq!(
             classify_settings_tab_group(&sample_tab("search", 64)),
-            SettingsNavGroup::Tools
-        );
-        assert_eq!(
-            classify_settings_tab_group(&sample_tab("notifications", 68)),
-            SettingsNavGroup::Tools
-        );
-        assert_eq!(
-            classify_settings_tab_group(&sample_tab("cloud_sync", 68)),
-            SettingsNavGroup::Tools
-        );
-        assert_eq!(
-            classify_settings_tab_group(&sample_tab("shortcuts_hud", 46)),
-            SettingsNavGroup::Tools
-        );
-        assert_eq!(
-            classify_settings_tab_group(&sample_tab("triggers", 60)),
-            SettingsNavGroup::Tools
+            SettingsNavGroup::TerminalTools
         );
         assert_eq!(
             classify_settings_tab_group(&sample_tab("recorder", 62)),
-            SettingsNavGroup::Tools
-        );
-        assert_eq!(
-            classify_settings_tab_group(&sample_tab("ai", 70)),
-            SettingsNavGroup::Tools
-        );
-        assert_eq!(
-            classify_settings_tab_group(&sample_tab("env_isolation", 45)),
-            SettingsNavGroup::Remote
-        );
-        assert_eq!(
-            classify_settings_tab_group(&sample_tab("serial", 55)),
-            SettingsNavGroup::Remote
-        );
-        assert_eq!(
-            classify_settings_tab_group(&sample_tab("telnet", 56)),
-            SettingsNavGroup::Remote
-        );
-        assert_eq!(
-            classify_settings_tab_group(&sample_tab("containers", 57)),
-            SettingsNavGroup::Remote
-        );
-        assert_eq!(
-            classify_settings_tab_group(&sample_tab("mosh", 58)),
-            SettingsNavGroup::Remote
+            SettingsNavGroup::TerminalTools
         );
         assert_eq!(
             classify_settings_tab_group(&sample_tab("mux", 59)),
-            SettingsNavGroup::Remote
+            SettingsNavGroup::TerminalTools
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("tabs", 42)),
+            SettingsNavGroup::Workflow
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("notifications", 68)),
+            SettingsNavGroup::Workflow
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("cloud_sync", 68)),
+            SettingsNavGroup::Workflow
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("shortcuts_hud", 46)),
+            SettingsNavGroup::Workflow
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("triggers", 60)),
+            SettingsNavGroup::Workflow
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("ssh", 50)),
+            SettingsNavGroup::SshTransfers
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("env_isolation", 45)),
+            SettingsNavGroup::ProtocolsSecurity
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("serial", 55)),
+            SettingsNavGroup::ProtocolsSecurity
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("telnet", 56)),
+            SettingsNavGroup::ProtocolsSecurity
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("containers", 57)),
+            SettingsNavGroup::ProtocolsSecurity
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("mosh", 58)),
+            SettingsNavGroup::ProtocolsSecurity
         );
         assert_eq!(
             classify_settings_tab_group(&sample_tab("third_party_tool", 80)),
@@ -2115,10 +2249,12 @@ mod tests {
     }
 
     #[test]
-    fn resolve_active_settings_tab_routes_about_and_updates_alias() {
+    fn resolve_active_settings_tab_routes_about_updates_and_ai_mcp_fallback() {
         let ui_ext = UiExtensionRegistry::new();
         assert_eq!(resolve_active_settings_tab(TAB_ABOUT, &ui_ext), TAB_ABOUT);
         assert_eq!(resolve_active_settings_tab(TAB_UPDATES, &ui_ext), TAB_ABOUT);
+        assert_eq!(resolve_active_settings_tab(TAB_AI_MCP, &ui_ext), TAB_AI_MCP);
+        assert!(ordered_settings_tabs(&ui_ext).contains(&TAB_AI_MCP));
         assert_eq!(
             resolve_active_settings_tab("missing_plugin_tab", &ui_ext),
             TAB_TERMINAL
@@ -2249,44 +2385,44 @@ mod tests {
     #[test]
     fn visual_nav_groups_split_crowded_buckets_cleanly() {
         let all_known = [
-            ("themes", 10, VisualNavGroup::Appearance),
-            ("colors", 20, VisualNavGroup::Appearance),
-            ("acrylic", 30, VisualNavGroup::Appearance),
-            ("motion", 35, VisualNavGroup::Appearance),
-            ("minimap", 44, VisualNavGroup::Appearance),
-            ("highlighter", 40, VisualNavGroup::TerminalTools),
-            ("intellisense", 45, VisualNavGroup::TerminalTools),
-            ("command_blocks", 46, VisualNavGroup::TerminalTools),
-            ("telemetry", 47, VisualNavGroup::TerminalTools),
-            ("search", 64, VisualNavGroup::TerminalTools),
-            ("recorder", 62, VisualNavGroup::TerminalTools),
-            ("ai", 70, VisualNavGroup::TerminalTools),
-            ("tabs", 42, VisualNavGroup::Workflow),
-            ("notifications", 68, VisualNavGroup::Workflow),
-            ("quick_launch", 48, VisualNavGroup::Workflow),
-            ("history_panel", 49, VisualNavGroup::Workflow),
-            ("cloud_sync", 68, VisualNavGroup::Workflow),
-            ("shortcuts_hud", 46, VisualNavGroup::Workflow),
-            ("triggers", 60, VisualNavGroup::Workflow),
-            ("ssh", 50, VisualNavGroup::SshTransfers),
-            ("env_isolation", 45, VisualNavGroup::SshTransfers),
-            ("ssh_tunnels", 51, VisualNavGroup::SshTransfers),
-            ("scp", 52, VisualNavGroup::SshTransfers),
-            ("sftp", 53, VisualNavGroup::SshTransfers),
-            ("serial", 55, VisualNavGroup::ProtocolsSecurity),
-            ("telnet", 56, VisualNavGroup::ProtocolsSecurity),
-            ("containers", 57, VisualNavGroup::ProtocolsSecurity),
-            ("mosh", 58, VisualNavGroup::ProtocolsSecurity),
-            ("mux", 59, VisualNavGroup::ProtocolsSecurity),
-            ("vnc", 60, VisualNavGroup::ProtocolsSecurity),
-            ("rdp", 61, VisualNavGroup::ProtocolsSecurity),
-            ("third_party_tool", 80, VisualNavGroup::Extensions),
+            ("themes", 10, SettingsNavGroup::Appearance),
+            ("colors", 20, SettingsNavGroup::Appearance),
+            ("acrylic", 30, SettingsNavGroup::Appearance),
+            ("motion", 35, SettingsNavGroup::Appearance),
+            ("minimap", 44, SettingsNavGroup::Appearance),
+            ("ai", 70, SettingsNavGroup::AiAgents),
+            ("highlighter", 40, SettingsNavGroup::TerminalTools),
+            ("intellisense", 45, SettingsNavGroup::TerminalTools),
+            ("command_blocks", 46, SettingsNavGroup::TerminalTools),
+            ("telemetry", 47, SettingsNavGroup::TerminalTools),
+            ("search", 64, SettingsNavGroup::TerminalTools),
+            ("recorder", 62, SettingsNavGroup::TerminalTools),
+            ("mux", 59, SettingsNavGroup::TerminalTools),
+            ("tabs", 42, SettingsNavGroup::Workflow),
+            ("notifications", 68, SettingsNavGroup::Workflow),
+            ("quick_launch", 48, SettingsNavGroup::Workflow),
+            ("history_panel", 49, SettingsNavGroup::Workflow),
+            ("cloud_sync", 68, SettingsNavGroup::Workflow),
+            ("shortcuts_hud", 46, SettingsNavGroup::Workflow),
+            ("triggers", 60, SettingsNavGroup::Workflow),
+            ("ssh", 50, SettingsNavGroup::SshTransfers),
+            ("ssh_tunnels", 51, SettingsNavGroup::SshTransfers),
+            ("scp", 52, SettingsNavGroup::SshTransfers),
+            ("sftp", 53, SettingsNavGroup::SshTransfers),
+            ("env_isolation", 45, SettingsNavGroup::ProtocolsSecurity),
+            ("serial", 55, SettingsNavGroup::ProtocolsSecurity),
+            ("telnet", 56, SettingsNavGroup::ProtocolsSecurity),
+            ("containers", 57, SettingsNavGroup::ProtocolsSecurity),
+            ("mosh", 58, SettingsNavGroup::ProtocolsSecurity),
+            ("vnc", 60, SettingsNavGroup::ProtocolsSecurity),
+            ("rdp", 61, SettingsNavGroup::ProtocolsSecurity),
+            ("third_party_tool", 80, SettingsNavGroup::Extensions),
         ];
 
-        let mut counts = [0usize; 6];
+        let mut counts = [0usize; 7];
         for (id, prio, expected) in all_known {
-            let grp = VisualNavGroup::classify(&sample_tab(id, prio));
-            assert_eq!(grp, expected, "unexpected visual group for tab `{id}`");
+            let grp = classify_settings_tab_group(&sample_tab(id, prio));
+            assert_eq!(grp, expected, "unexpected nav group for tab `{id}`");
             counts[usize::from(grp.id())] += 1;
         }
         // Every visual group stays concise (<= 7 items) for rapid scanning.
@@ -2301,13 +2437,13 @@ mod tests {
     #[test]
     fn core_tab_sub_categories_cover_every_anchor() {
         let term_anchors = [
-            ("language", TerminalSettingsCategory::General),
             ("profiles", TerminalSettingsCategory::General),
             ("working_dir", TerminalSettingsCategory::General),
             ("shell_integration", TerminalSettingsCategory::General),
             ("fonts", TerminalSettingsCategory::Display),
             ("typography", TerminalSettingsCategory::Display),
             ("cursor", TerminalSettingsCategory::Display),
+            ("output_display", TerminalSettingsCategory::Display),
             ("keyboard", TerminalSettingsCategory::Input),
             ("clipboard", TerminalSettingsCategory::Input),
             ("paste_safety", TerminalSettingsCategory::Input),
@@ -2326,6 +2462,7 @@ mod tests {
         }
 
         let ws_anchors = [
+            ("language", WorkspaceSettingsCategory::Interface),
             ("ui_scale", WorkspaceSettingsCategory::Interface),
             ("titlebar_buttons", WorkspaceSettingsCategory::Interface),
             ("panel_positions", WorkspaceSettingsCategory::Interface),
@@ -2334,7 +2471,6 @@ mod tests {
             ("window_modes", WorkspaceSettingsCategory::Window),
             ("quake_visor", WorkspaceSettingsCategory::Quake),
             ("quake_layout", WorkspaceSettingsCategory::Quake),
-            ("mcp_server", WorkspaceSettingsCategory::Integrations),
         ];
         for (anchor, expected) in ws_anchors {
             assert_eq!(WorkspaceSettingsCategory::for_anchor(anchor), expected);

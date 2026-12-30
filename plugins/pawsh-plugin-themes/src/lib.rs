@@ -54,7 +54,8 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign, ThemeCatalogEntry, ThemeCatalogProvider,
+    SettingsSubSectionDescriptor, SettingsTabDescriptor, StatusAlign, ThemeCatalogEntry,
+    ThemeCatalogProvider,
 };
 use pawsh_ui::components::{StatusDot, TooltipView, VirtualScrollHandle};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
@@ -632,6 +633,84 @@ impl UiPlugin for ThemesUiPlugin {
         ]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        match tab_id {
+            TAB_THEMES => Some(ThemesKey::TabThemesDesc.key().to_string()),
+            TAB_COLORS => Some(ThemesKey::TabColorsDesc.key().to_string()),
+            _ => None,
+        }
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_THEMES {
+            return Vec::new();
+        }
+        let Ok(guard) = self.shared.read() else {
+            return Vec::new();
+        };
+        if !guard.active {
+            return Vec::new();
+        }
+        themes_tab::build_sub_sections(&guard, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_THEMES {
+            return None;
+        }
+        let guard = self.shared.read().ok()?;
+        if !guard.active {
+            return None;
+        }
+        Some(themes_tab::render_themes_overview_header(
+            &self.ui, &guard, view, sink,
+        ))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        match tab_id {
+            TAB_THEMES => {
+                let guard = self.shared.read().ok()?;
+                if !guard.active {
+                    return None;
+                }
+                Some(themes_tab::render_themes_sub_section(
+                    sub_section_id,
+                    &self.ui,
+                    &guard,
+                    view,
+                    sink,
+                ))
+            }
+            TAB_COLORS => self.render_settings_tab(tab_id, view, sink),
+            _ => None,
+        }
+    }
+
+    fn clear_settings_input_focus(&mut self) {
+        self.ui.hex_focused = false;
+        self.ui.import_path_focused = false;
+    }
+
     fn render_settings_tab(
         &self,
         tab_id: &str,
@@ -658,111 +737,117 @@ impl UiPlugin for ThemesUiPlugin {
     }
 
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
-        let mut items =
-            vec![
-                SettingsSearchItem::new(TAB_THEMES, ThemesKey::FollowSystemTitle.key())
-                    .with_section(ThemesKey::FollowSystemSection.key())
-                    .with_keywords([
-                        ThemesKey::FollowSystemLightTheme.key(),
-                        ThemesKey::FollowSystemDarkTheme.key(),
-                        ThemesKey::ToneLight.key(),
-                        ThemesKey::ToneDark.key(),
-                        ThemesKey::FilterDark.key(),
-                        ThemesKey::FilterLight.key(),
-                        ThemesKey::FilterCustom.key(),
-                        "dark mode",
-                        "light mode",
-                        "auto theme",
-                    ]),
-                SettingsSearchItem::new(TAB_THEMES, ThemesKey::SystemAccentTitle.key())
-                    .with_section(ThemesKey::FollowSystemSection.key())
-                    .with_keywords([
-                        ThemesKey::SystemAccentDetected.key(),
-                        ThemesKey::SystemAccentEditingHint.key(),
-                        "accent color",
-                        "os accent",
-                    ]),
-                SettingsSearchItem::new(TAB_THEMES, ThemesKey::AutoHighContrastTitle.key())
-                    .with_section(ThemesKey::FollowSystemSection.key())
-                    .with_keywords([
-                        ThemesKey::AutoHighContrastDarkTheme.key(),
-                        ThemesKey::AutoHighContrastLightTheme.key(),
-                        ThemesKey::FilterHighContrast.key(),
-                        "high contrast",
-                        "contrast",
-                        "accessibility",
-                        "a11y",
-                        "hc",
-                        "高对比度",
-                        "无障碍",
-                    ]),
-                SettingsSearchItem::new(TAB_THEMES, ThemesKey::SectionCommunityImport.key())
-                    .with_keywords([
-                        ThemesKey::ImportFormatLabel.key(),
-                        ThemesKey::ImportFormatIterm2.key(),
-                        ThemesKey::ImportFormatAlacritty.key(),
-                        ThemesKey::ImportFormatKitty.key(),
-                        ThemesKey::ImportFormatBase16.key(),
-                        ThemesKey::ImportFormatWindowsTerminal.key(),
-                        ThemesKey::ImportFormatPawshToml.key(),
-                        ThemesKey::ImportFormatPawshJson.key(),
-                        ThemesKey::ImportBtnFile.key(),
-                        ThemesKey::ImportBtnClipboard.key(),
-                        ".itermcolors",
-                    ]),
-                SettingsSearchItem::new(TAB_THEMES, ThemesKey::SectionActiveTheme.key())
-                    .with_keywords([
-                        ThemesKey::BtnDuplicate.key(),
-                        ThemesKey::BtnDelete.key(),
-                        ThemesKey::BtnReset.key(),
-                        ThemesKey::BtnCopyToml.key(),
-                        ThemesKey::BtnCopyJson.key(),
-                    ]),
-                SettingsSearchItem::new(TAB_COLORS, ThemesKey::ColorsSectionTerminalCore.key())
-                    .with_keywords([
-                        ThemesKey::SlotTermBg.key(),
-                        ThemesKey::SlotTermFg.key(),
-                        ThemesKey::SlotCursor.key(),
-                        ThemesKey::SlotCursorText.key(),
-                        ThemesKey::SlotSelectionBg.key(),
-                        ThemesKey::SlotSelectionFg.key(),
-                        "hex",
-                        "rgb",
-                    ]),
-                SettingsSearchItem::new(TAB_COLORS, ThemesKey::ColorsSectionUiChrome.key())
-                    .with_keywords([
-                        ThemesKey::SlotBg.key(),
-                        ThemesKey::SlotSurface.key(),
-                        ThemesKey::SlotElevated.key(),
-                        ThemesKey::SlotBorder.key(),
-                        ThemesKey::SlotText.key(),
-                        ThemesKey::SlotTextMuted.key(),
-                        ThemesKey::SlotAccent.key(),
-                        ThemesKey::SlotSuccess.key(),
-                        ThemesKey::SlotWarning.key(),
-                        ThemesKey::SlotDanger.key(),
-                    ]),
-                SettingsSearchItem::new(TAB_COLORS, ThemesKey::ColorsSectionAnsi.key())
-                    .with_keywords([
-                        ThemesKey::SlotAnsi0.key(),
-                        ThemesKey::SlotAnsi1.key(),
-                        ThemesKey::SlotAnsi2.key(),
-                        ThemesKey::SlotAnsi3.key(),
-                        ThemesKey::SlotAnsi4.key(),
-                        ThemesKey::SlotAnsi5.key(),
-                        ThemesKey::SlotAnsi6.key(),
-                        ThemesKey::SlotAnsi7.key(),
-                        ThemesKey::ColorsSectionAnsiHint.key(),
-                        "ansi",
-                        "16 colors",
-                        "palette",
-                    ]),
-            ];
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_THEMES, ThemesKey::FollowSystemTitle.key())
+                .with_anchor(themes_tab::SUB_GALLERY)
+                .with_section(ThemesKey::FollowSystemSection.key())
+                .with_keywords([
+                    ThemesKey::FollowSystemLightTheme.key(),
+                    ThemesKey::FollowSystemDarkTheme.key(),
+                    ThemesKey::ToneLight.key(),
+                    ThemesKey::ToneDark.key(),
+                    ThemesKey::FilterDark.key(),
+                    ThemesKey::FilterLight.key(),
+                    ThemesKey::FilterCustom.key(),
+                    "dark mode",
+                    "light mode",
+                    "auto theme",
+                ]),
+            SettingsSearchItem::new(TAB_THEMES, ThemesKey::SystemAccentTitle.key())
+                .with_anchor(themes_tab::SUB_GALLERY)
+                .with_section(ThemesKey::FollowSystemSection.key())
+                .with_keywords([
+                    ThemesKey::SystemAccentDetected.key(),
+                    ThemesKey::SystemAccentEditingHint.key(),
+                    "accent color",
+                    "os accent",
+                ]),
+            SettingsSearchItem::new(TAB_THEMES, ThemesKey::AutoHighContrastTitle.key())
+                .with_anchor(themes_tab::SUB_GALLERY)
+                .with_section(ThemesKey::FollowSystemSection.key())
+                .with_keywords([
+                    ThemesKey::AutoHighContrastDarkTheme.key(),
+                    ThemesKey::AutoHighContrastLightTheme.key(),
+                    ThemesKey::FilterHighContrast.key(),
+                    "high contrast",
+                    "contrast",
+                    "accessibility",
+                    "a11y",
+                    "hc",
+                    "高对比度",
+                    "无障碍",
+                ]),
+            SettingsSearchItem::new(TAB_THEMES, ThemesKey::SectionCommunityImport.key())
+                .with_anchor(themes_tab::SUB_MANAGE)
+                .with_keywords([
+                    ThemesKey::ImportFormatLabel.key(),
+                    ThemesKey::ImportFormatIterm2.key(),
+                    ThemesKey::ImportFormatAlacritty.key(),
+                    ThemesKey::ImportFormatKitty.key(),
+                    ThemesKey::ImportFormatBase16.key(),
+                    ThemesKey::ImportFormatWindowsTerminal.key(),
+                    ThemesKey::ImportFormatPawshToml.key(),
+                    ThemesKey::ImportFormatPawshJson.key(),
+                    ThemesKey::ImportBtnFile.key(),
+                    ThemesKey::ImportBtnClipboard.key(),
+                    ".itermcolors",
+                ]),
+            SettingsSearchItem::new(TAB_THEMES, ThemesKey::SectionActiveTheme.key())
+                .with_anchor(themes_tab::SUB_MANAGE)
+                .with_keywords([
+                    ThemesKey::BtnDuplicate.key(),
+                    ThemesKey::BtnDelete.key(),
+                    ThemesKey::BtnReset.key(),
+                    ThemesKey::BtnCopyToml.key(),
+                    ThemesKey::BtnCopyJson.key(),
+                ]),
+            SettingsSearchItem::new(TAB_COLORS, ThemesKey::ColorsSectionTerminalCore.key())
+                .with_keywords([
+                    ThemesKey::SlotTermBg.key(),
+                    ThemesKey::SlotTermFg.key(),
+                    ThemesKey::SlotCursor.key(),
+                    ThemesKey::SlotCursorText.key(),
+                    ThemesKey::SlotSelectionBg.key(),
+                    ThemesKey::SlotSelectionFg.key(),
+                    "hex",
+                    "rgb",
+                ]),
+            SettingsSearchItem::new(TAB_COLORS, ThemesKey::ColorsSectionUiChrome.key())
+                .with_keywords([
+                    ThemesKey::SlotBg.key(),
+                    ThemesKey::SlotSurface.key(),
+                    ThemesKey::SlotElevated.key(),
+                    ThemesKey::SlotBorder.key(),
+                    ThemesKey::SlotText.key(),
+                    ThemesKey::SlotTextMuted.key(),
+                    ThemesKey::SlotAccent.key(),
+                    ThemesKey::SlotSuccess.key(),
+                    ThemesKey::SlotWarning.key(),
+                    ThemesKey::SlotDanger.key(),
+                ]),
+            SettingsSearchItem::new(TAB_COLORS, ThemesKey::ColorsSectionAnsi.key()).with_keywords(
+                [
+                    ThemesKey::SlotAnsi0.key(),
+                    ThemesKey::SlotAnsi1.key(),
+                    ThemesKey::SlotAnsi2.key(),
+                    ThemesKey::SlotAnsi3.key(),
+                    ThemesKey::SlotAnsi4.key(),
+                    ThemesKey::SlotAnsi5.key(),
+                    ThemesKey::SlotAnsi6.key(),
+                    ThemesKey::SlotAnsi7.key(),
+                    ThemesKey::ColorsSectionAnsiHint.key(),
+                    "ansi",
+                    "16 colors",
+                    "palette",
+                ],
+            ),
+        ];
 
         if let Ok(guard) = self.shared.read() {
             for palette in guard.registry.list() {
                 items.push(
                     SettingsSearchItem::new(TAB_THEMES, palette.name.clone())
+                        .with_anchor(themes_tab::SUB_GALLERY)
                         .with_section(ThemesKey::TabThemes.key())
                         .with_keyword(palette.id.clone()),
                 );
@@ -923,7 +1008,13 @@ impl UiPlugin for ThemesUiPlugin {
             return false;
         }
         match view.active_settings_tab {
-            Some(TAB_THEMES) => true,
+            Some(TAB_THEMES) => {
+                matches!(
+                    view.active_settings_sub_section,
+                    None | Some(themes_tab::SUB_MANAGE)
+                ) && (self.ui.import_path_focused
+                    || view.active_settings_sub_section == Some(themes_tab::SUB_MANAGE))
+            }
             Some(TAB_COLORS) => self.ui.hex_focused,
             _ => false,
         }
@@ -1565,6 +1656,10 @@ impl UiPlugin for ThemesUiPlugin {
         // 3. Community theme file path input while Settings -> Themes tab is open and focused
         if view.settings_open
             && view.active_settings_tab == Some(TAB_THEMES)
+            && matches!(
+                view.active_settings_sub_section,
+                None | Some(themes_tab::SUB_MANAGE)
+            )
             && self.ui.import_path_focused
         {
             let has_cmd = keystroke.modifiers.control || keystroke.modifiers.platform;
@@ -1608,6 +1703,10 @@ impl UiPlugin for ThemesUiPlugin {
         }
         if view.settings_open
             && view.active_settings_tab == Some(TAB_THEMES)
+            && matches!(
+                view.active_settings_sub_section,
+                None | Some(themes_tab::SUB_MANAGE)
+            )
             && self.ui.import_path_focused
         {
             return Some(
@@ -1636,12 +1735,23 @@ impl UiPlugin for ThemesUiPlugin {
                     Some(self.apply_live_color(slot, color))
                 }
             },
-            Some(TAB_THEMES) if self.ui.import_path_focused => {
+            Some(TAB_THEMES)
+                if self.ui.import_path_focused
+                    && matches!(
+                        view.active_settings_sub_section,
+                        None | Some(themes_tab::SUB_MANAGE)
+                    ) =>
+            {
                 let clean = text.replace(['\r', '\n'], "");
                 self.ui.import_path_input.insert_str(&clean);
                 Some(vec![HostAction::NotifyPluginUi])
             }
-            Some(TAB_THEMES) => {
+            Some(TAB_THEMES)
+                if matches!(
+                    view.active_settings_sub_section,
+                    None | Some(themes_tab::SUB_MANAGE)
+                ) =>
+            {
                 // Only intercept clipboard paste on Themes tab when text parses as a valid theme.
                 if ThemeRegistry::parse_theme_str(text).is_ok() {
                     Some(self.import_theme_text(text))
@@ -1661,7 +1771,13 @@ impl UiPlugin for ThemesUiPlugin {
         if !view.settings_open {
             return None;
         }
-        if view.active_settings_tab == Some(TAB_THEMES) && self.ui.import_path_focused {
+        if view.active_settings_tab == Some(TAB_THEMES)
+            && matches!(
+                view.active_settings_sub_section,
+                None | Some(themes_tab::SUB_MANAGE)
+            )
+            && self.ui.import_path_focused
+        {
             self.ui.import_path_input.insert_str(text);
             return Some(vec![HostAction::NotifyPluginUi]);
         }
@@ -2319,6 +2435,9 @@ mod tests {
                 active_popover: None,
                 settings_open: true,
                 active_settings_tab: Some(TAB_THEMES),
+                active_settings_sub_section: None,
+                settings_highlight_anchor: None,
+                mcp_server_enabled: false,
                 reduce_motion: self.reduce_motion,
                 commands: &self.commands,
                 quick_connect: &[],
@@ -2479,6 +2598,9 @@ mod tests {
             active_popover: None,
             settings_open: true,
             active_settings_tab: Some(TAB_COLORS),
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: false,
             commands: &commands,
             quick_connect: &[],
@@ -2635,5 +2757,126 @@ mod tests {
                 assert!(concrete.ui.last_import_feedback.is_none());
             })
             .unwrap();
+    }
+
+    #[test]
+    fn themes_sub_menus_keep_colors_flat_and_gate_input_focus() {
+        let dir = TempDir::new().unwrap();
+        let shared = Arc::new(RwLock::new(ThemesSharedState::new(
+            dir.path().join("themes"),
+        )));
+        let domain = Box::new(ThemesPlugin {
+            shared: Arc::clone(&shared),
+        });
+        let mut ui = ThemesUiPlugin {
+            shared,
+            ui: ThemesUiState::default(),
+            popover_scroll: VirtualScrollHandle::new(),
+            popover_scroll_pending: Cell::new(false),
+        };
+        let mut host = PluginHost::new();
+        host.register(domain).unwrap();
+        let i18n = host.i18n().snapshot();
+        {
+            let mut g = ui.shared.write().unwrap();
+            g.activate_with(None, Some(dir.path()));
+        }
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let motion = MotionPolicy::instant();
+        let term_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+
+        let make_view = |tab: &'static str, sub: Option<&'static str>| WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: Some(RgbColor::from_u32(0x0078D4)),
+            terminal_settings: &term_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(px(1024.0), px(720.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(tab),
+            active_settings_sub_section: sub,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let themes_overview = make_view(TAB_THEMES, None);
+        let colors_view = make_view(TAB_COLORS, None);
+        assert!(
+            ui.settings_tab_description(TAB_THEMES, &themes_overview)
+                .is_some()
+        );
+        assert!(
+            ui.settings_tab_description(TAB_COLORS, &colors_view)
+                .is_some()
+        );
+
+        // Themes tab gets 2 sub-menus; Colors tab stays flat.
+        let subs = ui.settings_sub_sections(TAB_THEMES, &themes_overview);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["gallery", "manage"]);
+        assert_eq!(ui.settings_sub_sections(TAB_COLORS, &colors_view).len(), 0);
+        assert!(
+            ui.render_settings_overview_header(TAB_THEMES, &themes_overview, &sink)
+                .is_some()
+        );
+        assert!(
+            ui.render_settings_overview_header(TAB_COLORS, &colors_view, &sink)
+                .is_none()
+        );
+        for sub_id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_THEMES, sub_id, &themes_overview, &sink)
+                    .is_some()
+            );
+        }
+
+        // All TAB_THEMES search items carry a valid sub-section anchor; TAB_COLORS stay unanchored.
+        for item in ui.settings_search_items(&themes_overview) {
+            if item.tab_id == TAB_THEMES {
+                let anchor = item.anchor_id.as_deref().expect("themes anchor set");
+                assert!(ids.contains(&anchor), "unexpected anchor {anchor}");
+            } else if item.tab_id == TAB_COLORS {
+                assert!(item.anchor_id.is_none());
+            }
+        }
+
+        // Focus gating & clear_settings_input_focus.
+        assert!(!ui.wants_input(&themes_overview));
+        ui.ui.import_path_focused = true;
+        ui.ui.hex_focused = true;
+        assert!(ui.wants_input(&make_view(TAB_THEMES, Some(themes_tab::SUB_MANAGE))));
+        assert!(!ui.wants_input(&make_view(TAB_THEMES, Some(themes_tab::SUB_GALLERY))));
+        assert!(ui.wants_input(&colors_view));
+
+        ui.clear_settings_input_focus();
+        assert!(!ui.ui.import_path_focused);
+        assert!(!ui.ui.hex_focused);
+        assert!(!ui.wants_input(&themes_overview));
+        assert!(!ui.wants_input(&colors_view));
     }
 }

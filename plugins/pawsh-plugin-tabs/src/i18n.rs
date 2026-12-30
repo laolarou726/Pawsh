@@ -9,6 +9,7 @@ pawsh_core::define_catalog! {
     pub catalog TabsKey (namespace = "tabs", catalog = "tabs") {
         // Settings tab & metadata
         SettingsTabLabel => "settings.tab_label",
+        SettingsTabDescription => "settings.tab_description",
         SettingsSectionHints => "settings.section.hints",
         SettingsHintsTitle => "settings.hints.title",
         SettingsHintsOff => "settings.hints.off",
@@ -16,10 +17,6 @@ pawsh_core::define_catalog! {
         SettingsHintsRing => "settings.hints.ring",
         SettingsHintsBadge => "settings.hints.badge",
         SettingsSectionBehavior => "settings.section.behavior",
-        SettingsActiveSessionsDisplayTitle => "settings.active_sessions_display.title",
-        SettingsActiveSessionsTopTab => "settings.active_sessions_display.top_tab",
-        SettingsActiveSessionsLeftList => "settings.active_sessions_display.left_list",
-        SettingsActiveSessionsBoth => "settings.active_sessions_display.both",
         SettingsAnimateTabsTitle => "settings.animate_tabs.title",
         SettingsCompactPinnedTitle => "settings.compact_pinned.title",
         SettingsShowSidebarBtnTitle => "settings.show_sidebar_btn.title",

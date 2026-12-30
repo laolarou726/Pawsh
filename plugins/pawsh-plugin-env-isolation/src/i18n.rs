@@ -61,6 +61,13 @@ pawsh_core::define_catalog! {
         SettingsGuardSeverityHigh => "settings.guard.severity.high",
         SettingsGuardSeverityCritical => "settings.guard.severity.critical",
         SettingsGuardRulesEmpty => "settings.guard.rules_empty",
+        SettingsTabDesc => "settings.tab_desc",
+        SubVisualDesc => "sub.visual_desc",
+        SubGuardDesc => "sub.guard_desc",
+        SubRulesDesc => "sub.rules_desc",
+        StatusLayersCount => "status.layers_count" (fn status_layers_count(active, total)),
+        StatusGuardSummary => "status.guard_summary" (fn status_guard_summary(envs, rules)),
+        StatusRulesCount => "status.rules_count" (fn status_rules_count(active, total)),
     }
 }
 

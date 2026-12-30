@@ -16,17 +16,26 @@ use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div,
 };
-use pawsh_plugin_api::{NotificationUrgency, PluginActions, TerminalNotificationSource};
+use pawsh_plugin_api::{
+    NotificationUrgency, PluginActions, SettingsBadgeTone, SettingsSubSectionDescriptor,
+    TerminalNotificationSource,
+};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
-    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup,
-    TextInput, ToggleRow, Tone, TooltipView,
+    GroupRowPosition, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
+    SettingRow, SettingsGroup, TextInput, ToggleRow, Tone, TooltipView,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+/// Stable sub-section slugs for Preferences -> Notifications in Sub-Menu mode.
+pub const SUB_TRIGGERS: &str = "triggers";
+pub const SUB_MONITORING: &str = "monitoring";
+pub const SUB_PUSH: &str = "push";
+pub const SUB_HISTORY: &str = "history";
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -418,8 +427,297 @@ fn render_alerts_section(
         .into_any_element()
 }
 
+/// Builds the 4 macOS-style sub-menu descriptors for Preferences -> Notifications.
+pub fn build_settings_sub_sections(
+    state: &NotificationsState,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<SettingsSubSectionDescriptor> {
+    let cfg = &state.config;
+    let watched = state.alerts.watched_session_count();
+    let enabled_push = cfg.push.enabled_channels().len();
+    let total_push = crate::push::PushChannelKind::ALL.len();
+    let history_count = state.history.len();
+
+    let (master_badge, master_tone) = if cfg.enabled {
+        (
+            view.msg(NotificationsKey::OverviewMasterOn).to_string(),
+            SettingsBadgeTone::Success,
+        )
+    } else {
+        (
+            view.msg(NotificationsKey::OverviewMasterOff).to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    };
+
+    let monitor_badge = view
+        .fmt(NotificationsKey::settings_alerts_active_count(watched))
+        .to_string();
+    let monitor_tone = if watched > 0 || cfg.alerts.activity_watch_all_tabs {
+        SettingsBadgeTone::Accent
+    } else {
+        SettingsBadgeTone::Neutral
+    };
+
+    let push_badge = view
+        .fmt(NotificationsKey::overview_push_channels(
+            enabled_push,
+            total_push,
+        ))
+        .to_string();
+    let push_tone = if enabled_push > 0 {
+        SettingsBadgeTone::Success
+    } else {
+        SettingsBadgeTone::Neutral
+    };
+
+    let history_badge = view
+        .fmt(NotificationsKey::settings_history_count(history_count))
+        .to_string();
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_TRIGGERS,
+            NotificationsKey::SubTriggersTitle.key(),
+            NotificationsKey::SubTriggersDesc.key(),
+        )
+        .with_icon_path(IconName::Bell.asset_path())
+        .with_badge(master_badge, master_tone)
+        .with_keywords([
+            NotificationsKey::SettingsSectionGeneral.key(),
+            NotificationsKey::SettingsSectionTriggers.key(),
+            NotificationsKey::SettingsSectionOsc.key(),
+            NotificationsKey::SettingsSectionContent.key(),
+            NotificationsKey::SettingsSectionFilters.key(),
+            "osc 9",
+            "osc 99",
+            "osc 777",
+            "bell",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_MONITORING,
+            NotificationsKey::SubMonitoringTitle.key(),
+            NotificationsKey::SubMonitoringDesc.key(),
+        )
+        .with_icon_path(IconName::Activity.asset_path())
+        .with_badge(monitor_badge, monitor_tone)
+        .with_keywords([
+            NotificationsKey::SettingsSectionAlerts.key(),
+            "silence",
+            "activity",
+            "watch",
+            "toast",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_PUSH,
+            NotificationsKey::SubPushTitle.key(),
+            NotificationsKey::SubPushDesc.key(),
+        )
+        .with_icon_path(IconName::Send.asset_path())
+        .with_badge(push_badge, push_tone)
+        .with_keywords([
+            NotificationsKey::SettingsSectionPush.key(),
+            "ntfy",
+            "webhook",
+            "slack",
+            "telegram",
+            "keychain",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_HISTORY,
+            NotificationsKey::SubHistoryTitle.key(),
+            NotificationsKey::SubHistoryDesc.key(),
+        )
+        .with_icon_path(IconName::History.asset_path())
+        .with_badge(history_badge, SettingsBadgeTone::Neutral)
+        .with_keywords([
+            NotificationsKey::SettingsSectionHistory.key(),
+            "history",
+            "recent",
+            "test",
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 status overview card + quick test button above Notifications sub-menus.
+pub fn render_settings_overview_header(
+    state: &NotificationsState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let m = view.density();
+    let motion = view.effective_motion();
+    let cfg = &state.config;
+    let watched = state.alerts.watched_session_count();
+    let enabled_push = cfg.push.enabled_channels().len();
+    let total_push = crate::push::PushChannelKind::ALL.len();
+
+    let mut top_left = div()
+        .flex_1()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .child(
+            Badge::new(
+                view.msg(if cfg.enabled {
+                    NotificationsKey::OverviewMasterOn
+                } else {
+                    NotificationsKey::OverviewMasterOff
+                }),
+                ct,
+            )
+            .tone(if cfg.enabled {
+                Tone::Success
+            } else {
+                Tone::Neutral
+            })
+            .icon(IconName::Bell)
+            .size(ControlSize::Sm),
+        );
+    if state.test_sent_feedback {
+        top_left = top_left.child(
+            Badge::new(view.msg(NotificationsKey::SettingsTestSent), ct)
+                .tone(Tone::Success)
+                .icon(IconName::Check)
+                .size(ControlSize::Xs),
+        );
+    }
+
+    let test_btn = Button::new(
+        "notif-overview-send-test",
+        view.msg(NotificationsKey::SettingsTestButton),
+        ct,
+    )
+    .variant(ButtonVariant::Subtle)
+    .size(ControlSize::Xs)
+    .icon(IconName::Bell)
+    .motion(motion)
+    .on_click(dispatch_msg(
+        sink,
+        NotificationsMessage::SendTestNotification,
+    ));
+
+    let badges_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .child(
+            Badge::new(
+                view.fmt(NotificationsKey::settings_sent_count(state.total_sent)),
+                ct,
+            )
+            .tone(if state.total_sent > 0 {
+                Tone::Accent
+            } else {
+                Tone::Neutral
+            })
+            .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.fmt(NotificationsKey::settings_alerts_active_count(watched)),
+                ct,
+            )
+            .tone(if watched > 0 {
+                Tone::Accent
+            } else {
+                Tone::Neutral
+            })
+            .icon(IconName::Activity)
+            .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.fmt(NotificationsKey::overview_push_channels(
+                    enabled_push,
+                    total_push,
+                )),
+                ct,
+            )
+            .tone(if enabled_push > 0 {
+                Tone::Success
+            } else {
+                Tone::Neutral
+            })
+            .icon(IconName::Send)
+            .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.fmt(NotificationsKey::settings_history_count(
+                    state.history.len(),
+                )),
+                ct,
+            )
+            .tone(Tone::Neutral)
+            .icon(IconName::History)
+            .size(ControlSize::Xs),
+        );
+
+    Card::new(ct)
+        .gap(m.card_pad.min(8.0))
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(ui_rem(8.0))
+                .child(top_left)
+                .child(test_btn),
+        )
+        .child(badges_row)
+        .into_any_element()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotificationsSectionFilter {
+    All,
+    Triggers,
+    Monitoring,
+    Push,
+    History,
+}
+
+/// Renders a drilled-in macOS-style sub-section of Preferences -> Notifications.
+pub fn render_settings_sub_section(
+    sub_section_id: &str,
+    state: &NotificationsState,
+    inputs: &NotificationFormInputs,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let filter = match sub_section_id {
+        SUB_TRIGGERS => NotificationsSectionFilter::Triggers,
+        SUB_MONITORING => NotificationsSectionFilter::Monitoring,
+        SUB_PUSH => NotificationsSectionFilter::Push,
+        SUB_HISTORY => NotificationsSectionFilter::History,
+        _ => return None,
+    };
+    Some(render_settings_sections(filter, state, inputs, view, sink))
+}
+
 /// Renders the `Notifications` Preferences tab.
 pub fn render_settings_tab(
+    state: &NotificationsState,
+    inputs: &NotificationFormInputs,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    render_settings_sections(NotificationsSectionFilter::All, state, inputs, view, sink)
+}
+
+fn render_settings_sections(
+    filter: NotificationsSectionFilter,
     state: &NotificationsState,
     inputs: &NotificationFormInputs,
     view: &WorkspaceRenderView<'_>,
@@ -854,6 +1152,7 @@ pub fn render_settings_tab(
             cfg.enabled,
             ct,
         )
+        .group_position(GroupRowPosition::Only)
         .motion(motion)
         .on_toggle(dispatch_msg(
             sink,
@@ -870,6 +1169,7 @@ pub fn render_settings_tab(
                 cfg.include_command_text,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(0, 3))
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -884,6 +1184,7 @@ pub fn render_settings_tab(
                 cfg.include_exit_code,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(1, 3))
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -898,6 +1199,7 @@ pub fn render_settings_tab(
                 cfg.notify_on_bell,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(2, 3))
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -906,37 +1208,95 @@ pub fn render_settings_tab(
             )),
         );
 
-    div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(m.scale_custom_gap(14.0, 10.0)))
-        .child(section(general_header, general_group.into_any_element()))
-        .child(osc133_banner)
-        .child(section(
-            SectionHeader::new(view.msg(NotificationsKey::SettingsSectionTriggers), ct)
-                .icon(IconName::Sliders),
-            trigger_card.into_any_element(),
-        ))
-        .child(render_alerts_section(state, view, sink))
-        .child(render_remote_push_section(state, inputs, view, sink))
-        .child(section(
-            SectionHeader::new(view.msg(NotificationsKey::SettingsSectionOsc), ct)
-                .icon(IconName::Zap),
-            osc_card.into_any_element(),
-        ))
-        .child(section(
-            SectionHeader::new(view.msg(NotificationsKey::SettingsSectionContent), ct)
-                .icon(IconName::Terminal),
-            content_group.into_any_element(),
-        ))
-        .child(section(
-            SectionHeader::new(view.msg(NotificationsKey::SettingsSectionFilters), ct)
-                .icon(IconName::Filter),
-            ignored_input.into_any_element(),
-        ))
-        .child(section(history_header, history_card.into_any_element()))
-        .child(footer_row)
-        .into_any_element()
+    let gap = ui_rem(m.scale_custom_gap(14.0, 10.0));
+    match filter {
+        NotificationsSectionFilter::All => div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .child(section(general_header, general_group.into_any_element()))
+            .child(osc133_banner)
+            .child(section(
+                SectionHeader::new(view.msg(NotificationsKey::SettingsSectionTriggers), ct)
+                    .icon(IconName::Sliders),
+                trigger_card.into_any_element(),
+            ))
+            .child(render_alerts_section(state, view, sink))
+            .child(render_remote_push_section(state, inputs, view, sink))
+            .child(section(
+                SectionHeader::new(view.msg(NotificationsKey::SettingsSectionOsc), ct)
+                    .icon(IconName::Zap),
+                osc_card.into_any_element(),
+            ))
+            .child(section(
+                SectionHeader::new(view.msg(NotificationsKey::SettingsSectionContent), ct)
+                    .icon(IconName::Terminal),
+                content_group.into_any_element(),
+            ))
+            .child(section(
+                SectionHeader::new(view.msg(NotificationsKey::SettingsSectionFilters), ct)
+                    .icon(IconName::Filter),
+                ignored_input.into_any_element(),
+            ))
+            .child(section(history_header, history_card.into_any_element()))
+            .child(footer_row)
+            .into_any_element(),
+        NotificationsSectionFilter::Triggers => div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .child(section(general_header, general_group.into_any_element()))
+            .child(osc133_banner)
+            .child(section(
+                SectionHeader::new(view.msg(NotificationsKey::SettingsSectionTriggers), ct)
+                    .icon(IconName::Sliders),
+                trigger_card.into_any_element(),
+            ))
+            .child(section(
+                SectionHeader::new(view.msg(NotificationsKey::SettingsSectionOsc), ct)
+                    .icon(IconName::Zap),
+                osc_card.into_any_element(),
+            ))
+            .child(section(
+                SectionHeader::new(view.msg(NotificationsKey::SettingsSectionContent), ct)
+                    .icon(IconName::Terminal),
+                content_group.into_any_element(),
+            ))
+            .child(section(
+                SectionHeader::new(view.msg(NotificationsKey::SettingsSectionFilters), ct)
+                    .icon(IconName::Filter),
+                ignored_input.into_any_element(),
+            ))
+            .child(footer_row)
+            .into_any_element(),
+        NotificationsSectionFilter::Monitoring => div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .child(render_alerts_section(state, view, sink))
+            .into_any_element(),
+        NotificationsSectionFilter::Push => div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .child(render_remote_push_section(state, inputs, view, sink))
+            .into_any_element(),
+        NotificationsSectionFilter::History => div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .child(section(history_header, history_card.into_any_element()))
+            .child(footer_row)
+            .into_any_element(),
+    }
 }

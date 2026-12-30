@@ -21,6 +21,12 @@ use crate::host_importer::render_host_importer_modal;
 use crate::i18n::SshKey;
 use crate::key_manager::render_key_manager_modal;
 use crate::plugin::ensure_agents_probed_async;
+use crate::settings_tab::SUB_SSH_CONFIG_SYNC;
+use crate::settings_tab::SUB_SSH_CONNECTION;
+use crate::settings_tab::SUB_SSH_CREDENTIALS;
+use crate::settings_tab::build_ssh_sub_sections;
+use crate::settings_tab::render_ssh_overview_header;
+use crate::settings_tab::render_ssh_settings_sub_section;
 use crate::settings_tab::render_ssh_settings_tab;
 use crate::sidebar::compute_sidebar_width;
 use crate::sidebar::render_new_connection_menu_popover;
@@ -30,27 +36,158 @@ use gpui_kit::AnyElement;
 use pawsh_plugin_api::AsyncRuntimeService;
 use pawsh_plugin_api::OverlayId;
 use pawsh_plugin_api::SettingsSearchItem;
+use pawsh_plugin_api::SettingsSubSectionDescriptor;
 use pawsh_ui::HostActionSink;
 use pawsh_ui::WorkspaceRenderView;
 use std::sync::atomic::Ordering;
 
 impl SshUiPlugin {
+    pub(super) fn settings_sub_sections_impl(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_SSH {
+            return Vec::new();
+        }
+        let (
+            vault_status,
+            discovered_agents,
+            reconnect_policy,
+            latency_settings,
+            sync_settings,
+            sync_status,
+        ) = {
+            let st = self.shared.read();
+            (
+                st.vault_status.clone(),
+                st.discovered_agents.clone(),
+                st.reconnect_policy,
+                st.latency_settings,
+                st.ssh_config_sync.clone(),
+                st.ssh_config_sync_status.clone(),
+            )
+        };
+        build_ssh_sub_sections(
+            &vault_status,
+            &discovered_agents,
+            &reconnect_policy,
+            latency_settings,
+            &sync_settings,
+            &sync_status,
+            view,
+        )
+    }
+
+    pub(super) fn render_settings_overview_header_impl(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_SSH {
+            return None;
+        }
+        let handle_override = view
+            .services
+            .get::<AsyncRuntimeService>()
+            .map(|svc| svc.handle().clone());
+        ensure_agents_probed_async(&self.shared, handle_override, false);
+        let (
+            vault_status,
+            discovered_agents,
+            reconnect_policy,
+            latency_settings,
+            sync_settings,
+            sync_status,
+        ) = {
+            let st = self.shared.read();
+            (
+                st.vault_status.clone(),
+                st.discovered_agents.clone(),
+                st.reconnect_policy,
+                st.latency_settings,
+                st.ssh_config_sync.clone(),
+                st.ssh_config_sync_status.clone(),
+            )
+        };
+        Some(render_ssh_overview_header(
+            &vault_status,
+            &discovered_agents,
+            &reconnect_policy,
+            latency_settings,
+            &sync_settings,
+            &sync_status,
+            view,
+            sink,
+        ))
+    }
+
+    pub(super) fn render_settings_sub_section_impl(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_SSH {
+            return None;
+        }
+        let handle_override = view
+            .services
+            .get::<AsyncRuntimeService>()
+            .map(|svc| svc.handle().clone());
+        ensure_agents_probed_async(&self.shared, handle_override, false);
+        let (
+            settings,
+            vault_status,
+            discovered_agents,
+            reconnect_policy,
+            latency_settings,
+            sync_settings,
+            sync_status,
+        ) = {
+            let st = self.shared.read();
+            (
+                st.credentials_settings,
+                st.vault_status.clone(),
+                st.discovered_agents.clone(),
+                st.reconnect_policy,
+                st.latency_settings,
+                st.ssh_config_sync.clone(),
+                st.ssh_config_sync_status.clone(),
+            )
+        };
+        Some(render_ssh_settings_sub_section(
+            sub_section_id,
+            settings,
+            &vault_status,
+            &discovered_agents,
+            &reconnect_policy,
+            latency_settings,
+            &sync_settings,
+            &sync_status,
+            view,
+            sink,
+        ))
+    }
+
     pub(super) fn settings_search_items_impl(
         &self,
         _view: &WorkspaceRenderView<'_>,
     ) -> Vec<SettingsSearchItem> {
         let mut items = vec![
-            SettingsSearchItem::new(TAB_SSH, SshKey::SettingsSecVault.key()).with_keywords([
-                "keychain",
-                "credential manager",
-                "secret service",
-                "dpapi",
-            ]),
+            SettingsSearchItem::new(TAB_SSH, SshKey::SettingsSecVault.key())
+                .with_anchor(SUB_SSH_CREDENTIALS)
+                .with_keywords(["keychain", "credential manager", "secret service", "dpapi"]),
             SettingsSearchItem::new(TAB_SSH, SshKey::SettingsUseSystemStoreTitle.key())
+                .with_anchor(SUB_SSH_CREDENTIALS)
                 .with_section(SshKey::SettingsSecPolicy.key()),
             SettingsSearchItem::new(TAB_SSH, SshKey::SettingsSaveByDefaultTitle.key())
+                .with_anchor(SUB_SSH_CREDENTIALS)
                 .with_section(SshKey::SettingsSecPolicy.key()),
             SettingsSearchItem::new(TAB_SSH, SshKey::SettingsVerifyWindowsTitle.key())
+                .with_anchor(SUB_SSH_CREDENTIALS)
                 .with_section(SshKey::SettingsSecPolicy.key())
                 .with_description(SshKey::SettingsVerifyWindowsDesc.key())
                 .with_keywords([
@@ -60,6 +197,7 @@ impl SshUiPlugin {
                     "biometric",
                 ]),
             SettingsSearchItem::new(TAB_SSH, SshKey::SettingsSyncEnableTitle.key())
+                .with_anchor(SUB_SSH_CONFIG_SYNC)
                 .with_section(SshKey::SettingsSecSync.key())
                 .with_description(SshKey::SettingsSyncEnableDesc.key())
                 .with_keywords([
@@ -71,6 +209,7 @@ impl SshUiPlugin {
                     "openssh",
                 ]),
             SettingsSearchItem::new(TAB_SSH, SshKey::SettingsAgentsHeading.key())
+                .with_anchor(SUB_SSH_CREDENTIALS)
                 .with_section(SshKey::SettingsSecAgents.key())
                 .with_keywords([
                     "ssh-agent",
@@ -82,6 +221,7 @@ impl SshUiPlugin {
                     "yubikey",
                 ]),
             SettingsSearchItem::new(TAB_SSH, SshKey::SettingsReconnectEnableTitle.key())
+                .with_anchor(SUB_SSH_CONNECTION)
                 .with_section(SshKey::SettingsSecReconnect.key())
                 .with_keywords([
                     SshKey::SettingsReconnectWakeTitle.key(),
@@ -92,6 +232,7 @@ impl SshUiPlugin {
                     "keepalive",
                 ]),
             SettingsSearchItem::new(TAB_SSH, SshKey::SettingsLatencyEnableTitle.key())
+                .with_anchor(SUB_SSH_CONNECTION)
                 .with_section(SshKey::SettingsSecLatency.key())
                 .with_keywords([
                     SshKey::SettingsLatencyIntervalTitle.key(),
@@ -101,6 +242,7 @@ impl SshUiPlugin {
                     "ms",
                 ]),
             SettingsSearchItem::new(TAB_SSH, SshKey::SettingsLatencyTabTitle.key())
+                .with_anchor(SUB_SSH_CONNECTION)
                 .with_section(SshKey::SettingsSecLatency.key())
                 .with_description(SshKey::SettingsLatencyTabDesc.key())
                 .with_keywords(["tab", "tab title", "latency", "delay", "rtt", "ms", "ping"]),
@@ -108,11 +250,13 @@ impl SshUiPlugin {
         if let Some(st) = self.shared.try_read() {
             items.push(
                 SettingsSearchItem::new(TAB_SSH, st.vault_status.display_name.clone())
+                    .with_anchor(SUB_SSH_CREDENTIALS)
                     .with_section(SshKey::SettingsSecVault.key()),
             );
             for agent in &st.discovered_agents {
                 items.push(
                     SettingsSearchItem::new(TAB_SSH, agent.display_name.clone())
+                        .with_anchor(SUB_SSH_CREDENTIALS)
                         .with_section(SshKey::SettingsSecAgents.key())
                         .with_keyword(agent.endpoint.display_path()),
                 );
@@ -120,6 +264,7 @@ impl SshUiPlugin {
             if let Some(ref p) = st.ssh_config_sync_status.config_path {
                 items.push(
                     SettingsSearchItem::new(TAB_SSH, p.display().to_string())
+                        .with_anchor(SUB_SSH_CONFIG_SYNC)
                         .with_section(SshKey::SettingsSecSync.key()),
                 );
             }

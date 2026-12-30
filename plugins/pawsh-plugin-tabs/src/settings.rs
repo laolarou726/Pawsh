@@ -6,10 +6,9 @@ use crate::i18n::TabsKey;
 use crate::state::{TabsMessage, TabsState};
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_core::SessionWatermark;
-use pawsh_plugin_api::{ActiveSessionsDisplay, HostAction};
 use pawsh_ui::components::{
-    Button, ButtonVariant, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
-    SegmentedPillStyle, SettingRow, SettingsGroup, Slider, SwatchPill, ToggleRow,
+    Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, SectionHeader, SegmentedControl,
+    SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup, Slider, SwatchPill, ToggleRow,
 };
 use pawsh_ui::{
     HostActionSink, IconName, SliderPickHandler, WorkspaceRenderView, resolve_color_tag, ui_rem,
@@ -217,44 +216,8 @@ pub fn render_settings_tab(
                 .child(color_row),
         );
 
-    let placement_sink = Rc::clone(sink);
-    let placement_seg = SegmentedControl::new(
-        "tabs-settings-sessions-display-seg",
-        vec![
-            SegmentedItem::new(view.msg(TabsKey::SettingsActiveSessionsTopTab)),
-            SegmentedItem::new(view.msg(TabsKey::SettingsActiveSessionsLeftList)),
-            SegmentedItem::new(view.msg(TabsKey::SettingsActiveSessionsBoth)),
-        ],
-        view.active_sessions_display.to_index(),
-        ct,
-    )
-    .size(ControlSize::Sm)
-    .pill_style(SegmentedPillStyle::Elevated)
-    .motion(motion)
-    .on_change(move |idx, window, cx| {
-        let mode = ActiveSessionsDisplay::from_index(idx);
-        placement_sink(
-            HostAction::invoke_command(format!(
-                "core.ui.set_active_sessions_display:{}",
-                mode.as_str()
-            )),
-            window,
-            cx,
-        );
-    });
-
     let behavior_group = SettingsGroup::new(ct)
         .motion(motion)
-        .child(
-            SettingRow::new(
-                "tabs-settings-sessions-display-row",
-                view.msg(TabsKey::SettingsActiveSessionsDisplayTitle),
-                ct,
-            )
-            .stacked(true)
-            .control(placement_seg)
-            .motion(motion),
-        )
         .child(
             ToggleRow::new(
                 "tabs-settings-animate",
@@ -262,6 +225,7 @@ pub fn render_settings_tab(
                 cfg.animate_tabs,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(0, 4))
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -275,6 +239,7 @@ pub fn render_settings_tab(
                 cfg.compact_pinned_tabs,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(1, 4))
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -288,6 +253,7 @@ pub fn render_settings_tab(
                 cfg.show_sidebar_button,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(2, 4))
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -301,6 +267,7 @@ pub fn render_settings_tab(
                 cfg.sidebar_open_by_default,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(3, 4))
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,

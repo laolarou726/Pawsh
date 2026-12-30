@@ -9,15 +9,25 @@ use crate::state::{
 use crate::template::{TemplateContext, render_filename_template};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
 use jiff::Timestamp;
+use pawsh_plugin_api::{SettingsBadgeTone, SettingsSubSectionDescriptor};
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{
-    Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, FormField, IconButton,
-    SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput,
-    ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Elevation,
+    FormField, GroupRowPosition, IconButton, SectionHeader, SegmentedControl, SegmentedItem,
+    SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView, labeled_input};
+use pawsh_ui::{
+    HostActionSink, IconName, MotionPolicy, WorkspaceRenderView, labeled_input, render_icon,
+};
 use std::rc::Rc;
+
+/// Sub-menu slug for Transcript Export & Filename Templates.
+pub const SUB_EXPORT: &str = "export";
+/// Sub-menu slug for Auto-Logging & Per-Host Policies.
+pub const SUB_AUTO_LOGGING: &str = "auto_logging";
+/// Sub-menu slug for Secret Redaction & Asciinema Recording.
+pub const SUB_REDACTION: &str = "redaction";
 
 /// Snapshot captured outside the lock before building GPUI settings elements.
 pub struct SettingsRenderSnapshot {
@@ -90,7 +100,97 @@ fn build_text_field(
         })
 }
 
-pub fn render_settings_tab(
+/// Builds macOS-style secondary sub-menu topics for the `Recorder` tab.
+#[must_use]
+pub fn build_sub_sections(
+    cfg: &RecorderConfig,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<SettingsSubSectionDescriptor> {
+    let scope_badge = match cfg.default_export_scope {
+        ExportScopeConfig::All => view.msg(RecorderKey::ScopeAll).to_string(),
+        ExportScopeConfig::Viewport => view.msg(RecorderKey::ScopeViewport).to_string(),
+    };
+
+    let enabled_policies = cfg.per_host_policies.iter().filter(|p| p.enabled).count();
+    let (autolog_badge, autolog_tone) = if cfg.auto_log_all {
+        (
+            view.msg(RecorderKey::OverviewAutologAll).to_string(),
+            SettingsBadgeTone::Success,
+        )
+    } else if enabled_policies > 0 {
+        (
+            view.fmt(RecorderKey::overview_autolog_hosts(enabled_policies))
+                .to_string(),
+            SettingsBadgeTone::Accent,
+        )
+    } else {
+        (
+            view.msg(RecorderKey::OverviewAutologOff).to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    };
+
+    let (redact_badge, redact_tone) = if cfg.redact_secrets {
+        (
+            view.msg(RecorderKey::OverviewRedactionOn).to_string(),
+            SettingsBadgeTone::Success,
+        )
+    } else {
+        (
+            view.msg(RecorderKey::OverviewRedactionOff).to_string(),
+            SettingsBadgeTone::Warning,
+        )
+    };
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_EXPORT,
+            RecorderKey::SubExportTitle.key(),
+            RecorderKey::SubExportDesc.key(),
+        )
+        .with_icon_path(IconName::FileOutput.asset_path())
+        .with_badge(scope_badge, SettingsBadgeTone::Neutral)
+        .with_keywords([
+            RecorderKey::FieldExportDir.key(),
+            RecorderKey::FieldExportTemplate.key(),
+            RecorderKey::FieldCastTemplate.key(),
+            RecorderKey::FieldLogTemplate.key(),
+            RecorderKey::FieldDefaultScope.key(),
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_AUTO_LOGGING,
+            RecorderKey::SubAutoLoggingTitle.key(),
+            RecorderKey::SubAutoLoggingDesc.key(),
+        )
+        .with_icon_path(IconName::FileText.asset_path())
+        .with_badge(autolog_badge, autolog_tone)
+        .with_keywords([
+            RecorderKey::ToggleAutoLogAll.key(),
+            RecorderKey::ToggleTimestamps.key(),
+            RecorderKey::FieldLogFormat.key(),
+            RecorderKey::SectionHostPolicies.key(),
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_REDACTION,
+            RecorderKey::SubRedactionTitle.key(),
+            RecorderKey::SubRedactionDesc.key(),
+        )
+        .with_icon_path(IconName::ShieldCheck.asset_path())
+        .with_badge(redact_badge, redact_tone)
+        .with_keywords([
+            RecorderKey::ToggleRedactSecrets.key(),
+            RecorderKey::FieldIdleLimit.key(),
+            RecorderKey::ToggleRecordInput.key(),
+            "asciinema",
+            ".cast",
+            "redact",
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 status summary card + quick Record/Replay buttons above
+/// `Recorder` sub-menu rows.
+pub fn render_overview_header(
     snap: &SettingsRenderSnapshot,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -99,10 +199,274 @@ pub fn render_settings_tab(
     let motion = view.effective_motion();
     let cfg = &snap.config;
 
-    let sample_ctx = TemplateContext::new("prod-web-01", "deploy", "SSH Web", Timestamp::now());
-    let export_preview =
-        render_filename_template(&cfg.export_filename_template, &sample_ctx, Some("html"));
+    let (state_label, state_tone) = if snap.active_session_recording {
+        if snap.active_session_paused {
+            (view.msg(RecorderKey::OverviewStatePaused), Tone::Warning)
+        } else {
+            (view.msg(RecorderKey::OverviewStateRecording), Tone::Danger)
+        }
+    } else {
+        (view.msg(RecorderKey::OverviewStateIdle), Tone::Neutral)
+    };
 
+    let enabled_policies = cfg.per_host_policies.iter().filter(|p| p.enabled).count();
+    let (autolog_label, autolog_tone) = if cfg.auto_log_all {
+        (view.msg(RecorderKey::OverviewAutologAll), Tone::Success)
+    } else if enabled_policies > 0 {
+        (
+            view.fmt(RecorderKey::overview_autolog_hosts(enabled_policies)),
+            Tone::Accent,
+        )
+    } else {
+        (view.msg(RecorderKey::OverviewAutologOff), Tone::Neutral)
+    };
+
+    let (redact_label, redact_tone) = if cfg.redact_secrets {
+        (view.msg(RecorderKey::OverviewRedactionOn), Tone::Success)
+    } else {
+        (view.msg(RecorderKey::OverviewRedactionOff), Tone::Warning)
+    };
+
+    let rec_btn_label = if snap.active_session_recording {
+        view.msg(RecorderKey::ActionStopRec)
+    } else {
+        view.msg(RecorderKey::ActionStartRec)
+    };
+    let mut quick_actions = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(ui_rem(6.0))
+        .child(
+            Button::new("recorder-overview-btn-toggle-rec", rec_btn_label, ct)
+                .variant(if snap.active_session_recording {
+                    ButtonVariant::Danger
+                } else {
+                    ButtonVariant::Primary
+                })
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_click(dispatch(sink, RecorderMessage::ToggleRecordingActive)),
+        );
+    if snap.active_session_recording {
+        let pause_label = if snap.active_session_paused {
+            view.msg(RecorderKey::ActionResumeRec)
+        } else {
+            view.msg(RecorderKey::ActionPauseRec)
+        };
+        quick_actions = quick_actions.child(
+            Button::new("recorder-overview-btn-pause-rec", pause_label, ct)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_click(dispatch(sink, RecorderMessage::TogglePauseRecordingActive)),
+        );
+    }
+    quick_actions = quick_actions.child(
+        Button::new(
+            "recorder-overview-btn-open-replay",
+            view.msg(RecorderKey::ActionOpenReplay),
+            ct,
+        )
+        .variant(ButtonVariant::Secondary)
+        .size(ControlSize::Sm)
+        .icon(IconName::Play)
+        .motion(motion)
+        .on_click(dispatch(sink, RecorderMessage::OpenReplayOverlay)),
+    );
+
+    let card = Card::new(ct)
+        .elevation(Elevation::Flat)
+        .padding(12.0)
+        .gap(8.0)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(8.0))
+                        .child(render_icon(
+                            IconName::CircleDot,
+                            15.0,
+                            if snap.active_session_recording {
+                                ct.danger
+                            } else {
+                                ct.accent
+                            },
+                        ))
+                        .child(
+                            div()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ct.text)
+                                .truncate()
+                                .child(view.msg(RecorderKey::SettingsTitle)),
+                        ),
+                )
+                .child(
+                    Badge::new(state_label, ct)
+                        .tone(state_tone)
+                        .size(ControlSize::Sm),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_rem(6.0))
+                .child(
+                    Badge::new(autolog_label, ct)
+                        .tone(autolog_tone)
+                        .size(ControlSize::Xs),
+                )
+                .child(
+                    Badge::new(redact_label, ct)
+                        .tone(redact_tone)
+                        .size(ControlSize::Xs),
+                ),
+        )
+        .child(quick_actions);
+
+    let mut root = div().w_full().flex().flex_col().gap(ui_rem(8.0));
+    if let Some(banner) = render_feedback_banner(snap, view, sink) {
+        root = root.child(banner);
+    }
+    root.child(card).into_any_element()
+}
+
+/// Renders a single drilled-in `Recorder` sub-section in Sub-Menu mode.
+pub fn render_settings_sub_section(
+    sub_section_id: &str,
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let mut root = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0));
+    if let Some(banner) = render_feedback_banner(snap, view, sink) {
+        root = root.child(banner);
+    }
+
+    match sub_section_id {
+        SUB_EXPORT => root
+            .child(render_export_quick_bar(view, sink))
+            .child(render_export_section(snap, view, sink))
+            .into_any_element(),
+        SUB_AUTO_LOGGING => root
+            .child(render_autolog_section(snap, view, sink))
+            .into_any_element(),
+        SUB_REDACTION => root
+            .child(render_redaction_section(snap, view, sink))
+            .child(render_recording_section(snap, view, sink))
+            .child(render_reset_footer(view, sink))
+            .into_any_element(),
+        _ => render_settings_tab(snap, view, sink),
+    }
+}
+
+fn render_feedback_banner(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let fb = snap.feedback.as_ref()?;
+    let (msg, tone) = match fb {
+        RecorderFeedback::Success(m) => (m.clone(), Tone::Success),
+        RecorderFeedback::Error(m) => (m.clone(), Tone::Danger),
+    };
+    Some(
+        Banner::new("recorder-settings-feedback", msg, ct)
+            .tone(tone)
+            .motion(motion)
+            .dismiss(
+                IconName::Close,
+                dispatch(sink, RecorderMessage::DismissFeedback),
+            )
+            .into_any_element(),
+    )
+}
+
+fn render_export_quick_bar(view: &WorkspaceRenderView<'_>, sink: &HostActionSink) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .child(
+            Button::new(
+                "recorder-btn-export-txt",
+                view.msg(RecorderKey::ActionExportText),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::FileText)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
+                RecorderMessage::ExportActive(ExportFormat::PlainText),
+            )),
+        )
+        .child(
+            Button::new(
+                "recorder-btn-export-ans",
+                view.msg(RecorderKey::ActionExportAnsi),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Terminal)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
+                RecorderMessage::ExportActive(ExportFormat::RawAnsi),
+            )),
+        )
+        .child(
+            Button::new(
+                "recorder-btn-export-html",
+                view.msg(RecorderKey::ActionExportHtml),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::FileCode)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
+                RecorderMessage::ExportActive(ExportFormat::StyledHtml),
+            )),
+        )
+        .into_any_element()
+}
+
+pub fn render_settings_tab(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
     let mut root = div()
         .w_full()
         .min_w(ui_rem(0.0))
@@ -110,23 +474,26 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(ui_rem(14.0));
 
-    if let Some(fb) = &snap.feedback {
-        let (msg, tone) = match fb {
-            RecorderFeedback::Success(m) => (m.clone(), Tone::Success),
-            RecorderFeedback::Error(m) => (m.clone(), Tone::Danger),
-        };
-        root = root.child(
-            Banner::new("recorder-settings-feedback", msg, ct)
-                .tone(tone)
-                .motion(motion)
-                .dismiss(
-                    IconName::Close,
-                    dispatch(sink, RecorderMessage::DismissFeedback),
-                ),
-        );
+    if let Some(banner) = render_feedback_banner(snap, view, sink) {
+        root = root.child(banner);
     }
 
-    // Quick Action Bar: Start/Stop Recording, Pause/Resume, Export TXT/ANSI/HTML, Open Replay Viewer
+    root.child(render_action_bar(snap, view, sink))
+        .child(render_export_section(snap, view, sink))
+        .child(render_autolog_section(snap, view, sink))
+        .child(render_redaction_section(snap, view, sink))
+        .child(render_recording_section(snap, view, sink))
+        .child(render_reset_footer(view, sink))
+        .into_any_element()
+}
+
+fn render_action_bar(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
     let rec_btn_label = if snap.active_session_recording {
         view.msg(RecorderKey::ActionStopRec)
     } else {
@@ -165,7 +532,7 @@ pub fn render_settings_tab(
         );
     }
 
-    action_bar = action_bar
+    action_bar
         .child(
             Button::new(
                 "recorder-btn-open-replay",
@@ -222,11 +589,22 @@ pub fn render_settings_tab(
                 sink,
                 RecorderMessage::ExportActive(ExportFormat::StyledHtml),
             )),
-        );
+        )
+        .into_any_element()
+}
 
-    root = root.child(action_bar);
+fn render_export_section(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let cfg = &snap.config;
+    let sample_ctx = TemplateContext::new("prod-web-01", "deploy", "SSH Web", Timestamp::now());
+    let export_preview =
+        render_filename_template(&cfg.export_filename_template, &sample_ctx, Some("html"));
 
-    // Section 1: Transcript Export & Templates
     let scope_idx = match cfg.default_export_scope {
         ExportScopeConfig::All => 0,
         ExportScopeConfig::Viewport => 1,
@@ -359,18 +737,25 @@ pub fn render_settings_tab(
             ),
         );
 
-    root = root.child(
-        div()
-            .w_full()
-            .min_w(ui_rem(0.0))
-            .flex()
-            .flex_col()
-            .gap(ui_rem(6.0))
-            .child(SectionHeader::new(view.msg(RecorderKey::SectionExport), ct))
-            .child(export_card),
-    );
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(SectionHeader::new(view.msg(RecorderKey::SectionExport), ct))
+        .child(export_card)
+        .into_any_element()
+}
 
-    // Section 2: Real-Time Auto-Logging & Per-Host Policies
+fn render_autolog_section(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let cfg = &snap.config;
     let fmt_idx = match cfg.auto_log_format {
         AutoLogFormat::PlainText => 0,
         AutoLogFormat::RawAnsi => 1,
@@ -457,6 +842,7 @@ pub fn render_settings_tab(
                 cfg.auto_log_all,
                 ct,
             )
+            .group_position(GroupRowPosition::First)
             .motion(motion)
             .on_toggle(dispatch(sink, RecorderMessage::ToggleAutoLogAll)),
         )
@@ -467,6 +853,7 @@ pub fn render_settings_tab(
                 cfg.auto_log_timestamps,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .subtitle(view.msg(RecorderKey::ToggleTimestampsDesc))
             .motion(motion)
             .on_toggle(dispatch(sink, RecorderMessage::ToggleAutoLogTimestamps)),
@@ -546,29 +933,37 @@ pub fn render_settings_tab(
                 ),
         );
 
-    root = root.child(
-        div()
-            .w_full()
-            .min_w(ui_rem(0.0))
-            .flex()
-            .flex_col()
-            .gap(ui_rem(6.0))
-            .child(SectionHeader::new(
-                view.msg(RecorderKey::SectionAutolog),
-                ct,
-            ))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(ui_rem(8.0))
-                    .child(autolog_group)
-                    .child(policies_card),
-            ),
-    );
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(SectionHeader::new(
+            view.msg(RecorderKey::SectionAutolog),
+            ct,
+        ))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(8.0))
+                .child(autolog_group)
+                .child(policies_card),
+        )
+        .into_any_element()
+}
 
-    // Section 3: Secret Redaction
+fn render_redaction_section(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let cfg = &snap.config;
+
     let mut custom_list = div().w_full().flex().flex_col().gap(ui_rem(4.0));
     if cfg.custom_redaction_patterns.is_empty() {
         custom_list = custom_list.child(
@@ -629,6 +1024,7 @@ pub fn render_settings_tab(
                 cfg.redact_secrets,
                 ct,
             )
+            .group_position(GroupRowPosition::First)
             .subtitle(view.msg(RecorderKey::ToggleRedactSecretsDesc))
             .motion(motion)
             .on_toggle(dispatch(sink, RecorderMessage::ToggleRedactSecrets)),
@@ -673,21 +1069,29 @@ pub fn render_settings_tab(
                 ),
         );
 
-    root = root.child(
-        div()
-            .w_full()
-            .min_w(ui_rem(0.0))
-            .flex()
-            .flex_col()
-            .gap(ui_rem(6.0))
-            .child(SectionHeader::new(
-                view.msg(RecorderKey::SectionRedaction),
-                ct,
-            ))
-            .child(redaction_group),
-    );
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(SectionHeader::new(
+            view.msg(RecorderKey::SectionRedaction),
+            ct,
+        ))
+        .child(redaction_group)
+        .into_any_element()
+}
 
-    // Section 4: Asciinema v2 Recording options
+fn render_recording_section(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let cfg = &snap.config;
+
     let idle_presets: &[(Option<f64>, RecorderKey)] = &[
         (None, RecorderKey::IdleOff),
         (Some(1.0), RecorderKey::Idle1s),
@@ -719,58 +1123,63 @@ pub fn render_settings_tab(
         );
     }
 
-    root = root
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(SectionHeader::new(
+            view.msg(RecorderKey::SectionRecording),
+            ct,
+        ))
         .child(
-            div()
-                .w_full()
-                .min_w(ui_rem(0.0))
-                .flex()
-                .flex_col()
-                .gap(ui_rem(6.0))
-                .child(SectionHeader::new(
-                    view.msg(RecorderKey::SectionRecording),
-                    ct,
-                ))
+            SettingsGroup::new(ct)
+                .motion(motion)
                 .child(
-                    SettingsGroup::new(ct)
-                        .motion(motion)
-                        .child(
-                            SettingRow::new(
-                                "recorder-idle-limit-row",
-                                view.msg(RecorderKey::FieldIdleLimit),
-                                ct,
-                            )
-                            .stacked(true)
-                            .control(idle_chips)
-                            .motion(motion),
-                        )
-                        .child(
-                            ToggleRow::new(
-                                "recorder-toggle-record-input",
-                                view.msg(RecorderKey::ToggleRecordInput),
-                                cfg.record_input,
-                                ct,
-                            )
-                            .subtitle(view.msg(RecorderKey::ToggleRecordInputDesc))
-                            .motion(motion)
-                            .on_toggle(dispatch(sink, RecorderMessage::ToggleRecordInput)),
-                        ),
+                    SettingRow::new(
+                        "recorder-idle-limit-row",
+                        view.msg(RecorderKey::FieldIdleLimit),
+                        ct,
+                    )
+                    .stacked(true)
+                    .control(idle_chips)
+                    .motion(motion),
+                )
+                .child(
+                    ToggleRow::new(
+                        "recorder-toggle-record-input",
+                        view.msg(RecorderKey::ToggleRecordInput),
+                        cfg.record_input,
+                        ct,
+                    )
+                    .group_position(GroupRowPosition::Last)
+                    .subtitle(view.msg(RecorderKey::ToggleRecordInputDesc))
+                    .motion(motion)
+                    .on_toggle(dispatch(sink, RecorderMessage::ToggleRecordInput)),
                 ),
         )
-        .child(
-            div().w_full().flex().justify_end().child(
-                Button::new(
-                    "recorder-btn-reset",
-                    view.msg(RecorderKey::ActionResetDefaults),
-                    ct,
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .icon(IconName::RotateCcw)
-                .motion(motion)
-                .on_click(dispatch(sink, RecorderMessage::ResetDefaults)),
-            ),
-        );
+        .into_any_element()
+}
 
-    root.into_any_element()
+fn render_reset_footer(view: &WorkspaceRenderView<'_>, sink: &HostActionSink) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    div()
+        .w_full()
+        .flex()
+        .justify_end()
+        .child(
+            Button::new(
+                "recorder-btn-reset",
+                view.msg(RecorderKey::ActionResetDefaults),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .icon(IconName::RotateCcw)
+            .motion(motion)
+            .on_click(dispatch(sink, RecorderMessage::ResetDefaults)),
+        )
+        .into_any_element()
 }

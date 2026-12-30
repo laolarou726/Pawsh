@@ -39,27 +39,6 @@ pub(super) fn append_terminal_records(
         ));
     };
 
-    push_term(
-        out,
-        "language",
-        AppSettingsKey::LanguageSection,
-        AppSettingsKey::LanguageSection,
-        None,
-        &[
-            "english",
-            "中文",
-            "简体中文",
-            "语言",
-            "界面语言",
-            "zh-cn",
-            "locale",
-            "language",
-            "auto",
-            "i18n",
-            "translation",
-        ],
-    );
-
     let mut profile_kws: Vec<String> = vec![
         AppSettingsKey::ProfilesAutoDefault.key().to_string(),
         AppSettingsKey::ProfilesRefresh.key().to_string(),
@@ -300,16 +279,16 @@ pub(super) fn append_terminal_records(
     );
     push_term(
         out,
-        "cursor",
-        AppSettingsKey::CursorSection,
+        "output_display",
+        AppSettingsKey::OutputDisplaySection,
         AppSettingsKey::ToggleBoldAsBright,
         None,
         &["ansi", "bold", "bright", "粗体", "高亮"],
     );
     push_term(
         out,
-        "cursor",
-        AppSettingsKey::CursorSection,
+        "output_display",
+        AppSettingsKey::OutputDisplaySection,
         AppSettingsKey::ToggleShowLineTimestamps,
         Some(AppSettingsKey::ToggleShowLineTimestampsDesc),
         &[
@@ -538,24 +517,16 @@ pub(super) fn append_terminal_records(
         out,
         "window_title",
         AppSettingsKey::WindowSection,
-        AppSettingsKey::WindowCloseBehaviorLabel,
-        None,
-        &[
-            AppSettingsKey::WindowCloseBehaviorConfirm.key(),
-            AppSettingsKey::WindowCloseBehaviorExitNow.key(),
-            "close confirmation",
-            "exit",
-            "关闭确认",
-            "退出确认",
-        ],
-    );
-    push_term(
-        out,
-        "window_title",
-        AppSettingsKey::WindowSection,
         AppSettingsKey::ToggleShowRunningCommandInTitle,
         None,
-        &["window title", "running command", "process", "窗口标题"],
+        &[
+            "window title",
+            "session title",
+            "running command",
+            "process",
+            "窗口标题",
+            "会话标题",
+        ],
     );
 
     push_term(

@@ -66,7 +66,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign,
+    SettingsSubSectionDescriptor, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{StatusDot, Toast, Tone};
@@ -380,6 +380,35 @@ impl RecorderUiPlugin {
             && view.active_settings_tab == Some(TAB_RECORDER)
             && view.active_overlay.is_none()
             && view.active_popover.is_none()
+    }
+
+    fn settings_focus_matches_view(
+        focus: RecorderInputFocus,
+        view: &WorkspaceRenderView<'_>,
+    ) -> bool {
+        if !Self::is_settings_active(view) {
+            return false;
+        }
+        let target_sub = match focus {
+            RecorderInputFocus::ExportDir
+            | RecorderInputFocus::ExportTemplate
+            | RecorderInputFocus::CastTemplate
+            | RecorderInputFocus::LogTemplate => settings_tab::SUB_EXPORT,
+            RecorderInputFocus::NewHostPattern => settings_tab::SUB_AUTO_LOGGING,
+            RecorderInputFocus::NewCustomRegex => settings_tab::SUB_REDACTION,
+            RecorderInputFocus::ReplayFilePath => return false,
+        };
+        view.active_settings_sub_section
+            .is_none_or(|s| s == target_sub)
+    }
+
+    fn active_focused_input(&self, view: &WorkspaceRenderView<'_>) -> Option<RecorderInputFocus> {
+        let focus = self.shared.read().inputs.focused?;
+        if focus == RecorderInputFocus::ReplayFilePath {
+            Self::is_replay_open(view).then_some(focus)
+        } else {
+            Self::settings_focus_matches_view(focus, view).then_some(focus)
+        }
     }
 
     fn sync_playback_ticker(&mut self, window: &mut Window, cx: &mut App) {
@@ -851,7 +880,7 @@ impl UiPlugin for RecorderUiPlugin {
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
-        Self::is_replay_open(view) || Self::is_settings_active(view)
+        Self::is_replay_open(view) || self.active_focused_input(view).is_some()
     }
 
     fn on_activate(
@@ -929,7 +958,7 @@ impl UiPlugin for RecorderUiPlugin {
             return None;
         }
 
-        let focused = self.shared.read().inputs.focused;
+        let focused = self.active_focused_input(view);
         if let Some(focus) = focused {
             let action = {
                 let mut st = self.shared.write();
@@ -988,11 +1017,8 @@ impl UiPlugin for RecorderUiPlugin {
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
-        if !Self::is_replay_open(view) && !Self::is_settings_active(view) {
-            return None;
-        }
+        let focus = self.active_focused_input(view)?;
         let st = self.shared.read();
-        let focus = st.inputs.focused?;
         Some(FormKeyDispatch::handle_copy(st.inputs.field(focus), false))
     }
 
@@ -1001,10 +1027,7 @@ impl UiPlugin for RecorderUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !Self::is_replay_open(view) && !Self::is_settings_active(view) {
-            return None;
-        }
-        let focus = self.shared.read().inputs.focused?;
+        let focus = self.active_focused_input(view)?;
         FormKeyDispatch::handle_paste(self.shared.write().inputs.field_mut(focus), text);
         Some(self.flush_focused_config_input())
     }
@@ -1280,9 +1303,69 @@ impl UiPlugin for RecorderUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        (tab_id == TAB_RECORDER).then(|| RecorderKey::SettingsTabDesc.key().to_string())
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_RECORDER {
+            return Vec::new();
+        }
+        let cfg = self.shared.read().config.clone();
+        settings_tab::build_sub_sections(&cfg, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_RECORDER {
+            return None;
+        }
+        let snap = settings_tab::SettingsRenderSnapshot::capture(&self.shared.read(), view);
+        Some(settings_tab::render_overview_header(&snap, view, sink))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_RECORDER {
+            return None;
+        }
+        let snap = settings_tab::SettingsRenderSnapshot::capture(&self.shared.read(), view);
+        Some(settings_tab::render_settings_sub_section(
+            sub_section_id,
+            &snap,
+            view,
+            sink,
+        ))
+    }
+
+    fn clear_settings_input_focus(&mut self) {
+        let mut st = self.shared.write();
+        if !matches!(st.inputs.focused, Some(RecorderInputFocus::ReplayFilePath)) {
+            st.inputs.focused = None;
+        }
+    }
+
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         vec![
             SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionRecording.key())
+                .with_anchor(settings_tab::SUB_REDACTION)
                 .with_keywords([
                     RecorderKey::FieldIdleLimit.key(),
                     RecorderKey::ToggleRecordInput.key(),
@@ -1291,24 +1374,25 @@ impl UiPlugin for RecorderUiPlugin {
                     ".cast",
                     "session record",
                 ]),
-            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionExport.key()).with_keywords(
-                [
+            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionExport.key())
+                .with_anchor(settings_tab::SUB_EXPORT)
+                .with_keywords([
                     RecorderKey::FieldExportDir.key(),
                     RecorderKey::FieldExportTemplate.key(),
                     RecorderKey::ActionExportText.key(),
                     RecorderKey::ActionExportAnsi.key(),
                     RecorderKey::ActionExportHtml.key(),
-                ],
-            ),
-            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionAutolog.key()).with_keywords(
-                [
+                ]),
+            SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionAutolog.key())
+                .with_anchor(settings_tab::SUB_AUTO_LOGGING)
+                .with_keywords([
                     RecorderKey::ToggleAutoLogAll.key(),
                     RecorderKey::ToggleTimestamps.key(),
                     RecorderKey::FieldLogFormat.key(),
                     RecorderKey::FieldLogTemplate.key(),
-                ],
-            ),
+                ]),
             SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionRedaction.key())
+                .with_anchor(settings_tab::SUB_REDACTION)
                 .with_keywords([
                     RecorderKey::ToggleRedactSecrets.key(),
                     RecorderKey::ToggleRedactSecretsDesc.key(),
@@ -1318,6 +1402,7 @@ impl UiPlugin for RecorderUiPlugin {
                     "mask",
                 ]),
             SettingsSearchItem::new(TAB_RECORDER, RecorderKey::SectionHostPolicies.key())
+                .with_anchor(settings_tab::SUB_AUTO_LOGGING)
                 .with_keyword(RecorderKey::ActionAddPolicy.key()),
         ]
     }
@@ -1782,5 +1867,109 @@ mod tests {
             "updating export_dir must persist recorder config"
         );
         assert_eq!(shared.read().config.export_dir, "/var/tmp/pawsh-recordings");
+    }
+
+    #[test]
+    fn recorder_sub_menus_overview_search_anchors_and_focus_gating() {
+        let shared = Arc::new(RwLock::new(RecorderState::default()));
+        let service = Arc::new(RecorderService::new(Arc::clone(&shared)));
+        let mut ui = RecorderUiPlugin {
+            shared,
+            service,
+            playback_task: None,
+            refresh_task: None,
+            last_active_session: None,
+            last_palette: ThemePalette::core_default(),
+        };
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let i18n_reg = pawsh_core::I18nRegistry::with_core_bundles(Locale::En);
+        i18n_reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
+        let i18n = i18n_reg.snapshot();
+        let term_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+
+        let make_view = |sub: Option<&'static str>| WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(px(1024.0), px(720.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_RECORDER),
+            active_settings_sub_section: sub,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let overview = make_view(None);
+        assert!(
+            ui.settings_tab_description(TAB_RECORDER, &overview)
+                .is_some()
+        );
+        let subs = ui.settings_sub_sections(TAB_RECORDER, &overview);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["export", "auto_logging", "redaction"]);
+        assert!(
+            ui.render_settings_overview_header(TAB_RECORDER, &overview, &sink)
+                .is_some()
+        );
+        assert!(
+            ui.render_settings_tab(TAB_RECORDER, &overview, &sink)
+                .is_some()
+        );
+        for sub_id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_RECORDER, sub_id, &overview, &sink)
+                    .is_some()
+            );
+        }
+        for item in ui.settings_search_items(&overview) {
+            let anchor = item.anchor_id.as_deref().expect("search anchor set");
+            assert!(ids.contains(&anchor), "unexpected anchor {anchor}");
+        }
+
+        // Unfocused overview does not claim input.
+        assert!(!ui.wants_input(&overview));
+
+        // Focused ExportDir only claims input in Flat (None) or `export` sub-section.
+        ui.shared.write().inputs.focused = Some(RecorderInputFocus::ExportDir);
+        assert!(ui.wants_input(&make_view(Some(settings_tab::SUB_EXPORT))));
+        assert!(!ui.wants_input(&make_view(Some(settings_tab::SUB_REDACTION))));
+        assert!(ui.wants_input(&make_view(None)));
+
+        // clear_settings_input_focus clears settings focus but preserves ReplayFilePath focus.
+        ui.clear_settings_input_focus();
+        assert!(!ui.wants_input(&make_view(Some(settings_tab::SUB_EXPORT))));
+        ui.shared.write().inputs.focused = Some(RecorderInputFocus::ReplayFilePath);
+        ui.clear_settings_input_focus();
+        assert_eq!(
+            ui.shared.read().inputs.focused,
+            Some(RecorderInputFocus::ReplayFilePath)
+        );
     }
 }

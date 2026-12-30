@@ -1,6 +1,18 @@
 # Fluent translation catalog `CloudSyncKey` (`cloud_sync.*`) — Simplified Chinese (`zh-CN`)
 cloud_sync-tab-label = 云端同步
+cloud_sync-tab-description = 端到端加密配置同步、加密凭据保险库、版本快照历史与团队共享保险库。
 cloud_sync-settings-title = 云端同步
+cloud_sync-submenu-encryption-title = 加密与保险库密钥
+cloud_sync-submenu-encryption-desc = 同步主口令、加密算法、Argon2 密钥派生强度与本地凭据保存策略。
+cloud_sync-submenu-provider-title = 同步存储服务商
+cloud_sync-submenu-provider-desc = 配置 GitHub Gist、WebDAV、S3 兼容存储或本地同步目录。
+cloud_sync-submenu-scopes-title = 同步范围与凭据保险库
+cloud_sync-submenu-scopes-desc = 选择同步的数据范围、自动同步防抖周期及可选加密凭据项。
+cloud_sync-submenu-history_teams-title = 版本历史与团队保险库
+cloud_sync-submenu-history_teams-desc = 加密快照回滚与基于角色的团队共享保险库。
+cloud_sync-overview-scopes_badge = { $enabled }/{ $total } 项范围
+cloud_sync-overview-teams_badge = { $count } 个团队库
+cloud_sync-overview-history_teams_badge = { $snapshots } 快照 · { $teams } 团队
 cloud_sync-status-locked = 保险库已锁定
 cloud_sync-status-ready = 保险库已解锁
 cloud_sync-status-testing = 正在测试连接…

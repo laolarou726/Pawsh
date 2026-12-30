@@ -29,8 +29,8 @@ use crate::{
     OVERLAY_VNC_CONNECT, OVERLAY_VNC_INSECURE_AUTH, OVERLAY_VNC_TLS_CERT, PLUGIN_ID, TAB_VNC,
 };
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use parking_lot::RwLock;
 use pawsh_core::{
@@ -39,10 +39,11 @@ use pawsh_core::{
 };
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginActions, PluginCapabilities,
-    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
+    SettingsBadgeTone, SettingsSearchItem, SettingsSubSectionDescriptor, SettingsTabDescriptor,
+    StatusAlign,
 };
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, IconButton,
     ListRow, Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
     SettingsGroup, Switch, TextEditOutcome, TextEditState, TextInput, ToggleRow, Tone,
 };
@@ -60,6 +61,9 @@ use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+const SUB_VNC_HOSTS: &str = "hosts";
+const SUB_VNC_SECURITY: &str = "security";
+const SUB_VNC_DISPLAY: &str = "display";
 
 const DRAFT_FIELDS: &[VncInputFocus] = &[
     VncInputFocus::DraftHost,
@@ -2380,35 +2384,192 @@ impl UiPlugin for VncUiPlugin {
         }]
     }
 
-    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        if tab_id == TAB_VNC {
+            Some(VncKey::SettingsTabDesc.key().to_string())
+        } else {
+            None
+        }
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_VNC {
+            return Vec::new();
+        }
+        let cfg = self.shared.read().config.clone();
+        let fps_label = format_vnc_fps_label(cfg.default_target_fps, view);
+        let security_badge = format!(
+            "{} · {}",
+            cfg.default_security_mode.label(),
+            cfg.default_tls_cert_policy.label()
+        );
+        let security_tone = match cfg.default_tls_cert_policy {
+            VncTlsCertPolicy::AcceptInvalid => SettingsBadgeTone::Warning,
+            VncTlsCertPolicy::Strict => SettingsBadgeTone::Success,
+            VncTlsCertPolicy::Tofu => SettingsBadgeTone::Neutral,
+        };
+        let display_badge = format!("{} · {fps_label}", cfg.default_encoding_preset.label());
+
         vec![
-            SettingsSearchItem::new(TAB_VNC, VncKey::SettingsSecSecurity.key()).with_keywords([
+            SettingsSubSectionDescriptor::new(
+                SUB_VNC_HOSTS,
+                VncKey::DialogSecSaved.key(),
+                VncKey::SubHostsDesc.key(),
+            )
+            .with_icon_path(IconName::ScreenShare.asset_path())
+            .with_badge(
+                view.fmt(VncKey::settings_saved_count(cfg.hosts.len()))
+                    .to_string(),
+                if cfg.hosts.is_empty() {
+                    SettingsBadgeTone::Neutral
+                } else {
+                    SettingsBadgeTone::Accent
+                },
+            )
+            .with_keywords([
+                VncKey::SettingsOpenConnect.key(),
+                "hosts",
+                "saved",
+                "vnc",
+            ]),
+            SettingsSubSectionDescriptor::new(
+                SUB_VNC_SECURITY,
+                VncKey::SettingsSecSecurity.key(),
+                VncKey::SubSecurityDesc.key(),
+            )
+            .with_icon_path(IconName::ShieldCheck.asset_path())
+            .with_badge(security_badge, security_tone)
+            .with_keywords([
                 VncKey::DialogFieldSecurity.key(),
                 VncKey::DialogFieldTlsPolicy.key(),
                 VncKey::SettingsAutoReconnect.key(),
-                "vnc",
-                "rfb",
+                VncKey::SettingsSecCerts.key(),
+                VncKey::SettingsClearCerts.key(),
+                "security",
                 "tls",
+                "certificate",
+                "tofu",
             ]),
-            SettingsSearchItem::new(TAB_VNC, VncKey::SettingsSecCodec.key()).with_keywords([
+            SettingsSubSectionDescriptor::new(
+                SUB_VNC_DISPLAY,
+                VncKey::SettingsSecDisplay.key(),
+                VncKey::SubDisplayDesc.key(),
+            )
+            .with_icon_path(IconName::Sliders.asset_path())
+            .with_badge(display_badge, SettingsBadgeTone::Neutral)
+            .with_keywords([
+                VncKey::SettingsSecCodec.key(),
                 VncKey::DialogFieldEncoding.key(),
                 VncKey::DialogFieldDepth.key(),
                 VncKey::SettingsCompression.key(),
-                VncKey::LiveTightJpeg.key(),
                 VncKey::SettingsJpegQuality.key(),
                 VncKey::SettingsTargetFps.key(),
-                "tight",
-                "zrle",
-                "raw",
-                "jpeg",
-            ]),
-            SettingsSearchItem::new(TAB_VNC, VncKey::SettingsSecDisplay.key()).with_keywords([
                 VncKey::SettingsScaling.key(),
                 VncKey::SettingsClipboard.key(),
                 VncKey::SettingsTelemetryHud.key(),
-                VncKey::SettingsSecCerts.key(),
+                "codec",
+                "tight",
+                "zrle",
+                "jpeg",
+                "fps",
             ]),
         ]
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_VNC {
+            return None;
+        }
+        let cfg = self.shared.read().config.clone();
+        Some(render_vnc_overview_header(&cfg, view, sink))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_VNC {
+            return None;
+        }
+        let cfg = self.shared.read().config.clone();
+        match sub_section_id {
+            SUB_VNC_HOSTS => Some(render_vnc_hosts_sub_section(&cfg, view, sink)),
+            SUB_VNC_SECURITY => Some(render_vnc_security_sub_section(&cfg, view, sink)),
+            SUB_VNC_DISPLAY => Some(render_vnc_display_sub_section(&cfg, view, sink)),
+            _ => self.render_settings_tab(tab_id, view, sink),
+        }
+    }
+
+    fn clear_settings_input_focus(&mut self) {}
+
+    fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_VNC, VncKey::DialogSecSaved.key())
+                .with_anchor(SUB_VNC_HOSTS)
+                .with_keywords([VncKey::SettingsOpenConnect.key(), "vnc", "hosts", "saved"]),
+            SettingsSearchItem::new(TAB_VNC, VncKey::SettingsSecSecurity.key())
+                .with_anchor(SUB_VNC_SECURITY)
+                .with_keywords([
+                    VncKey::DialogFieldSecurity.key(),
+                    VncKey::DialogFieldTlsPolicy.key(),
+                    VncKey::SettingsAutoReconnect.key(),
+                    VncKey::SettingsSecCerts.key(),
+                    VncKey::SettingsClearCerts.key(),
+                    "vnc",
+                    "rfb",
+                    "tls",
+                    "certificate",
+                ]),
+            SettingsSearchItem::new(TAB_VNC, VncKey::SettingsSecCodec.key())
+                .with_anchor(SUB_VNC_DISPLAY)
+                .with_keywords([
+                    VncKey::DialogFieldEncoding.key(),
+                    VncKey::DialogFieldDepth.key(),
+                    VncKey::SettingsCompression.key(),
+                    VncKey::LiveTightJpeg.key(),
+                    VncKey::SettingsJpegQuality.key(),
+                    VncKey::SettingsTargetFps.key(),
+                    "tight",
+                    "zrle",
+                    "raw",
+                    "jpeg",
+                ]),
+            SettingsSearchItem::new(TAB_VNC, VncKey::SettingsSecDisplay.key())
+                .with_anchor(SUB_VNC_DISPLAY)
+                .with_keywords([
+                    VncKey::SettingsScaling.key(),
+                    VncKey::DialogFieldDynamicResize.key(),
+                    VncKey::SettingsClipboard.key(),
+                    VncKey::SettingsTelemetryHud.key(),
+                ]),
+        ];
+        if let Some(st) = self.shared.try_read() {
+            for host in &st.config.hosts {
+                items.push(
+                    SettingsSearchItem::new(TAB_VNC, host.display_name())
+                        .with_anchor(SUB_VNC_HOSTS)
+                        .with_section(VncKey::DialogSecSaved.key())
+                        .with_keyword(host.display_subtitle()),
+                );
+            }
+        }
+        items
     }
 
     fn render_settings_tab(
@@ -2423,239 +2584,8 @@ impl UiPlugin for VncUiPlugin {
         let ct = &view.theme.components;
         let motion = view.effective_motion();
         let cfg = self.shared.read().config.clone();
-
-        let sec_sink = Rc::clone(sink);
-        let tls_sink = Rc::clone(sink);
-        let enc_sink = Rc::clone(sink);
-        let depth_sink = Rc::clone(sink);
-        let jpeg_sink = Rc::clone(sink);
-        let cont_sink = Rc::clone(sink);
-        let scale_sink = Rc::clone(sink);
-        let resize_sink = Rc::clone(sink);
-        let clip_sink = Rc::clone(sink);
-        let reconn_sink = Rc::clone(sink);
-        let hud_sink = Rc::clone(sink);
         let open_sink = Rc::clone(sink);
         let clear_certs_sink = Rc::clone(sink);
-
-        let mut comp_chips = div().flex().flex_wrap().gap(px(4.0));
-        for lvl in [0u8, 3, 6, 9] {
-            let s = Rc::clone(sink);
-            comp_chips = comp_chips.child(
-                Chip::new(("vnc-set-comp", usize::from(lvl)), format!("{lvl}"), ct)
-                    .active(cfg.default_compression_level == lvl)
-                    .size(ControlSize::Xs)
-                    .bordered(true)
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        s(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                VncUiMsg::SetDefaultCompression(lvl),
-                            ),
-                            w,
-                            cx,
-                        );
-                    }),
-            );
-        }
-
-        let mut qual_chips = div().flex().flex_wrap().gap(px(4.0));
-        for q in [2u8, 5, 7, 9] {
-            let s = Rc::clone(sink);
-            qual_chips = qual_chips.child(
-                Chip::new(("vnc-set-qual", usize::from(q)), format!("{q}"), ct)
-                    .active(cfg.default_jpeg_quality == q)
-                    .size(ControlSize::Xs)
-                    .bordered(true)
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        s(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                VncUiMsg::SetDefaultJpegQuality(q),
-                            ),
-                            w,
-                            cx,
-                        );
-                    }),
-            );
-        }
-
-        let mut fps_chips = div().flex().flex_wrap().gap(px(4.0));
-        for (fps, label) in FPS_OPTIONS {
-            let s = Rc::clone(sink);
-            let txt: SharedString = match label {
-                Some(l) => SharedString::from(format!("{l} FPS")),
-                None => view.msg(VncKey::SettingsFpsUnlimited),
-            };
-            fps_chips = fps_chips.child(
-                Chip::new(("vnc-set-fps", usize::from(fps)), txt, ct)
-                    .active(cfg.default_target_fps == fps)
-                    .size(ControlSize::Xs)
-                    .bordered(true)
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        s(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                VncUiMsg::SetDefaultTargetFps(fps),
-                            ),
-                            w,
-                            cx,
-                        );
-                    }),
-            );
-        }
-
-        let mut certs_col = div().w_full().flex().flex_col().gap(px(4.0));
-        if cfg.known_certs.is_empty() {
-            certs_col = certs_col.child(
-                div()
-                    .text_size(ui_rem(11.5))
-                    .text_color(ct.text_muted)
-                    .child(view.msg(VncKey::SettingsNoCerts)),
-            );
-        } else {
-            for (idx, (endpoint, fp)) in cfg.known_certs.iter().enumerate() {
-                let ep_del = endpoint.clone();
-                let d_sink = Rc::clone(sink);
-                certs_col = certs_col.child(
-                    ListRow::new(("vnc-cert-row", idx), endpoint.clone(), ct)
-                        .subtitle(fp.clone())
-                        .icon(IconName::Lock)
-                        .motion(motion)
-                        .trailing(
-                            IconButton::new(("vnc-cert-del", idx), IconName::Trash, ct)
-                                .variant(ButtonVariant::Ghost)
-                                .box_size(22.0)
-                                .icon_size(13.0)
-                                .tooltip(view.msg(CoreKey::CommonDelete))
-                                .motion(motion)
-                                .on_click(move |w, cx| {
-                                    d_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            VncUiMsg::RemoveKnownCert(ep_del.clone()),
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                        ),
-                );
-            }
-        }
-
-        let scaling_idx = match cfg.default_scaling_mode {
-            DesktopScalingMode::Fit => 0,
-            DesktopScalingMode::ActualSize => 1,
-            DesktopScalingMode::Stretch => 2,
-        };
-        let clip_idx = match cfg.default_clipboard_mode {
-            DesktopClipboardMode::Bidirectional => 0,
-            DesktopClipboardMode::RemoteToLocal => 1,
-            DesktopClipboardMode::LocalToRemote => 2,
-            DesktopClipboardMode::Disabled => 3,
-        };
-
-        let mut hosts_col = div().w_full().flex().flex_col().gap(px(4.0));
-        if cfg.hosts.is_empty() {
-            hosts_col = hosts_col.child(
-                div()
-                    .text_size(ui_rem(11.5))
-                    .text_color(ct.text_muted)
-                    .child(view.msg(VncKey::DialogNoSaved)),
-            );
-        } else {
-            for (idx, host) in cfg.hosts.iter().enumerate() {
-                let h_row = host.id.clone();
-                let h_edit = host.id.clone();
-                let h_del = host.id.clone();
-                let r_sink = Rc::clone(sink);
-                let e_sink = Rc::clone(sink);
-                let d_sink = Rc::clone(sink);
-                let badge = if matches!(
-                    host.security_mode,
-                    VncSecurityMode::TlsWrapper | VncSecurityMode::RequireTls
-                ) {
-                    view.msg(VncKey::QcBadgeVncs)
-                } else {
-                    view.msg(VncKey::QcBadgeVnc)
-                };
-                hosts_col = hosts_col.child(
-                    ListRow::new(("vnc-settings-host-row", idx), host.display_name(), ct)
-                        .subtitle(host.display_subtitle())
-                        .icon(IconName::ScreenShare)
-                        .motion(motion)
-                        .on_click(move |w, cx| {
-                            r_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    VncUiMsg::OpenEditDialog(h_row.clone()),
-                                ),
-                                w,
-                                cx,
-                            );
-                        })
-                        .trailing(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(Badge::new(badge, ct).tone(Tone::Accent))
-                                .child(
-                                    IconButton::new(
-                                        ("vnc-settings-host-edit", idx),
-                                        IconName::Edit,
-                                        ct,
-                                    )
-                                    .variant(ButtonVariant::Ghost)
-                                    .box_size(22.0)
-                                    .icon_size(13.0)
-                                    .tooltip(view.msg(CoreKey::CommonEdit))
-                                    .motion(motion)
-                                    .on_click(move |w, cx| {
-                                        cx.stop_propagation();
-                                        e_sink(
-                                            HostAction::plugin_message(
-                                                PLUGIN_ID,
-                                                VncUiMsg::OpenEditDialog(h_edit.clone()),
-                                            ),
-                                            w,
-                                            cx,
-                                        );
-                                    }),
-                                )
-                                .child(
-                                    IconButton::new(
-                                        ("vnc-settings-host-del", idx),
-                                        IconName::Trash,
-                                        ct,
-                                    )
-                                    .variant(ButtonVariant::Ghost)
-                                    .danger_hover(true)
-                                    .box_size(22.0)
-                                    .icon_size(13.0)
-                                    .tooltip(view.msg(CoreKey::CommonDelete))
-                                    .motion(motion)
-                                    .on_click(move |w, cx| {
-                                        cx.stop_propagation();
-                                        d_sink(
-                                            HostAction::plugin_message(
-                                                PLUGIN_ID,
-                                                VncUiMsg::DeleteHost(h_del.clone()),
-                                            ),
-                                            w,
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                        ),
-                );
-            }
-        }
 
         let mut page = div()
             .w_full()
@@ -2666,367 +2596,18 @@ impl UiPlugin for VncUiPlugin {
                 SectionHeader::new(view.msg(VncKey::DialogSecSaved), ct)
                     .trailing(cfg.hosts.len().to_string()),
             )
-            .child(hosts_col)
+            .child(render_vnc_hosts_list(&cfg, view, sink))
             .child(SectionHeader::new(
                 view.msg(VncKey::SettingsSecSecurity),
                 ct,
             ))
-            .child(
-                SettingsGroup::new(ct)
-                    .child(
-                        SettingRow::new(
-                            "vnc-set-sec-row",
-                            view.msg(VncKey::DialogFieldSecurity),
-                            ct,
-                        )
-                        .stacked(true)
-                        .control({
-                            let mut sec_chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
-                            for (idx, m) in VncSecurityMode::ALL.iter().enumerate() {
-                                let sec_sink = Rc::clone(&sec_sink);
-                                let mode = *m;
-                                sec_chips = sec_chips.child(
-                                    Chip::new(("vnc-set-sec", idx), m.label(), ct)
-                                        .active(cfg.default_security_mode == mode)
-                                        .bordered(true)
-                                        .size(ControlSize::Xs)
-                                        .motion(motion)
-                                        .on_click(move |w, cx| {
-                                            sec_sink(
-                                                HostAction::plugin_message(
-                                                    PLUGIN_ID,
-                                                    VncUiMsg::SetDefaultSecurity(mode),
-                                                ),
-                                                w,
-                                                cx,
-                                            );
-                                        }),
-                                );
-                            }
-                            sec_chips
-                        })
-                        .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new(
-                            "vnc-set-tls-row",
-                            view.msg(VncKey::DialogFieldTlsPolicy),
-                            ct,
-                        )
-                        .stacked(true)
-                        .control(
-                            SegmentedControl::new(
-                                "vnc-set-tls",
-                                VncTlsCertPolicy::ALL
-                                    .iter()
-                                    .map(|p| SegmentedItem::new(p.label()))
-                                    .collect(),
-                                cfg.default_tls_cert_policy.index(),
-                                ct,
-                            )
-                            .size(ControlSize::Xs)
-                            .compact()
-                            .motion(motion)
-                            .on_change(move |idx, w, cx| {
-                                tls_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        VncUiMsg::SetDefaultTlsPolicy(
-                                            VncTlsCertPolicy::from_index(idx),
-                                        ),
-                                    ),
-                                    w,
-                                    cx,
-                                );
-                            }),
-                        )
-                        .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new(
-                            "vnc-set-reconn-row",
-                            view.msg(VncKey::SettingsAutoReconnect),
-                            ct,
-                        )
-                        .control(
-                            Switch::new("vnc-set-reconn", cfg.default_auto_reconnect, ct)
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_toggle(move |w, cx| {
-                                    reconn_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            VncUiMsg::ToggleDefaultAutoReconnect,
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .motion(motion),
-                    ),
-            )
+            .child(render_vnc_security_group(&cfg, view, sink))
             .child(SectionHeader::new(view.msg(VncKey::SettingsSecCodec), ct))
-            .child(
-                SettingsGroup::new(ct)
-                    .child(
-                        SettingRow::new(
-                            "vnc-set-enc-row",
-                            view.msg(VncKey::DialogFieldEncoding),
-                            ct,
-                        )
-                        .stacked(true)
-                        .control({
-                            let mut enc_chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
-                            for (idx, e) in VncEncodingPreset::ALL.iter().enumerate() {
-                                let enc_sink = Rc::clone(&enc_sink);
-                                let enc = *e;
-                                enc_chips = enc_chips.child(
-                                    Chip::new(("vnc-set-enc", idx), e.label(), ct)
-                                        .active(cfg.default_encoding_preset == enc)
-                                        .bordered(true)
-                                        .size(ControlSize::Xs)
-                                        .motion(motion)
-                                        .on_click(move |w, cx| {
-                                            enc_sink(
-                                                HostAction::plugin_message(
-                                                    PLUGIN_ID,
-                                                    VncUiMsg::SetDefaultEncoding(enc),
-                                                ),
-                                                w,
-                                                cx,
-                                            );
-                                        }),
-                                );
-                            }
-                            enc_chips
-                        })
-                        .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new(
-                            "vnc-set-depth-row",
-                            view.msg(VncKey::DialogFieldDepth),
-                            ct,
-                        )
-                        .control(
-                            SegmentedControl::new(
-                                "vnc-set-depth",
-                                VncPixelFormatPreset::ALL
-                                    .iter()
-                                    .map(|p| SegmentedItem::new(p.label()))
-                                    .collect(),
-                                cfg.default_pixel_format.index(),
-                                ct,
-                            )
-                            .size(ControlSize::Xs)
-                            .compact()
-                            .motion(motion)
-                            .on_change(move |idx, w, cx| {
-                                depth_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        VncUiMsg::SetDefaultPixelFormat(
-                                            VncPixelFormatPreset::from_index(idx),
-                                        ),
-                                    ),
-                                    w,
-                                    cx,
-                                );
-                            }),
-                        )
-                        .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new(
-                            "vnc-set-comp-row",
-                            view.msg(VncKey::SettingsCompression),
-                            ct,
-                        )
-                        .control(comp_chips)
-                        .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new("vnc-set-jpeg-row", view.msg(VncKey::LiveTightJpeg), ct)
-                            .control(
-                                Switch::new("vnc-set-jpeg", cfg.default_jpeg_enabled, ct)
-                                    .size(ControlSize::Sm)
-                                    .motion(motion)
-                                    .on_toggle(move |w, cx| {
-                                        jpeg_sink(
-                                            HostAction::plugin_message(
-                                                PLUGIN_ID,
-                                                VncUiMsg::ToggleDefaultJpeg,
-                                            ),
-                                            w,
-                                            cx,
-                                        );
-                                    }),
-                            )
-                            .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new(
-                            "vnc-set-qual-row",
-                            view.msg(VncKey::SettingsJpegQuality),
-                            ct,
-                        )
-                        .control(qual_chips)
-                        .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new("vnc-set-fps-row", view.msg(VncKey::SettingsTargetFps), ct)
-                            .stacked(true)
-                            .control(fps_chips)
-                            .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new("vnc-set-cont-row", view.msg(VncKey::LiveContinuous), ct)
-                            .control(
-                                Switch::new("vnc-set-cont", cfg.default_continuous_updates, ct)
-                                    .size(ControlSize::Sm)
-                                    .motion(motion)
-                                    .on_toggle(move |w, cx| {
-                                        cont_sink(
-                                            HostAction::plugin_message(
-                                                PLUGIN_ID,
-                                                VncUiMsg::ToggleDefaultContinuous,
-                                            ),
-                                            w,
-                                            cx,
-                                        );
-                                    }),
-                            )
-                            .motion(motion),
-                    ),
-            )
+            .child(render_vnc_codec_group(&cfg, view, sink))
             .child(SectionHeader::new(view.msg(VncKey::SettingsSecDisplay), ct))
-            .child(
-                SettingsGroup::new(ct)
-                    .child(
-                        SettingRow::new("vnc-set-scale-row", view.msg(VncKey::SettingsScaling), ct)
-                            .control(
-                                SegmentedControl::new(
-                                    "vnc-set-scale",
-                                    vec![
-                                        SegmentedItem::new(view.msg(VncKey::ScaleFit)),
-                                        SegmentedItem::new("1:1"),
-                                        SegmentedItem::new(view.msg(VncKey::ScaleFill)),
-                                    ],
-                                    scaling_idx,
-                                    ct,
-                                )
-                                .size(ControlSize::Xs)
-                                .compact()
-                                .motion(motion)
-                                .on_change(move |idx, w, cx| {
-                                    let mode = match idx {
-                                        1 => DesktopScalingMode::ActualSize,
-                                        2 => DesktopScalingMode::Stretch,
-                                        _ => DesktopScalingMode::Fit,
-                                    };
-                                    scale_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            VncUiMsg::SetDefaultScaling(mode),
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new(
-                            "vnc-set-resize-row",
-                            view.msg(VncKey::DialogFieldDynamicResize),
-                            ct,
-                        )
-                        .control(
-                            Switch::new("vnc-set-resize", cfg.default_dynamic_resize, ct)
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_toggle(move |w, cx| {
-                                    resize_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            VncUiMsg::ToggleDefaultDynamicResize,
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new(
-                            "vnc-set-clip-row",
-                            view.msg(VncKey::SettingsClipboard),
-                            ct,
-                        )
-                        .stacked(true)
-                        .control(
-                            SegmentedControl::new(
-                                "vnc-set-clip",
-                                vec![
-                                    SegmentedItem::new(view.msg(VncKey::ClipBoth)),
-                                    SegmentedItem::new(view.msg(VncKey::ClipRecv)),
-                                    SegmentedItem::new(view.msg(VncKey::ClipSend)),
-                                    SegmentedItem::new(view.msg(VncKey::ClipOff)),
-                                ],
-                                clip_idx,
-                                ct,
-                            )
-                            .size(ControlSize::Xs)
-                            .compact()
-                            .motion(motion)
-                            .on_change(move |idx, w, cx| {
-                                let mode = match idx {
-                                    1 => DesktopClipboardMode::RemoteToLocal,
-                                    2 => DesktopClipboardMode::LocalToRemote,
-                                    3 => DesktopClipboardMode::Disabled,
-                                    _ => DesktopClipboardMode::Bidirectional,
-                                };
-                                clip_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        VncUiMsg::SetDefaultClipboard(mode),
-                                    ),
-                                    w,
-                                    cx,
-                                );
-                            }),
-                        )
-                        .motion(motion),
-                    )
-                    .child(
-                        SettingRow::new(
-                            "vnc-set-hud-row",
-                            view.msg(VncKey::SettingsTelemetryHud),
-                            ct,
-                        )
-                        .control(
-                            Switch::new("vnc-set-hud", cfg.default_show_telemetry_hud, ct)
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_toggle(move |w, cx| {
-                                    hud_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            VncUiMsg::ToggleDefaultTelemetryHud,
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .motion(motion),
-                    ),
-            )
+            .child(render_vnc_display_group(&cfg, view, sink))
             .child(SectionHeader::new(view.msg(VncKey::SettingsSecCerts), ct))
-            .child(certs_col)
+            .child(render_vnc_certs_list(&cfg, view, sink))
             .child(SectionHeader::new(view.msg(VncKey::SettingsSecActions), ct))
             .child(
                 div()
@@ -3086,6 +2667,849 @@ impl UiPlugin for VncUiPlugin {
 
         Some(page.into_any_element())
     }
+}
+
+fn format_vnc_fps_label(fps: u16, view: &WorkspaceRenderView<'_>) -> String {
+    if fps == 0 {
+        view.msg(VncKey::SettingsFpsUnlimited).to_string()
+    } else {
+        format!("{fps} FPS")
+    }
+}
+
+fn render_vnc_overview_header(
+    cfg: &VncPluginConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme;
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let open_sink = Rc::clone(sink);
+
+    let sec_tone = match cfg.default_tls_cert_policy {
+        VncTlsCertPolicy::AcceptInvalid => Tone::Warning,
+        VncTlsCertPolicy::Strict => Tone::Success,
+        VncTlsCertPolicy::Tofu => Tone::Neutral,
+    };
+    let fps_label = format_vnc_fps_label(cfg.default_target_fps, view);
+
+    let mut body = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(8.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(160.0))
+                        .flex()
+                        .flex_col()
+                        .gap(ui_rem(2.0))
+                        .child(
+                            div()
+                                .text_size(ui_rem(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(view.msg(VncKey::SidebarSectionTitle)),
+                        )
+                        .child(
+                            div()
+                                .text_size(ui_rem(11.5))
+                                .text_color(theme.text_muted)
+                                .child(view.fmt(VncKey::settings_saved_count(cfg.hosts.len()))),
+                        ),
+                )
+                .child(
+                    Button::new(
+                        "vnc-overview-open-connect",
+                        view.msg(VncKey::SettingsOpenConnect),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::ScreenShare)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        open_sink(
+                            HostAction::plugin_message(PLUGIN_ID, VncUiMsg::OpenConnectDialog),
+                            w,
+                            cx,
+                        );
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_rem(6.0))
+                .child(
+                    Badge::new(
+                        format!(
+                            "{} · {}",
+                            cfg.default_security_mode.label(),
+                            cfg.default_tls_cert_policy.label()
+                        ),
+                        ct,
+                    )
+                    .tone(sec_tone)
+                    .size(ControlSize::Xs),
+                )
+                .child(
+                    Badge::new(
+                        format!("{} · {fps_label}", cfg.default_encoding_preset.label()),
+                        ct,
+                    )
+                    .tone(Tone::Accent)
+                    .size(ControlSize::Xs),
+                )
+                .child(
+                    Badge::new(
+                        view.fmt(VncKey::settings_certs_count(cfg.known_certs.len())),
+                        ct,
+                    )
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
+                ),
+        );
+
+    if cfg.default_tls_cert_policy == VncTlsCertPolicy::AcceptInvalid {
+        body = body.child(
+            Banner::new(
+                "vnc-overview-insecure-tls",
+                view.msg(VncKey::SettingsInsecureWarning),
+                ct,
+            )
+            .tone(Tone::Warning)
+            .motion(motion),
+        );
+    }
+
+    Card::new(ct)
+        .padding(12.0)
+        .motion(motion)
+        .child(body)
+        .into_any_element()
+}
+
+fn render_vnc_hosts_sub_section(
+    cfg: &VncPluginConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let open_sink = Rc::clone(sink);
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            SectionHeader::new(view.msg(VncKey::DialogSecSaved), ct).trailing_element(
+                Button::new(
+                    "vnc-sub-hosts-open-connect",
+                    view.msg(VncKey::SettingsOpenConnect),
+                    ct,
+                )
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Xs)
+                .icon(IconName::ScreenShare)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    open_sink(
+                        HostAction::plugin_message(PLUGIN_ID, VncUiMsg::OpenConnectDialog),
+                        w,
+                        cx,
+                    );
+                }),
+            ),
+        )
+        .child(render_vnc_hosts_list(cfg, view, sink))
+        .into_any_element()
+}
+
+fn render_vnc_security_sub_section(
+    cfg: &VncPluginConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+
+    let mut certs_header = SectionHeader::new(view.msg(VncKey::SettingsSecCerts), ct);
+    if !cfg.known_certs.is_empty() {
+        let clear_sink = Rc::clone(sink);
+        certs_header = certs_header.trailing_element(
+            Button::new(
+                "vnc-sub-clear-certs",
+                view.msg(VncKey::SettingsClearCerts),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .icon(IconName::Trash)
+            .motion(motion)
+            .on_click(move |w, cx| {
+                clear_sink(
+                    HostAction::plugin_message(PLUGIN_ID, VncUiMsg::ClearKnownCerts),
+                    w,
+                    cx,
+                );
+            }),
+        );
+    }
+
+    let mut page = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(SectionHeader::new(
+            view.msg(VncKey::SettingsSecSecurity),
+            ct,
+        ))
+        .child(render_vnc_security_group(cfg, view, sink));
+
+    if cfg.default_tls_cert_policy == VncTlsCertPolicy::AcceptInvalid {
+        page = page.child(
+            Banner::new(
+                "vnc-sub-insecure-tls",
+                view.msg(VncKey::SettingsInsecureWarning),
+                ct,
+            )
+            .tone(Tone::Warning)
+            .motion(motion),
+        );
+    }
+
+    page.child(certs_header)
+        .child(render_vnc_certs_list(cfg, view, sink))
+        .into_any_element()
+}
+
+fn render_vnc_display_sub_section(
+    cfg: &VncPluginConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(SectionHeader::new(view.msg(VncKey::SettingsSecCodec), ct))
+        .child(render_vnc_codec_group(cfg, view, sink))
+        .child(SectionHeader::new(view.msg(VncKey::SettingsSecDisplay), ct))
+        .child(render_vnc_display_group(cfg, view, sink))
+        .into_any_element()
+}
+
+fn render_vnc_hosts_list(
+    cfg: &VncPluginConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let mut hosts_col = div().w_full().flex().flex_col().gap(px(4.0));
+    if cfg.hosts.is_empty() {
+        hosts_col = hosts_col.child(
+            div()
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text_muted)
+                .child(view.msg(VncKey::DialogNoSaved)),
+        );
+    } else {
+        for (idx, host) in cfg.hosts.iter().enumerate() {
+            let h_row = host.id.clone();
+            let h_edit = host.id.clone();
+            let h_del = host.id.clone();
+            let r_sink = Rc::clone(sink);
+            let e_sink = Rc::clone(sink);
+            let d_sink = Rc::clone(sink);
+            let badge = if matches!(
+                host.security_mode,
+                VncSecurityMode::TlsWrapper | VncSecurityMode::RequireTls
+            ) {
+                view.msg(VncKey::QcBadgeVncs)
+            } else {
+                view.msg(VncKey::QcBadgeVnc)
+            };
+            hosts_col = hosts_col.child(
+                ListRow::new(("vnc-settings-host-row", idx), host.display_name(), ct)
+                    .subtitle(host.display_subtitle())
+                    .icon(IconName::ScreenShare)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        r_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                VncUiMsg::OpenEditDialog(h_row.clone()),
+                            ),
+                            w,
+                            cx,
+                        );
+                    })
+                    .trailing(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(Badge::new(badge, ct).tone(Tone::Accent))
+                            .child(
+                                IconButton::new(
+                                    ("vnc-settings-host-edit", idx),
+                                    IconName::Edit,
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .box_size(22.0)
+                                .icon_size(13.0)
+                                .tooltip(view.msg(CoreKey::CommonEdit))
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    cx.stop_propagation();
+                                    e_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            VncUiMsg::OpenEditDialog(h_edit.clone()),
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                IconButton::new(
+                                    ("vnc-settings-host-del", idx),
+                                    IconName::Trash,
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .danger_hover(true)
+                                .box_size(22.0)
+                                .icon_size(13.0)
+                                .tooltip(view.msg(CoreKey::CommonDelete))
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    cx.stop_propagation();
+                                    d_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            VncUiMsg::DeleteHost(h_del.clone()),
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    ),
+            );
+        }
+    }
+    hosts_col.into_any_element()
+}
+
+fn render_vnc_certs_list(
+    cfg: &VncPluginConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let mut certs_col = div().w_full().flex().flex_col().gap(px(4.0));
+    if cfg.known_certs.is_empty() {
+        certs_col = certs_col.child(
+            div()
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text_muted)
+                .child(view.msg(VncKey::SettingsNoCerts)),
+        );
+    } else {
+        for (idx, (endpoint, fp)) in cfg.known_certs.iter().enumerate() {
+            let ep_del = endpoint.clone();
+            let d_sink = Rc::clone(sink);
+            certs_col = certs_col.child(
+                ListRow::new(("vnc-cert-row", idx), endpoint.clone(), ct)
+                    .subtitle(fp.clone())
+                    .icon(IconName::Lock)
+                    .motion(motion)
+                    .trailing(
+                        IconButton::new(("vnc-cert-del", idx), IconName::Trash, ct)
+                            .variant(ButtonVariant::Ghost)
+                            .box_size(22.0)
+                            .icon_size(13.0)
+                            .tooltip(view.msg(CoreKey::CommonDelete))
+                            .motion(motion)
+                            .on_click(move |w, cx| {
+                                d_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        VncUiMsg::RemoveKnownCert(ep_del.clone()),
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
+                    ),
+            );
+        }
+    }
+    certs_col.into_any_element()
+}
+
+fn render_vnc_security_group(
+    cfg: &VncPluginConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> SettingsGroup {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let sec_sink = Rc::clone(sink);
+    let tls_sink = Rc::clone(sink);
+    let reconn_sink = Rc::clone(sink);
+
+    SettingsGroup::new(ct)
+        .child(
+            SettingRow::new("vnc-set-sec-row", view.msg(VncKey::DialogFieldSecurity), ct)
+                .stacked(true)
+                .control({
+                    let mut sec_chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+                    for (idx, m) in VncSecurityMode::ALL.iter().enumerate() {
+                        let sec_sink = Rc::clone(&sec_sink);
+                        let mode = *m;
+                        sec_chips = sec_chips.child(
+                            Chip::new(("vnc-set-sec", idx), m.label(), ct)
+                                .active(cfg.default_security_mode == mode)
+                                .bordered(true)
+                                .size(ControlSize::Xs)
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    sec_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            VncUiMsg::SetDefaultSecurity(mode),
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                        );
+                    }
+                    sec_chips
+                })
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "vnc-set-tls-row",
+                view.msg(VncKey::DialogFieldTlsPolicy),
+                ct,
+            )
+            .stacked(true)
+            .control(
+                SegmentedControl::new(
+                    "vnc-set-tls",
+                    VncTlsCertPolicy::ALL
+                        .iter()
+                        .map(|p| SegmentedItem::new(p.label()))
+                        .collect(),
+                    cfg.default_tls_cert_policy.index(),
+                    ct,
+                )
+                .size(ControlSize::Xs)
+                .compact()
+                .motion(motion)
+                .on_change(move |idx, w, cx| {
+                    tls_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            VncUiMsg::SetDefaultTlsPolicy(VncTlsCertPolicy::from_index(idx)),
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
+            )
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "vnc-set-reconn-row",
+                view.msg(VncKey::SettingsAutoReconnect),
+                ct,
+            )
+            .control(
+                Switch::new("vnc-set-reconn", cfg.default_auto_reconnect, ct)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_toggle(move |w, cx| {
+                        reconn_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                VncUiMsg::ToggleDefaultAutoReconnect,
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            )
+            .motion(motion),
+        )
+}
+
+fn render_vnc_codec_group(
+    cfg: &VncPluginConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> SettingsGroup {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let enc_sink = Rc::clone(sink);
+    let depth_sink = Rc::clone(sink);
+    let jpeg_sink = Rc::clone(sink);
+    let cont_sink = Rc::clone(sink);
+
+    let mut comp_chips = div().flex().flex_wrap().gap(px(4.0));
+    for lvl in [0u8, 3, 6, 9] {
+        let s = Rc::clone(sink);
+        comp_chips = comp_chips.child(
+            Chip::new(("vnc-set-comp", usize::from(lvl)), format!("{lvl}"), ct)
+                .active(cfg.default_compression_level == lvl)
+                .size(ControlSize::Xs)
+                .bordered(true)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    s(
+                        HostAction::plugin_message(PLUGIN_ID, VncUiMsg::SetDefaultCompression(lvl)),
+                        w,
+                        cx,
+                    );
+                }),
+        );
+    }
+
+    let mut qual_chips = div().flex().flex_wrap().gap(px(4.0));
+    for q in [2u8, 5, 7, 9] {
+        let s = Rc::clone(sink);
+        qual_chips = qual_chips.child(
+            Chip::new(("vnc-set-qual", usize::from(q)), format!("{q}"), ct)
+                .active(cfg.default_jpeg_quality == q)
+                .size(ControlSize::Xs)
+                .bordered(true)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    s(
+                        HostAction::plugin_message(PLUGIN_ID, VncUiMsg::SetDefaultJpegQuality(q)),
+                        w,
+                        cx,
+                    );
+                }),
+        );
+    }
+
+    let mut fps_chips = div().flex().flex_wrap().gap(px(4.0));
+    for (fps, label) in FPS_OPTIONS {
+        let s = Rc::clone(sink);
+        let txt: SharedString = match label {
+            Some(l) => SharedString::from(format!("{l} FPS")),
+            None => view.msg(VncKey::SettingsFpsUnlimited),
+        };
+        fps_chips = fps_chips.child(
+            Chip::new(("vnc-set-fps", usize::from(fps)), txt, ct)
+                .active(cfg.default_target_fps == fps)
+                .size(ControlSize::Xs)
+                .bordered(true)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    s(
+                        HostAction::plugin_message(PLUGIN_ID, VncUiMsg::SetDefaultTargetFps(fps)),
+                        w,
+                        cx,
+                    );
+                }),
+        );
+    }
+
+    SettingsGroup::new(ct)
+        .child(
+            SettingRow::new("vnc-set-enc-row", view.msg(VncKey::DialogFieldEncoding), ct)
+                .stacked(true)
+                .control({
+                    let mut enc_chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+                    for (idx, e) in VncEncodingPreset::ALL.iter().enumerate() {
+                        let enc_sink = Rc::clone(&enc_sink);
+                        let enc = *e;
+                        enc_chips = enc_chips.child(
+                            Chip::new(("vnc-set-enc", idx), e.label(), ct)
+                                .active(cfg.default_encoding_preset == enc)
+                                .bordered(true)
+                                .size(ControlSize::Xs)
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    enc_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            VncUiMsg::SetDefaultEncoding(enc),
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                        );
+                    }
+                    enc_chips
+                })
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new("vnc-set-depth-row", view.msg(VncKey::DialogFieldDepth), ct)
+                .control(
+                    SegmentedControl::new(
+                        "vnc-set-depth",
+                        VncPixelFormatPreset::ALL
+                            .iter()
+                            .map(|p| SegmentedItem::new(p.label()))
+                            .collect(),
+                        cfg.default_pixel_format.index(),
+                        ct,
+                    )
+                    .size(ControlSize::Xs)
+                    .compact()
+                    .motion(motion)
+                    .on_change(move |idx, w, cx| {
+                        depth_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                VncUiMsg::SetDefaultPixelFormat(VncPixelFormatPreset::from_index(
+                                    idx,
+                                )),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "vnc-set-comp-row",
+                view.msg(VncKey::SettingsCompression),
+                ct,
+            )
+            .control(comp_chips)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new("vnc-set-jpeg-row", view.msg(VncKey::LiveTightJpeg), ct)
+                .control(
+                    Switch::new("vnc-set-jpeg", cfg.default_jpeg_enabled, ct)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_toggle(move |w, cx| {
+                            jpeg_sink(
+                                HostAction::plugin_message(PLUGIN_ID, VncUiMsg::ToggleDefaultJpeg),
+                                w,
+                                cx,
+                            );
+                        }),
+                )
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "vnc-set-qual-row",
+                view.msg(VncKey::SettingsJpegQuality),
+                ct,
+            )
+            .control(qual_chips)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new("vnc-set-fps-row", view.msg(VncKey::SettingsTargetFps), ct)
+                .stacked(true)
+                .control(fps_chips)
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new("vnc-set-cont-row", view.msg(VncKey::LiveContinuous), ct)
+                .control(
+                    Switch::new("vnc-set-cont", cfg.default_continuous_updates, ct)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_toggle(move |w, cx| {
+                            cont_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    VncUiMsg::ToggleDefaultContinuous,
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                )
+                .motion(motion),
+        )
+}
+
+fn render_vnc_display_group(
+    cfg: &VncPluginConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> SettingsGroup {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let scale_sink = Rc::clone(sink);
+    let resize_sink = Rc::clone(sink);
+    let clip_sink = Rc::clone(sink);
+    let hud_sink = Rc::clone(sink);
+
+    let scaling_idx = match cfg.default_scaling_mode {
+        DesktopScalingMode::Fit => 0,
+        DesktopScalingMode::ActualSize => 1,
+        DesktopScalingMode::Stretch => 2,
+    };
+    let clip_idx = match cfg.default_clipboard_mode {
+        DesktopClipboardMode::Bidirectional => 0,
+        DesktopClipboardMode::RemoteToLocal => 1,
+        DesktopClipboardMode::LocalToRemote => 2,
+        DesktopClipboardMode::Disabled => 3,
+    };
+
+    SettingsGroup::new(ct)
+        .child(
+            SettingRow::new("vnc-set-scale-row", view.msg(VncKey::SettingsScaling), ct)
+                .control(
+                    SegmentedControl::new(
+                        "vnc-set-scale",
+                        vec![
+                            SegmentedItem::new(view.msg(VncKey::ScaleFit)),
+                            SegmentedItem::new("1:1"),
+                            SegmentedItem::new(view.msg(VncKey::ScaleFill)),
+                        ],
+                        scaling_idx,
+                        ct,
+                    )
+                    .size(ControlSize::Xs)
+                    .compact()
+                    .motion(motion)
+                    .on_change(move |idx, w, cx| {
+                        let mode = match idx {
+                            1 => DesktopScalingMode::ActualSize,
+                            2 => DesktopScalingMode::Stretch,
+                            _ => DesktopScalingMode::Fit,
+                        };
+                        scale_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                VncUiMsg::SetDefaultScaling(mode),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "vnc-set-resize-row",
+                view.msg(VncKey::DialogFieldDynamicResize),
+                ct,
+            )
+            .control(
+                Switch::new("vnc-set-resize", cfg.default_dynamic_resize, ct)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_toggle(move |w, cx| {
+                        resize_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                VncUiMsg::ToggleDefaultDynamicResize,
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            )
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new("vnc-set-clip-row", view.msg(VncKey::SettingsClipboard), ct)
+                .stacked(true)
+                .control(
+                    SegmentedControl::new(
+                        "vnc-set-clip",
+                        vec![
+                            SegmentedItem::new(view.msg(VncKey::ClipBoth)),
+                            SegmentedItem::new(view.msg(VncKey::ClipRecv)),
+                            SegmentedItem::new(view.msg(VncKey::ClipSend)),
+                            SegmentedItem::new(view.msg(VncKey::ClipOff)),
+                        ],
+                        clip_idx,
+                        ct,
+                    )
+                    .size(ControlSize::Xs)
+                    .compact()
+                    .motion(motion)
+                    .on_change(move |idx, w, cx| {
+                        let mode = match idx {
+                            1 => DesktopClipboardMode::RemoteToLocal,
+                            2 => DesktopClipboardMode::LocalToRemote,
+                            3 => DesktopClipboardMode::Disabled,
+                            _ => DesktopClipboardMode::Bidirectional,
+                        };
+                        clip_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                VncUiMsg::SetDefaultClipboard(mode),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "vnc-set-hud-row",
+                view.msg(VncKey::SettingsTelemetryHud),
+                ct,
+            )
+            .control(
+                Switch::new("vnc-set-hud", cfg.default_show_telemetry_hud, ct)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_toggle(move |w, cx| {
+                        hud_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                VncUiMsg::ToggleDefaultTelemetryHud,
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            )
+            .motion(motion),
+        )
 }
 
 #[allow(
@@ -3362,6 +3786,9 @@ mod tests {
             active_popover: None,
             settings_open: false,
             active_settings_tab: None,
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: false,
             commands: &commands,
             quick_connect: &[],
@@ -3400,5 +3827,76 @@ mod tests {
             assert_eq!(ui.handle_copy(&view), Some(String::new()));
         })
         .unwrap();
+    }
+
+    #[test]
+    fn vnc_sub_menus_overview_and_search_anchors_work() {
+        use gpui_kit::{px, size};
+        let shared = Arc::new(RwLock::new(VncSharedState::default()));
+        let mut ui = VncUiPlugin::new(Arc::clone(&shared));
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let reg = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En);
+        reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
+        let i18n = reg.snapshot();
+        let terminal_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_VNC),
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert!(ui.settings_tab_description(TAB_VNC, &view).is_some());
+        let subs = ui.settings_sub_sections(TAB_VNC, &view);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["hosts", "security", "display"]);
+        assert!(
+            ui.render_settings_overview_header(TAB_VNC, &view, &sink)
+                .is_some()
+        );
+        assert!(ui.render_settings_tab(TAB_VNC, &view, &sink).is_some());
+        for id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_VNC, id, &view, &sink)
+                    .is_some()
+            );
+        }
+        for item in ui.settings_search_items(&view) {
+            assert!(item.anchor_id.as_deref().is_some_and(|a| ids.contains(&a)));
+        }
+        ui.clear_settings_input_focus();
+        assert!(!ui.wants_input(&view));
     }
 }

@@ -10,8 +10,8 @@ use gpui_kit::{
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_ui::components::{
-    Badge, CardRow, Chip, ControlSize, EmptyState, SectionHeader, SettingRow, SettingsGroup,
-    Switch, ToggleRow, Tone,
+    Badge, CardRow, Chip, ControlSize, EmptyState, GroupRowPosition, SectionHeader, SettingRow,
+    SettingsGroup, Switch, ToggleRow, Tone,
 };
 use pawsh_ui::icons::{ICON_INLINE, ICON_SM, IconName, render_icon};
 use pawsh_ui::motion::{MotionExt, TransitionPreset, lerp_hsla, with_hover_motion};
@@ -257,11 +257,13 @@ impl OobeWindowView {
                 let cat_count = i18n.fmt_shared(OobeKey::plugins_cat_count(cat_enabled, cat_total));
 
                 let mut group = SettingsGroup::new(ct).motion(policy);
-                for (idx, plugin) in items {
+                let item_len = items.len();
+                for (row_idx, (idx, plugin)) in items.into_iter().enumerate() {
                     let attach_probe = !first_row_probed;
                     first_row_probed = true;
                     group = group.child(self.render_plugin_row(
                         idx,
+                        GroupRowPosition::from_index(row_idx, item_len),
                         plugin,
                         ctx.interactive,
                         attach_probe,
@@ -340,6 +342,11 @@ impl OobeWindowView {
             ct,
         )
         .subtitle(i18n.msg_shared(OobeKey::CloudSyncAutoToggleDesc))
+        .group_position(if auto_on {
+            GroupRowPosition::First
+        } else {
+            GroupRowPosition::Only
+        })
         .motion(policy);
         if interactive {
             let weak = cx.weak_entity();
@@ -406,9 +413,14 @@ impl OobeWindowView {
             .into_any_element()
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "OOBE plugin row threads index, group position, plugin option, interactivity, probe flag, i18n, and context"
+    )]
     fn render_plugin_row(
         &self,
         idx: usize,
+        position: GroupRowPosition,
         plugin: &OobePluginOption,
         interactive: bool,
         attach_probe: bool,
@@ -475,18 +487,23 @@ impl OobeWindowView {
             .passive()
             .motion(policy);
 
-        let mut row = div()
-            .id(ElementId::from(("oobe-plugin-card", idx)))
-            .relative()
-            .w_full()
-            .min_w(ui_rem(0.0))
-            .px(ui_rem(12.0))
-            .py(ui_rem(9.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(ui_rem(14.0))
+        let inner_r = GroupRowPosition::inner_radius_for_scale(ct.radius_md, ct.ui_scale, 1.0);
+        let mut row = position
+            .apply_corners(
+                div()
+                    .id(ElementId::from(("oobe-plugin-card", idx)))
+                    .relative()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
+                    .px(ui_rem(12.0))
+                    .py(ui_rem(9.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(ui_rem(14.0)),
+                inner_r,
+            )
             .child(
                 div()
                     .flex_1()

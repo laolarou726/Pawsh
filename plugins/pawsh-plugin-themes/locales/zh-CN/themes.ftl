@@ -1,6 +1,18 @@
 # Fluent translation catalog `ThemesKey` (`themes.*`) — Simplified Chinese (`zh-CN`)
 themes-tab-themes = 主题
+themes-tab-themes-desc = 选择内置或自定义主题、跟随系统外观并导入社区配色方案。
 themes-tab-colors = 配色
+themes-tab-colors-desc = 实时预览并微调终端核心色、界面外观色与 16 色 ANSI 调色板。
+themes-sub-gallery-title = 主题库与系统同步
+themes-sub-gallery-desc = 跟随系统浅色/深色/高对比外观、系统强调色并浏览主题库
+themes-sub-manage-title = 主题管理与社区导入
+themes-sub-manage-desc = 复制、重置、导出 TOML/JSON 或导入社区主题文件
+themes-overview-totals = { $builtin } 内置 · { $custom } 自定义
+themes-overview-follow_system-on = 跟随系统：开
+themes-overview-follow_system-off = 跟随系统：关
+themes-overview-accent-on = 系统强调色：开
+themes-overview-accent-on_hex = 系统强调色：{ $hex }
+themes-overview-accent-off = 系统强调色：关
 themes-filter-all = 全部 ({ $count })
 themes-filter-dark = 深色
 themes-filter-light = 浅色

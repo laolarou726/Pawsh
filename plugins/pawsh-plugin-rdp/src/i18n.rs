@@ -191,6 +191,13 @@ pawsh_core::define_catalog! {
         SettingsOpenConnect => "settings.open_connect",
         SettingsClearCerts => "settings.clear_certs",
         SettingsRevokeCert => "settings.revoke_cert",
+        SettingsTabDesc => "settings.tab_desc",
+        SubProfilesDesc => "sub.profiles_desc",
+        SubSecurityTitle => "sub.security_title",
+        SubSecurityDesc => "sub.security_desc",
+        SubDisplayTitle => "sub.display_title",
+        SubDisplayDesc => "sub.display_desc",
+        SettingsCertsCount => "settings.certs_count" (fn settings_certs_count(count)),
     }
 }
 

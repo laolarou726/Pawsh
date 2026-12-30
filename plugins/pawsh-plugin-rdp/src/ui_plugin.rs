@@ -26,7 +26,10 @@ use crate::plugin::{ActiveRdpPrompt, RdpCredentialSubmission, RdpSharedState, rd
 use crate::prompt_modal::render_rdp_prompt_modal;
 use crate::rdp::tls::TlsTrustDecision;
 use crate::rdpdr::{DEFAULT_DRIVE_SHARE_NAME, RdpDriveRedirectConfig};
-use crate::settings_tab::render_rdp_settings_tab;
+use crate::settings_tab::{
+    SUB_RDP_DISPLAY, SUB_RDP_PROFILES, SUB_RDP_SECURITY, build_rdp_sub_sections,
+    render_rdp_overview_header, render_rdp_settings_sub_section, render_rdp_settings_tab,
+};
 use crate::{
     CMD_DELETE_PROFILE_PREFIX, CMD_EDIT_PROFILE_PREFIX, CMD_OPEN_CONNECT, CMD_SETTINGS,
     OVERLAY_RDP_CONNECT, OVERLAY_RDP_PROMPT, PLUGIN_ID, SCHEME_RDP, TAB_RDP,
@@ -42,7 +45,7 @@ use pawsh_core::{
 };
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, OverlayId, PluginActions, PluginCapabilities,
-    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
+    SettingsSearchItem, SettingsSubSectionDescriptor, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
 use pawsh_ui::ui_rem;
@@ -1758,35 +1761,126 @@ impl UiPlugin for RdpUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        if tab_id == TAB_RDP {
+            Some(RdpKey::SettingsTabDesc.key().to_string())
+        } else {
+            None
+        }
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_RDP {
+            return Vec::new();
+        }
+        let cfg = self.shared.read().config.clone();
+        build_rdp_sub_sections(&cfg, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_RDP {
+            return None;
+        }
+        let cfg = self.shared.read().config.clone();
+        Some(render_rdp_overview_header(&cfg, view, sink))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_RDP {
+            return None;
+        }
+        let cfg = self.shared.read().config.clone();
+        Some(render_rdp_settings_sub_section(
+            &cfg,
+            sub_section_id,
+            view,
+            sink,
+        ))
+    }
+
+    fn clear_settings_input_focus(&mut self) {}
+
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
-        vec![
-            SettingsSearchItem::new(TAB_RDP, RdpKey::SettingsSecDefaults.key()).with_keywords([
-                RdpKey::DialogFieldSecurity.key(),
-                RdpKey::DialogFieldCertPolicy.key(),
-                RdpKey::DialogFieldNetworkPreset.key(),
-                RdpKey::DialogFieldGraphics.key(),
-                RdpKey::DialogFieldCompression.key(),
-                RdpKey::DialogFieldColorDepth.key(),
-                RdpKey::DialogFieldTargetFps.key(),
-                RdpKey::DialogFieldDpiScale.key(),
-                RdpKey::DialogFieldAudio.key(),
-                RdpKey::DialogFieldKeyboard.key(),
-                "nla",
-                "tls",
-                "egfx",
-                "remote desktop",
-                "rdp",
-            ]),
-            SettingsSearchItem::new(TAB_RDP, RdpKey::SettingsSecExperience.key()).with_keywords([
-                RdpKey::LiveSuppressHidden.key(),
-                RdpKey::LiveServerCursor.key(),
-                "bitmap cache",
-                "audio",
-                "dpi",
-            ]),
+        let mut items = vec![
+            SettingsSearchItem::new(TAB_RDP, RdpKey::DialogSecSaved.key())
+                .with_anchor(SUB_RDP_PROFILES)
+                .with_keywords([
+                    RdpKey::SettingsOpenConnect.key(),
+                    "profiles",
+                    "saved",
+                    "remote desktop",
+                    "rdp",
+                ]),
+            SettingsSearchItem::new(TAB_RDP, RdpKey::SubSecurityTitle.key())
+                .with_anchor(SUB_RDP_SECURITY)
+                .with_keywords([
+                    RdpKey::DialogFieldSecurity.key(),
+                    RdpKey::DialogFieldCertPolicy.key(),
+                    RdpKey::SettingsSecTrustedCerts.key(),
+                    RdpKey::SettingsClearCerts.key(),
+                    "nla",
+                    "tls",
+                    "tofu",
+                    "certificate",
+                ]),
+            SettingsSearchItem::new(TAB_RDP, RdpKey::SettingsSecDefaults.key())
+                .with_anchor(SUB_RDP_DISPLAY)
+                .with_keywords([
+                    RdpKey::DialogFieldNetworkPreset.key(),
+                    RdpKey::DialogFieldGraphics.key(),
+                    RdpKey::DialogFieldCompression.key(),
+                    RdpKey::DialogFieldColorDepth.key(),
+                    RdpKey::DialogFieldTargetFps.key(),
+                    RdpKey::DialogFieldDpiScale.key(),
+                    RdpKey::DialogFieldAudio.key(),
+                    RdpKey::DialogFieldKeyboard.key(),
+                    "egfx",
+                    "remote desktop",
+                    "rdp",
+                ]),
+            SettingsSearchItem::new(TAB_RDP, RdpKey::SettingsSecExperience.key())
+                .with_anchor(SUB_RDP_DISPLAY)
+                .with_keywords([
+                    RdpKey::LiveSuppressHidden.key(),
+                    RdpKey::LiveServerCursor.key(),
+                    "bitmap cache",
+                    "audio",
+                    "dpi",
+                ]),
             SettingsSearchItem::new(TAB_RDP, RdpKey::SettingsSecTrustedCerts.key())
+                .with_anchor(SUB_RDP_SECURITY)
                 .with_keywords([RdpKey::SettingsClearCerts.key(), "certificate"]),
-        ]
+        ];
+        if let Some(st) = self.shared.try_read() {
+            for profile in &st.config.profiles {
+                items.push(
+                    SettingsSearchItem::new(TAB_RDP, profile.display_name())
+                        .with_anchor(SUB_RDP_PROFILES)
+                        .with_section(RdpKey::DialogSecSaved.key())
+                        .with_keyword(profile.display_subtitle()),
+                );
+            }
+        }
+        items
     }
 
     fn render_settings_tab(
@@ -2164,6 +2258,9 @@ mod tests {
             active_popover: None,
             settings_open: false,
             active_settings_tab: None,
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: false,
             commands: &commands,
             quick_connect: &[],
@@ -2262,6 +2359,9 @@ mod tests {
             active_popover: None,
             settings_open: false,
             active_settings_tab: None,
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: false,
             commands: &commands,
             quick_connect: &[],
@@ -2594,5 +2694,76 @@ mod tests {
         assert_eq!(ui.draft.drive_local_path.text(), "/Users/alice/SharedDrive");
         assert_eq!(ui.focused_input, Some(RdpInputFocus::DraftDrivePath));
         assert!(ui.draft.validation_error.is_none());
+    }
+
+    #[test]
+    fn rdp_sub_menus_overview_and_search_anchors_work() {
+        use gpui_kit::{px, size};
+        let shared = Arc::new(RwLock::new(RdpSharedState::new()));
+        let mut ui = RdpUiPlugin::new(Arc::clone(&shared));
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let reg = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En);
+        reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
+        let i18n = reg.snapshot();
+        let terminal_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_RDP),
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert!(ui.settings_tab_description(TAB_RDP, &view).is_some());
+        let subs = ui.settings_sub_sections(TAB_RDP, &view);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["profiles", "security", "display"]);
+        assert!(
+            ui.render_settings_overview_header(TAB_RDP, &view, &sink)
+                .is_some()
+        );
+        assert!(ui.render_settings_tab(TAB_RDP, &view, &sink).is_some());
+        for id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_RDP, id, &view, &sink)
+                    .is_some()
+            );
+        }
+        for item in ui.settings_search_items(&view) {
+            assert!(item.anchor_id.as_deref().is_some_and(|a| ids.contains(&a)));
+        }
+        ui.clear_settings_input_focus();
+        assert!(!ui.wants_input(&view));
     }
 }

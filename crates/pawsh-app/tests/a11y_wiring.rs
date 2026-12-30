@@ -1106,7 +1106,7 @@ mod tests {
         );
         assert_eq!(reg.msg(AiAgentKey::AgentActionApprove), "Approve & Run");
         assert_eq!(reg.msg(AiAgentKey::AgentActionReject), "Reject & Stop");
-        assert_eq!(reg.msg(AiAgentKey::SectionMcp), "MCP Servers");
+        assert_eq!(reg.msg(AiAgentKey::SectionMcp), "External MCP Servers");
         assert_eq!(reg.msg(AiAgentKey::McpPolicyAsk), "Ask");
         assert_eq!(reg.msg(AiAgentKey::McpPolicyDeny), "Deny");
 
@@ -1115,7 +1115,7 @@ mod tests {
         assert_eq!(reg.msg(AiCmdKey::AgentTitle), "AI：打开人工审批代理模式");
         assert_eq!(reg.msg(AiAgentKey::AgentActionApprove), "批准并执行");
         assert_eq!(reg.msg(AiAgentKey::AgentActionReject), "拒绝并停止");
-        assert_eq!(reg.msg(AiAgentKey::SectionMcp), "MCP 工具服务");
+        assert_eq!(reg.msg(AiAgentKey::SectionMcp), "外部 MCP 工具服务");
         assert_eq!(reg.msg(AiAgentKey::McpPolicyAsk), "每次询问");
         assert_eq!(reg.msg(AiAgentKey::McpPolicyDeny), "禁止");
     }

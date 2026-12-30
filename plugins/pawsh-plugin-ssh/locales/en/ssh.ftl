@@ -56,6 +56,27 @@ ssh-settings-sync_counts =
         [one] { $synced } synced host
        *[other] { $synced } synced hosts
     } · { $imported } imported
+ssh-settings-tab_desc = Configure OS credential vaults, SSH agents, ~/.ssh/config sync, reconnect, and live latency.
+ssh-sub-credentials_title = Credentials & Agents
+ssh-sub-credentials_desc = Manage OS keychain storage policy, verification prompts, and discovered SSH agents.
+ssh-sub-config_sync_title = SSH Config Sync
+ssh-sub-config_sync_desc = Two-way synchronization and file watching for ~/.ssh/config and Include files.
+ssh-sub-connection_title = Reconnect & Latency
+ssh-sub-connection_desc = Configure seamless auto-reconnect policies and live RTT latency probing.
+ssh-settings-agents_count =
+    { $count ->
+        [one] { $count } agent
+       *[other] { $count } agents
+    }
+ssh-settings-hosts_count =
+    { $count ->
+        [one] { $count } host
+       *[other] { $count } hosts
+    }
+ssh-settings-overview_reconnect_on = Reconnect On
+ssh-settings-overview_reconnect_off = Reconnect Off
+ssh-settings-overview_latency_on = Latency { $secs }s
+ssh-settings-overview_latency_off = Latency Off
 
 # Sidebar & tooltips
 ssh-sidebar-filter_placeholder = Filter hosts…

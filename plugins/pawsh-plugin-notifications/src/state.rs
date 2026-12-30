@@ -395,6 +395,24 @@ pub enum NotificationInputField {
 }
 
 impl NotificationInputField {
+    /// Returns the Preferences sub-section slug owning this input field.
+    #[inline]
+    pub const fn settings_sub_section(self) -> &'static str {
+        match self {
+            Self::IgnoredCommands => crate::settings_tab::SUB_TRIGGERS,
+            Self::NtfyServerUrl
+            | Self::NtfyTopic
+            | Self::NtfyTags
+            | Self::NtfyToken
+            | Self::WebhookUrl
+            | Self::WebhookAuthHeader
+            | Self::WebhookAuthToken
+            | Self::SlackWebhookUrl
+            | Self::TelegramChatId
+            | Self::TelegramBotToken => crate::settings_tab::SUB_PUSH,
+        }
+    }
+
     /// Returns the OS keychain slot if this input field edits a secret credential.
     #[inline]
     pub const fn secret_slot(self) -> Option<PushSecretSlot> {

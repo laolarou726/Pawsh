@@ -1,6 +1,25 @@
 # Fluent translation catalog `RecorderKey` (`recorder.*`) — English (`en`)
 recorder-tab-label = Recorder
 recorder-settings-title = Session Logging & Recording
+recorder-settings-tab_desc = Export terminal transcripts, auto-log sessions, redact secrets, and record asciinema casts.
+recorder-sub-export-title = Export & Templates
+recorder-sub-export-desc = Output directory, filename templates, and default export scope
+recorder-sub-auto_logging-title = Auto-Logging & Host Policies
+recorder-sub-auto_logging-desc = Real-time disk logging, log format, timestamps, and host filters
+recorder-sub-redaction-title = Redaction & Asciinema
+recorder-sub-redaction-desc = Secret redaction patterns, idle time limit, and input capture
+recorder-overview-state-recording = Recording
+recorder-overview-state-paused = Paused
+recorder-overview-state-idle = Idle
+recorder-overview-autolog-all = Auto-log: All
+recorder-overview-autolog-hosts =
+    { $count ->
+        [one] Auto-log: { $count } host
+       *[other] Auto-log: { $count } hosts
+    }
+recorder-overview-autolog-off = Auto-log: Off
+recorder-overview-redaction-on = Redaction: On
+recorder-overview-redaction-off = Redaction: Off
 recorder-section-export = Transcript Export
 recorder-section-autolog = Auto-Logging
 recorder-section-host_policies = Per-Host Logging Policies

@@ -33,8 +33,8 @@ use gpui_kit::{
 use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionId, SessionTarget};
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, HostEvent, NotificationUrgency, PluginCapabilities,
-    SettingsSearchItem, SettingsTabDescriptor, TerminalBarDock, TitlebarButtonDescriptor,
-    TitlebarSlot,
+    SettingsSearchItem, SettingsSubSectionDescriptor, SettingsTabDescriptor, TerminalBarDock,
+    TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::{Button, ButtonVariant, ControlSize, TextEditOutcome, Toast, Tone};
 use pawsh_ui::ui_rem;
@@ -74,6 +74,24 @@ impl TriggersUiPlugin {
             && view.active_settings_tab == Some(TAB_TRIGGERS)
             && view.active_overlay.is_none()
             && view.active_popover.is_none()
+    }
+
+    fn focused_field_is_mounted(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        let Some(field) = self.shared.read().focused_field else {
+            return false;
+        };
+        match view.active_settings_sub_section {
+            None => true,
+            Some(settings_tab::SUB_TESTER) => matches!(
+                field,
+                TriggerEditField::TesterLine | TriggerEditField::TesterHost
+            ),
+            Some(settings_tab::SUB_RULES) => !matches!(
+                field,
+                TriggerEditField::TesterLine | TriggerEditField::TesterHost
+            ),
+            Some(_) => false,
+        }
     }
 
     fn captured_search_is_interactive(&self, view: &WorkspaceRenderView<'_>) -> bool {
@@ -914,7 +932,8 @@ impl UiPlugin for TriggersUiPlugin {
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
-        Self::tab_is_interactive(view) || self.captured_search_is_interactive(view)
+        self.captured_search_is_interactive(view)
+            || (Self::tab_is_interactive(view) && self.focused_field_is_mounted(view))
     }
 
     fn handle_event(
@@ -978,7 +997,7 @@ impl UiPlugin for TriggersUiPlugin {
             };
         }
 
-        if !Self::tab_is_interactive(view) {
+        if !Self::tab_is_interactive(view) || !self.focused_field_is_mounted(view) {
             return None;
         }
         let field = self.shared.read().focused_field?;
@@ -1034,7 +1053,7 @@ impl UiPlugin for TriggersUiPlugin {
                 false,
             ));
         }
-        if !Self::tab_is_interactive(view) {
+        if !Self::tab_is_interactive(view) || !self.focused_field_is_mounted(view) {
             return None;
         }
         let guard = self.shared.read();
@@ -1058,7 +1077,7 @@ impl UiPlugin for TriggersUiPlugin {
             FormKeyDispatch::handle_paste(&mut guard.captured_output.search, text);
             return Some(vec![HostAction::NotifyPluginUi]);
         }
-        if !Self::tab_is_interactive(view) {
+        if !Self::tab_is_interactive(view) || !self.focused_field_is_mounted(view) {
             return None;
         }
         let field = self.shared.read().focused_field?;
@@ -1155,37 +1174,120 @@ impl UiPlugin for TriggersUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        if tab_id == TAB_TRIGGERS {
+            Some(TriggersKey::SettingsTabDesc.key().to_string())
+        } else {
+            None
+        }
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_TRIGGERS || !self.shared.is_active() {
+            return Vec::new();
+        }
+        settings_tab::build_triggers_sub_sections(&self.shared, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_TRIGGERS || !self.shared.is_active() {
+            return None;
+        }
+        Some(settings_tab::render_triggers_overview_header(
+            &self.shared,
+            view,
+            sink,
+        ))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_TRIGGERS || !self.shared.is_active() {
+            return None;
+        }
+        Some(settings_tab::render_triggers_sub_section(
+            &self.shared,
+            sub_section_id,
+            view,
+            sink,
+        ))
+    }
+
+    fn clear_settings_input_focus(&mut self) {
+        self.shared.write().focused_field = None;
+    }
+
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         let mut items = vec![
-            SettingsSearchItem::new(TAB_TRIGGERS, TriggersKey::SectionRules.key()).with_keywords([
-                TriggersKey::ActionAddRule.key(),
-                TriggersKey::FieldPattern.key(),
-                TriggersKey::FieldActionType.key(),
-                TriggersKey::FieldSendText.key(),
-                TriggersKey::FieldNotifyTitle.key(),
-                TriggersKey::FieldBadgeText.key(),
-                TriggersKey::FieldEnvPreset.key(),
-                TriggersKey::FieldScriptProgram.key(),
-                TriggersKey::FieldWebhookUrl.key(),
-                TriggersKey::FieldInlinePreset.key(),
-                TriggersKey::CapturedPanelTitle.key(),
-                TriggersKey::FieldGuardrails.key(),
-                TriggersKey::FieldCooldownMs.key(),
-                "trigger",
-                "automation",
-                "webhook",
-                "script",
-                "highlight",
-                "captured",
-                "regex",
-            ]),
-            SettingsSearchItem::new(TAB_TRIGGERS, TriggersKey::SectionTester.key()),
-            SettingsSearchItem::new(TAB_TRIGGERS, TriggersKey::SectionAudit.key()),
+            SettingsSearchItem::new(TAB_TRIGGERS, TriggersKey::SectionRules.key())
+                .with_anchor(settings_tab::SUB_RULES)
+                .with_keywords([
+                    TriggersKey::MasterTitle.key(),
+                    TriggersKey::ActionAddRule.key(),
+                    TriggersKey::FieldPattern.key(),
+                    TriggersKey::FieldActionType.key(),
+                    TriggersKey::FieldSendText.key(),
+                    TriggersKey::FieldNotifyTitle.key(),
+                    TriggersKey::FieldBadgeText.key(),
+                    TriggersKey::FieldEnvPreset.key(),
+                    TriggersKey::FieldScriptProgram.key(),
+                    TriggersKey::FieldWebhookUrl.key(),
+                    TriggersKey::FieldInlinePreset.key(),
+                    TriggersKey::CapturedPanelTitle.key(),
+                    TriggersKey::FieldGuardrails.key(),
+                    TriggersKey::FieldCooldownMs.key(),
+                    "trigger",
+                    "automation",
+                    "webhook",
+                    "script",
+                    "highlight",
+                    "captured",
+                    "regex",
+                ]),
+            SettingsSearchItem::new(TAB_TRIGGERS, TriggersKey::SectionTester.key())
+                .with_anchor(settings_tab::SUB_TESTER)
+                .with_keywords([
+                    TriggersKey::TesterLineLabel.key(),
+                    TriggersKey::TesterHostLabel.key(),
+                    TriggersKey::ActionTestRun.key(),
+                    "tester",
+                    "sample",
+                    "match",
+                ]),
+            SettingsSearchItem::new(TAB_TRIGGERS, TriggersKey::SectionAudit.key())
+                .with_anchor(settings_tab::SUB_AUDIT)
+                .with_keywords([
+                    TriggersKey::ActionClearLog.key(),
+                    TriggersKey::ActionResetGuardrails.key(),
+                    "audit",
+                    "log",
+                    "guardrails",
+                    "rate limit",
+                ]),
         ];
         if let Some(rt) = self.shared.try_read() {
             for rule in &rt.config.rules {
                 items.push(
                     SettingsSearchItem::new(TAB_TRIGGERS, rule.name.clone())
+                        .with_anchor(settings_tab::SUB_RULES)
                         .with_section(TriggersKey::SectionRules.key())
                         .with_keyword(rule.pattern.clone()),
                 );
@@ -1478,5 +1580,115 @@ impl UiPlugin for TriggersUiPlugin {
             return None;
         }
         self.shared.resolve_session_env_style(session_id, target)
+    }
+}
+
+#[cfg(test)]
+mod sub_menu_tests {
+    use super::*;
+    use gpui_kit::size;
+    use pawsh_core::{I18nRegistry, Locale, TabId, ThemeTone, WindowId};
+    use pawsh_plugin_api::{CommandRegistry, ServiceRegistry};
+    use pawsh_ui::{
+        ActiveSessionsDisplay, ChromeLayoutState, MotionPolicy, ResolvedTheme, TerminalSettings,
+        host_action_sink,
+    };
+
+    #[test]
+    fn triggers_sub_menus_anchors_and_focus_gating_work() {
+        let shared = Arc::new(TriggersSharedState::default());
+        shared.activate_with(None);
+        let mut ui = TriggersUiPlugin::with_shared(Arc::clone(&shared));
+
+        let theme = ResolvedTheme::core_default();
+        let motion = MotionPolicy::instant();
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
+        let i18n = reg.snapshot();
+        let terminal_settings = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let sink = host_action_sink(|_, _, _| {});
+
+        let make_view = |sub: Option<&'static str>| WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_TRIGGERS),
+            active_settings_sub_section: sub,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let overview = make_view(None);
+        assert!(
+            ui.settings_tab_description(TAB_TRIGGERS, &overview)
+                .is_some()
+        );
+        assert!(ui.settings_tab_description("other", &overview).is_none());
+
+        let subs = ui.settings_sub_sections(TAB_TRIGGERS, &overview);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["rules", "tester", "audit"]);
+        assert!(
+            ui.render_settings_overview_header(TAB_TRIGGERS, &overview, &sink)
+                .is_some()
+        );
+        assert!(
+            ui.render_settings_tab(TAB_TRIGGERS, &overview, &sink)
+                .is_some()
+        );
+        for id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_TRIGGERS, id, &overview, &sink)
+                    .is_some()
+            );
+        }
+        for item in ui.settings_search_items(&overview) {
+            assert!(
+                item.anchor_id.as_deref().is_some_and(|a| ids.contains(&a)),
+                "search item {} must target a valid sub-section anchor",
+                item.title
+            );
+        }
+
+        // Unfocused settings tab must NOT capture input (e.g. on SubMenu overview).
+        assert!(!ui.wants_input(&overview));
+
+        // Tester field only captures input when on tester or flat view, never on rules/audit.
+        shared.write().focused_field = Some(TriggerEditField::TesterLine);
+        assert!(ui.wants_input(&make_view(Some("tester"))));
+        assert!(!ui.wants_input(&make_view(Some("rules"))));
+        assert!(!ui.wants_input(&make_view(Some("audit"))));
+
+        // clear_settings_input_focus resets focus cleanly.
+        ui.clear_settings_input_focus();
+        assert!(shared.read().focused_field.is_none());
+        assert!(!ui.wants_input(&overview));
     }
 }

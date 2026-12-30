@@ -1160,7 +1160,7 @@ pub fn handle_ipc_request_async_in_app(
     let mcp_cfg = crate::mcp_server::read_mcp_server_config(&primary_wb.read(cx).state.config);
     if !mcp_cfg.enabled {
         let _ = reply_tx.send(IpcResponse::err(IpcError::disabled(
-            "Pawsh MCP Server is disabled by default. Enable it in Preferences -> Workspace & Window -> MCP Server.",
+            "Pawsh MCP Server is disabled by default. Enable it in Preferences -> AI & Agents (AI Assistant -> Agent Mode & MCP, or AI & MCP).",
         )));
         return;
     }

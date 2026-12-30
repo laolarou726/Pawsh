@@ -1,6 +1,21 @@
 # Fluent translation catalog `RecorderKey` (`recorder.*`) — Simplified Chinese (`zh-CN`)
 recorder-tab-label = 录制与日志
 recorder-settings-title = 会话日志与终端录制
+recorder-settings-tab_desc = 导出终端会话记录、按主机自动日志、敏感信息脱敏与 Asciinema 录制。
+recorder-sub-export-title = 导出与文件名模板
+recorder-sub-export-desc = 导出目录、文件名模板与默认导出范围
+recorder-sub-auto_logging-title = 自动日志与主机策略
+recorder-sub-auto_logging-desc = 实时落盘日志、日志格式、时间戳与按主机匹配策略
+recorder-sub-redaction-title = 脱敏与 Asciinema 录制
+recorder-sub-redaction-desc = 敏感信息脱敏规则、空闲时长上限与键盘输入录制
+recorder-overview-state-recording = 录制中
+recorder-overview-state-paused = 已暂停
+recorder-overview-state-idle = 空闲
+recorder-overview-autolog-all = 自动日志：全部
+recorder-overview-autolog-hosts = 自动日志：{ $count } 个主机策略
+recorder-overview-autolog-off = 自动日志：关闭
+recorder-overview-redaction-on = 脱敏：已启用
+recorder-overview-redaction-off = 脱敏：已关闭
 recorder-section-export = 会话记录导出
 recorder-section-autolog = 自动日志
 recorder-section-host_policies = 按主机日志策略

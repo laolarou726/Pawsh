@@ -811,6 +811,9 @@ async fn escape_stops_unfocused_drawer_stream_and_open_drawer_mode_switch_cancel
         active_popover: None,
         settings_open: false,
         active_settings_tab: None,
+        active_settings_sub_section: None,
+        settings_highlight_anchor: None,
+        mcp_server_enabled: false,
         reduce_motion: false,
         commands: &commands,
         quick_connect: &[],
@@ -1437,6 +1440,9 @@ fn titlebar_button_filters_while_preserving_side_effects() {
         active_popover: None,
         settings_open: false,
         active_settings_tab: None,
+        active_settings_sub_section: None,
+        settings_highlight_anchor: None,
+        mcp_server_enabled: false,
         reduce_motion: false,
         commands: &commands,
         quick_connect: &[],
@@ -1486,4 +1492,140 @@ fn set_input_text_updates_mcp_server_command_and_focus() {
     let state = coordinator.ui.read();
     assert_eq!(state.inputs.focused, Some(AiInputFocus::McpServerCommand));
     assert_eq!(state.inputs.mcp_command.text(), "/usr/local/bin/npx");
+}
+
+#[test]
+fn ai_settings_sub_menus_overview_mcp_search_and_focus_gating() {
+    use gpui_kit::{px, size};
+    use pawsh_core::{I18nRegistry, TabId, ThemeTone, WindowId};
+    use pawsh_plugin_api::{ActiveSessionsDisplay, CommandRegistry, ServiceRegistry};
+    use pawsh_ui::{ChromeLayoutState, MotionPolicy, ResolvedTheme, TerminalSettings};
+
+    let store = Arc::new(InMemoryCredentialStore::new());
+    let active = Arc::new(RwLock::new(true));
+    let config = Arc::new(RwLock::new(AiConfig::default()));
+    let service = Arc::new(AiAssistantService::new(
+        Arc::clone(&active),
+        Arc::clone(&config),
+        AiCredentialVault::with_store(store),
+    ));
+    let coordinator = Arc::new(AiCoordinator::new(service, active, config));
+    let mut ui = AiUiPlugin::new(Arc::clone(&coordinator));
+
+    let theme = Arc::new(ResolvedTheme::core_default());
+    let motion = MotionPolicy::instant();
+    let i18n = I18nRegistry::new().snapshot();
+    let term_cfg = TerminalSettings::default();
+    let commands = CommandRegistry::new();
+    let services = ServiceRegistry::new();
+    let sink: HostActionSink = Rc::new(|_, _, _| {});
+
+    let mut view = WorkspaceRenderView {
+        window_id: WindowId::new(),
+        theme: &theme,
+        motion: &motion,
+        i18n: &i18n,
+        system_tone: ThemeTone::Dark,
+        system_accent: None,
+        terminal_settings: &term_cfg,
+        active_sessions_display: ActiveSessionsDisplay::default(),
+        chrome_layout: ChromeLayoutState::default(),
+        tabs: &[],
+        active_tab: TabId::new(),
+        active_pane: None,
+        active_session: None,
+        active_cursor: None,
+        active_env_style: None,
+        all_sessions: &[],
+        zoomed_pane: None,
+        font_zoom_percent: None,
+        window_focused: true,
+        viewport_size: size(px(1100.0), px(760.0)),
+        active_overlay: None,
+        active_popover: None,
+        settings_open: true,
+        active_settings_tab: Some(TAB_AI),
+        active_settings_sub_section: None,
+        settings_highlight_anchor: None,
+        mcp_server_enabled: true,
+        reduce_motion: false,
+        commands: &commands,
+        quick_connect: &[],
+        plugin_descriptors: &[],
+        services: &services,
+    };
+
+    assert!(ui.settings_tab_description(TAB_AI, &view).is_some());
+    assert!(ui.settings_tab_description("other", &view).is_none());
+
+    let subs = ui.settings_sub_sections(TAB_AI, &view);
+    let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["provider", "limits_pricing", "safety", "agent_mcp"]
+    );
+    assert_eq!(
+        subs[3].badge_tone,
+        pawsh_plugin_api::SettingsBadgeTone::Success
+    );
+
+    assert!(
+        ui.render_settings_overview_header(TAB_AI, &view, &sink)
+            .is_some()
+    );
+    for id in &ids {
+        assert!(
+            ui.render_settings_sub_section(TAB_AI, id, &view, &sink)
+                .is_some(),
+            "sub-section `{id}` must render"
+        );
+    }
+    assert!(
+        ui.render_settings_sub_section(TAB_AI, "unknown", &view, &sink)
+            .is_none()
+    );
+    assert!(ui.render_settings_tab(TAB_AI, &view, &sink).is_some());
+
+    // Every search item must anchor to a declared sub-section, including relocated Pawsh MCP Server.
+    let items = ui.settings_search_items(&view);
+    assert_ne!(items.len(), 0);
+    for item in &items {
+        let anchor = item
+            .anchor_id
+            .as_deref()
+            .expect("AI search item must specify sub-section anchor");
+        assert!(ids.contains(&anchor), "unknown AI search anchor `{anchor}`");
+    }
+    assert!(items.iter().any(|it| {
+        it.anchor_id.as_deref() == Some("agent_mcp")
+            && it.keywords.iter().any(|k| k == "pawsh mcp")
+            && it.keywords.iter().any(|k| k == "claude")
+            && it.keywords.iter().any(|k| k == "cursor")
+    }));
+
+    // Input focus gating across sub-sections and overview clear.
+    coordinator.ui.write().inputs.focused = Some(AiInputFocus::SettingsModel);
+    assert!(
+        ui.wants_input(&view),
+        "Flat mode allows focused settings input"
+    );
+    view.active_settings_sub_section = Some("provider");
+    assert!(ui.wants_input(&view));
+    view.active_settings_sub_section = Some("agent_mcp");
+    assert!(
+        !ui.wants_input(&view),
+        "provider input must not capture keys when viewing agent_mcp"
+    );
+    ui.clear_settings_input_focus();
+    assert_eq!(coordinator.ui.read().inputs.focused, None);
+    view.active_settings_sub_section = None;
+    assert!(!ui.wants_input(&view));
+
+    // clear_settings_input_focus must leave drawer inputs untouched.
+    coordinator.ui.write().inputs.focused = Some(AiInputFocus::ChatInput);
+    ui.clear_settings_input_focus();
+    assert_eq!(
+        coordinator.ui.read().inputs.focused,
+        Some(AiInputFocus::ChatInput)
+    );
 }

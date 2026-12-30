@@ -2,6 +2,12 @@
 highlighter-plugin-name = 输出高亮
 highlighter-plugin-description = 关键字与正则表达式终端输出高亮。
 highlighter-tab-title = 输出高亮
+highlighter-sub-presets-title = 预设与实时预览
+highlighter-sub-presets-desc = 总开关、内置规则预设包与终端实时效果预览
+highlighter-sub-rules-title = 高亮规则
+highlighter-sub-rules-desc = 管理自定义关键字与正则规则、文字样式及捕获组
+highlighter-status-on = 已启用
+highlighter-status-off = 已关闭
 highlighter-cmd-toggle = 切换输出高亮
 highlighter-cmd-toggle_desc = 启用或禁用自定义终端输出高亮规则
 highlighter-cmd-open_settings = 打开输出高亮设置

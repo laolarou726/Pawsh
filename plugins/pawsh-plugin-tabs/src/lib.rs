@@ -1477,6 +1477,15 @@ impl UiPlugin for TabsUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        (tab_id == TAB_SETTINGS_SLUG)
+            .then(|| i18n::TabsKey::SettingsTabDescription.key().to_string())
+    }
+
     fn render_settings_tab(
         &self,
         tab_id: &str,
@@ -1503,16 +1512,6 @@ impl UiPlugin for TabsUiPlugin {
                     "activity",
                     "badge",
                 ]),
-            SettingsSearchItem::new(
-                TAB_SETTINGS_SLUG,
-                K::SettingsActiveSessionsDisplayTitle.key(),
-            )
-            .with_section(K::SettingsSectionBehavior.key())
-            .with_keywords([
-                K::SettingsActiveSessionsTopTab.key(),
-                K::SettingsActiveSessionsLeftList.key(),
-                K::SettingsActiveSessionsBoth.key(),
-            ]),
             SettingsSearchItem::new(TAB_SETTINGS_SLUG, K::SettingsAnimateTabsTitle.key())
                 .with_section(K::SettingsSectionBehavior.key()),
             SettingsSearchItem::new(TAB_SETTINGS_SLUG, K::SettingsCompactPinnedTitle.key())
@@ -1864,6 +1863,9 @@ mod tests {
                 active_popover: None,
                 settings_open: false,
                 active_settings_tab: None,
+                active_settings_sub_section: None,
+                settings_highlight_anchor: None,
+                mcp_server_enabled: false,
                 reduce_motion: false,
                 commands: &commands,
                 quick_connect: &[],
@@ -1893,5 +1895,75 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    #[test]
+    fn tabs_settings_has_description_and_omits_duplicate_active_sessions_display() {
+        let (_domain, ui) = create_plugin();
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let i18n_reg = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En);
+        i18n_reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
+        let i18n = i18n_reg.snapshot();
+        #[allow(
+            clippy::default_trait_access,
+            reason = "test constructs default TerminalSettings without importing pawsh_config"
+        )]
+        let term_settings = Default::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(1024.0), gpui_kit::px(720.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_SETTINGS_SLUG),
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert!(
+            ui.settings_tab_description(TAB_SETTINGS_SLUG, &view)
+                .is_some()
+        );
+        assert_eq!(ui.settings_sub_sections(TAB_SETTINGS_SLUG, &view).len(), 0);
+        assert!(
+            ui.render_settings_tab(TAB_SETTINGS_SLUG, &view, &sink)
+                .is_some()
+        );
+        let search = ui.settings_search_items(&view);
+        assert!(
+            !search
+                .iter()
+                .any(|item| item.title.contains("active_sessions_display")),
+            "Active Sessions Display belongs in Core Workspace & Window, not duplicated in pawsh.tabs"
+        );
     }
 }

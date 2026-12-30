@@ -16,6 +16,19 @@ quick_launch-os-task-new_tab_desc = Open a new local terminal tab in Pawsh
 quick_launch-os-task-clear_history = Clear Recent History
 
 # Settings Tab Sections & Controls
+quick_launch-settings-sub-behavior-title = General & Sources
+quick_launch-settings-sub-behavior-desc = OS menu toggle, open behavior, entry limit, and tracked session sources
+quick_launch-settings-sub-lists-title = Saved Configs & Recent History
+quick_launch-settings-sub-lists-desc = Manage workspace launch configs, pinned items, and recent sessions
+quick_launch-settings-overview-on = On
+quick_launch-settings-overview-off = Off
+quick_launch-settings-overview-sources = Sources { $active }/{ $total }
+quick_launch-settings-overview-configs =
+    { $count ->
+        [one] { $count } config
+       *[other] { $count } configs
+    }
+quick_launch-settings-overview-pinned_recent = { $pinned } pinned · { $recent } recent
 quick_launch-settings-section-general = TASKBAR & DOCK
 quick_launch-settings-enabled-title = Taskbar & Dock History
 quick_launch-settings-enabled-subtitle = Show recent folders and sessions in taskbar or dock menu

@@ -1,5 +1,19 @@
 # Fluent translation catalog `WindowEffectsKey` (`window_effects.*`) — Simplified Chinese (`zh-CN`)
 window_effects-tab-acrylic = 亚克力
+window_effects-tab-description = 窗口透明与亚克力材质、模糊半径、窗格效果、自定义壁纸与着色器预设。
+window_effects-submenu-backdrop-title = 背景材质与不透明度
+window_effects-submenu-backdrop-desc = 亚克力/透明/纯色模式、窗口与界面不透明度及应用内模糊半径。
+window_effects-submenu-panes-title = 边距与窗格效果
+window_effects-submenu-panes-desc = 终端内边距、焦点窗格辉光与弱化非聚焦窗格。
+window_effects-submenu-wallpaper-title = 自定义壁纸
+window_effects-submenu-wallpaper-desc = 壁纸路径、填充方式、壁纸不透明度、模糊与色调叠加。
+window_effects-submenu-shaders-title = 着色器预设
+window_effects-submenu-shaders-desc = 柔和 CRT 扫描线、柔光辉映、光标拖尾预设与效果强度。
+window_effects-overview-opacity_badge = 窗口 { $win }% · 界面 { $chrome }%
+window_effects-overview-blur_badge = 模糊 { $blur } px
+window_effects-overview-padding_badge = { $pad } px
+window_effects-overview-wallpaper_badge = 壁纸：{ $status }
+window_effects-overview-shader_badge = 着色器：{ $preset }
 window_effects-section-backdrop = 背景材质
 window_effects-section-window_opacity = 窗口不透明度
 window_effects-section-chrome_opacity = 界面不透明度

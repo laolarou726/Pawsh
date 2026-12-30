@@ -1,6 +1,21 @@
 # Fluent translation catalog `AiKey` (`ai.*`) — Simplified Chinese (`zh-CN`)
 ai-tab-label = AI 助手
+ai-tab-description = 自带密钥模型服务商、系统凭据库、敏感信息脱敏、代理模式与 MCP。
 ai-settings-title = AI 助手
+ai-submenu-provider-title = 模型服务商与凭据
+ai-submenu-provider-desc = 当前服务商、接口地址、模型选择与系统凭据库 API 密钥。
+ai-submenu-limits_pricing-title = 生成限制、采样与定价
+ai-submenu-limits_pricing-desc = 最大输出 Token、采样温度、自动重试与美元单价表。
+ai-submenu-safety-title = 上下文、安全与脱敏
+ai-submenu-safety-desc = 上下文附带、生物识别验证、HTTP 安全选项与自定义脱敏正则。
+ai-submenu-agent_mcp-title = 代理模式与 MCP
+ai-submenu-agent_mcp-desc = 代理步数与超时上限、Pawsh MCP 服务桥接及外部 MCP 工具服务。
+ai-overview-agent_limits = 代理：{ $steps } 步 / { $secs }秒
+ai-overview-mcp_clients = 外部 MCP：{ $enabled }/{ $total }
+ai-overview-pawsh_mcp_on = Pawsh MCP：已开启
+ai-overview-pawsh_mcp_off = Pawsh MCP：已关闭
+ai-overview-limits_badge = { $tokens } tok
+ai-overview-safety_badge = { $count } 条自定义规则
 ai-hint-openai_compat_url = 如 https://api.deepseek.com/v1、https://api.siliconflow.cn/v1
 ai-section-provider = 模型服务商
 ai-section-credentials = 凭据

@@ -137,6 +137,14 @@ pawsh_core::define_catalog! {
         GuardConsecutive => "guard.consecutive" (fn guard_consecutive(limit)),
         ErrorInvalidRegex => "error.invalid_regex" (fn error_invalid_regex(message)),
         ErrorEmptyPattern => "error.empty_pattern",
+        SettingsTabDesc => "settings.tab_desc",
+        SubRulesDesc => "sub.rules_desc",
+        SubTesterDesc => "sub.tester_desc",
+        SubAuditDesc => "sub.audit_desc",
+        StatusEnabled => "status.enabled",
+        StatusDisabled => "status.disabled",
+        BadgeAuditCount => "badge.audit_count" (fn badge_audit_count(count)),
+        BadgeCapturedCount => "badge.captured_count" (fn badge_captured_count(count)),
     }
 }
 

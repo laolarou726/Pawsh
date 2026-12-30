@@ -1194,7 +1194,7 @@ pub fn format_mcp_help() -> String {
          DESCRIPTION:\n  \
            Runs a stdio JSON-RPC 2.0 Model Context Protocol (MCP) server bridged over Pawsh's\n  \
            authenticated local IPC transport. Disabled by default — enable in\n  \
-           Preferences -> Workspace & Window -> MCP Server.\n\n\
+           Preferences -> AI & Agents (AI Assistant -> Agent Mode & MCP, or AI & MCP).\n\n\
          TOOLS (ALL REQUIRE EXPLICIT IN-APP USER APPROVAL; TIMEOUT DEFAULTS TO DENY):\n  \
            list_sessions     List open terminal session metadata (ID, title, CWD, env tag)\n  \
            read_scrollback   Read bounded recent scrollback lines (strictly P1.5 secret-redacted)\n  \

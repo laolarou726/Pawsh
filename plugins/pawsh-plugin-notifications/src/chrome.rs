@@ -244,9 +244,11 @@ pub(crate) fn render_pane_overlay(
 
 /// Builds bilingual searchable Settings items for Preferences global search.
 pub(crate) fn settings_search_items() -> Vec<SettingsSearchItem> {
+    use crate::settings_tab::{SUB_HISTORY, SUB_MONITORING, SUB_PUSH, SUB_TRIGGERS};
     use i18n::NotificationsKey as K;
     vec![
         SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsEnabledTitle.key())
+            .with_anchor(SUB_TRIGGERS)
             .with_section(K::SettingsSectionGeneral.key())
             .with_keywords([
                 K::SettingsFocusScopeTitle.key(),
@@ -258,32 +260,37 @@ pub(crate) fn settings_search_items() -> Vec<SettingsSearchItem> {
                 "toast",
                 "desktop notification",
             ]),
-        SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsSectionAlerts.key()).with_keywords([
-            K::SettingsSilenceThresholdTitle.key(),
-            K::SettingsActivityGlobalTitle.key(),
-            K::SettingsActivityCooldownTitle.key(),
-            K::SettingsInAppToastTitle.key(),
-            "silence",
-            "activity",
-            "watch",
-        ]),
-        SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsSectionPush.key()).with_keywords([
-            K::SettingsPushChannelNtfy.key(),
-            K::SettingsPushChannelWebhook.key(),
-            K::SettingsPushChannelSlack.key(),
-            K::SettingsPushChannelTelegram.key(),
-            K::SettingsPushOnCommandTitle.key(),
-            K::SettingsPushOnTriggerTitle.key(),
-            K::SettingsPushOnSilenceTitle.key(),
-            K::SettingsPushOnActivityTitle.key(),
-            "ntfy",
-            "webhook",
-            "slack",
-            "telegram",
-            "remote push",
-            "keychain",
-        ]),
+        SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsSectionAlerts.key())
+            .with_anchor(SUB_MONITORING)
+            .with_keywords([
+                K::SettingsSilenceThresholdTitle.key(),
+                K::SettingsActivityGlobalTitle.key(),
+                K::SettingsActivityCooldownTitle.key(),
+                K::SettingsInAppToastTitle.key(),
+                "silence",
+                "activity",
+                "watch",
+            ]),
+        SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsSectionPush.key())
+            .with_anchor(SUB_PUSH)
+            .with_keywords([
+                K::SettingsPushChannelNtfy.key(),
+                K::SettingsPushChannelWebhook.key(),
+                K::SettingsPushChannelSlack.key(),
+                K::SettingsPushChannelTelegram.key(),
+                K::SettingsPushOnCommandTitle.key(),
+                K::SettingsPushOnTriggerTitle.key(),
+                K::SettingsPushOnSilenceTitle.key(),
+                K::SettingsPushOnActivityTitle.key(),
+                "ntfy",
+                "webhook",
+                "slack",
+                "telegram",
+                "remote push",
+                "keychain",
+            ]),
         SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsOscEnabledTitle.key())
+            .with_anchor(SUB_TRIGGERS)
             .with_section(K::SettingsSectionOsc.key())
             .with_keywords([
                 K::SettingsOscMinUrgencyTitle.key(),
@@ -297,17 +304,23 @@ pub(crate) fn settings_search_items() -> Vec<SettingsSearchItem> {
                 "osc 777",
             ]),
         SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsBellTitle.key())
+            .with_anchor(SUB_TRIGGERS)
             .with_section(K::SettingsSectionContent.key())
             .with_description(K::SettingsBellSubtitle.key())
             .with_keywords([
                 K::SettingsIncludeCmdTitle.key(),
                 K::SettingsIncludeExitTitle.key(),
             ]),
-        SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsSectionFilters.key()).with_keywords(
-            [
-                K::SettingsIgnoredPlaceholder.key(),
-                K::SettingsSectionHistory.key(),
-            ],
-        ),
+        SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsSectionFilters.key())
+            .with_anchor(SUB_TRIGGERS)
+            .with_keywords([K::SettingsIgnoredPlaceholder.key()]),
+        SettingsSearchItem::new(TAB_NOTIFICATIONS, K::SettingsSectionHistory.key())
+            .with_anchor(SUB_HISTORY)
+            .with_keywords([
+                K::SettingsHistoryClear.key(),
+                K::SettingsTestButton.key(),
+                "history",
+                "log",
+            ]),
     ]
 }

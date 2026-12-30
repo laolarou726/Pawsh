@@ -122,6 +122,12 @@ pawsh_core::define_catalog! {
         SettingsOpenConnect => "settings.open_connect",
         SettingsClearCerts => "settings.clear_certs",
         SettingsInsecureWarning => "settings.insecure_warning",
+        SettingsTabDesc => "settings.tab_desc",
+        SubHostsDesc => "sub.hosts_desc",
+        SubSecurityDesc => "sub.security_desc",
+        SubDisplayDesc => "sub.display_desc",
+        SettingsSavedCount => "settings.saved_count" (fn settings_saved_count(count)),
+        SettingsCertsCount => "settings.certs_count" (fn settings_certs_count(count)),
     }
 }
 

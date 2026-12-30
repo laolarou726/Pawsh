@@ -20,7 +20,7 @@ pub use actions::{
 use crate::core_settings::search::{CoreSettingsSearchCallback, SettingsHighlightTarget};
 use crate::i18n::AppSettingsKey;
 use gpui_kit::{AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div};
-use pawsh_components::{SectionHeader, SettingsGroup, ToggleRow};
+use pawsh_components::{GroupRowPosition, SectionHeader, SettingsGroup, ToggleRow};
 use pawsh_config::{LogConfig, TerminalSettings, UiSettings};
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
@@ -36,8 +36,8 @@ use std::rc::Rc;
 #[cfg(target_os = "macos")]
 use behavior::render_keyboard_section;
 use behavior::{
-    render_audio_bell_section, render_clipboard_section, render_language_section,
-    render_paste_safety_section, render_window_and_title_section,
+    render_audio_bell_section, render_clipboard_section, render_paste_safety_section,
+    render_window_and_title_section,
 };
 use font_display::{
     render_cursor_blink_section, render_cursor_style_section, render_font_fallback_section,
@@ -123,8 +123,8 @@ impl TerminalSettingsCategory {
     #[must_use]
     pub fn for_anchor(anchor: &str) -> Self {
         match anchor {
-            "language" | "profiles" | "working_dir" | "shell_integration" => Self::General,
-            "fonts" | "typography" | "cursor" => Self::Display,
+            "profiles" | "working_dir" | "shell_integration" => Self::General,
+            "fonts" | "typography" | "cursor" | "output_display" => Self::Display,
             "keyboard" | "clipboard" | "paste_safety" | "audio_bell" => Self::Input,
             "scrollback" | "history" | "emulation" => Self::History,
             "window_title" | "logging" | "oobe" => Self::System,
@@ -185,7 +185,7 @@ pub(crate) fn render_terminal_tab_with_highlight(
     ui: &CoreTerminalUiState,
     local_profiles: &LocalProfileCatalog,
     terminal: &TerminalSettings,
-    ui_settings: &UiSettings,
+    _ui_settings: &UiSettings,
     log_config: &LogConfig,
     log_dir: &Path,
     i18n: &I18nSnapshot,
@@ -225,12 +225,6 @@ pub(crate) fn render_terminal_tab_with_highlight(
     let mut root = div().w_full().flex().flex_col().gap(ui_rem(16.0));
 
     // Category 1: General & Shell
-    if show("language") {
-        root = root.child(wrap(
-            "language",
-            render_language_section(ui_settings, i18n, theme, motion, on_action),
-        ));
-    }
     if show("profiles") {
         root = root.child(wrap(
             "profiles",
@@ -298,9 +292,6 @@ pub(crate) fn render_terminal_tab_with_highlight(
         ));
     }
     if show("cursor") {
-        let cb_bright = on_action.clone();
-        let next_bright = !ui.bold_as_bright;
-        let next_line_timestamps = !terminal.show_line_timestamps;
         let cursor_group = SettingsGroup::new(comp)
             .motion(*motion)
             .child(render_cursor_style_section(
@@ -308,7 +299,28 @@ pub(crate) fn render_terminal_tab_with_highlight(
             ))
             .child(render_cursor_blink_section(
                 terminal, i18n, theme, motion, on_action,
-            ))
+            ));
+        root = root.child(wrap(
+            "cursor",
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(i18n.msg_shared(AppSettingsKey::CursorSection), comp)
+                        .icon(IconName::SquareTerminal),
+                )
+                .child(cursor_group)
+                .into_any_element(),
+        ));
+    }
+    if show("output_display") {
+        let cb_bright = on_action.clone();
+        let next_bright = !ui.bold_as_bright;
+        let next_line_timestamps = !terminal.show_line_timestamps;
+        let output_display_group = SettingsGroup::new(comp)
+            .motion(*motion)
             .child(
                 ToggleRow::new(
                     "toggle-bold-as-bright",
@@ -316,6 +328,7 @@ pub(crate) fn render_terminal_tab_with_highlight(
                     ui.bold_as_bright,
                     comp,
                 )
+                .group_position(GroupRowPosition::First)
                 .motion(*motion)
                 .on_toggle(move |window, cx| {
                     cb_bright(CoreTerminalAction::SetBoldAsBright(next_bright), window, cx);
@@ -329,6 +342,7 @@ pub(crate) fn render_terminal_tab_with_highlight(
                     comp,
                 )
                 .subtitle(i18n.msg_shared(AppSettingsKey::ToggleShowLineTimestampsDesc))
+                .group_position(GroupRowPosition::Last)
                 .motion(*motion)
                 .on_toggle(move |window, cx| {
                     dispatch_advanced_action(
@@ -339,17 +353,17 @@ pub(crate) fn render_terminal_tab_with_highlight(
                 }),
             );
         root = root.child(wrap(
-            "cursor",
+            "output_display",
             div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(ui_rem(6.0))
                 .child(
-                    SectionHeader::new(i18n.msg_shared(AppSettingsKey::CursorSection), comp)
-                        .icon(IconName::SquareTerminal),
+                    SectionHeader::new(i18n.msg_shared(AppSettingsKey::OutputDisplaySection), comp)
+                        .icon(IconName::Eye),
                 )
-                .child(cursor_group)
+                .child(output_display_group)
                 .into_any_element(),
         ));
     }
@@ -413,7 +427,7 @@ pub(crate) fn render_terminal_tab_with_highlight(
     if show("window_title") {
         root = root.child(wrap(
             "window_title",
-            render_window_and_title_section(terminal, ui_settings, i18n, theme, motion, on_action),
+            render_window_and_title_section(terminal, i18n, theme, motion, on_action),
         ));
     }
     if show("logging") {

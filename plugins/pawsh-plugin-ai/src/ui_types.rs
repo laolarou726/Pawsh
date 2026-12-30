@@ -84,6 +84,42 @@ impl AiInputFocus {
                 | Self::McpServerAuthToken
         )
     }
+
+    /// Returns the Preferences sub-section slug owning this input when it lives inside the
+    /// AI Assistant settings tab, or `None` for overlay/drawer inputs.
+    #[inline]
+    pub const fn settings_sub_section(self) -> Option<&'static str> {
+        match self {
+            Self::SettingsModel | Self::SettingsBaseUrl | Self::SettingsApiKey => {
+                Some(crate::settings_tab::SUB_PROVIDER)
+            }
+            Self::SettingsMaxTokens
+            | Self::SettingsPriceModel
+            | Self::SettingsPriceInput
+            | Self::SettingsPriceOutput => Some(crate::settings_tab::SUB_LIMITS_PRICING),
+            Self::SettingsRedactionDenylist | Self::SettingsRedactionAllowlist => {
+                Some(crate::settings_tab::SUB_SAFETY)
+            }
+            Self::McpServerName
+            | Self::McpServerCommand
+            | Self::McpServerArgs
+            | Self::McpServerEnv
+            | Self::McpServerUrl
+            | Self::McpServerAuthHeader
+            | Self::McpServerAuthToken => Some(crate::settings_tab::SUB_AGENT_MCP),
+            Self::Prompt
+            | Self::OutputText
+            | Self::ChatInput
+            | Self::ChatRename
+            | Self::AgentGoal
+            | Self::AgentTypedConfirm => None,
+        }
+    }
+
+    #[inline]
+    pub const fn is_settings_field(self) -> bool {
+        self.settings_sub_section().is_some()
+    }
 }
 
 /// Non-fatal feedback banner displayed in Settings or AI Assistant modal.

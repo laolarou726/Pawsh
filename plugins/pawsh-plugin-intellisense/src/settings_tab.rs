@@ -14,11 +14,12 @@ pub use crate::config::{
 use crate::fig_specs::{FigLoadReport, PackDownloadStatus};
 use crate::i18n::IntellisenseKey;
 use crate::{IntelliSenseMsg, PLUGIN_ID};
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
-use pawsh_plugin_api::HostAction;
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div};
+use pawsh_plugin_api::{HostAction, SettingsBadgeTone, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
-    SettingsGroup, TextEditState, TextInput, ToggleRow, Tone,
+    Badge, Button, ButtonVariant, Card, Elevation, GroupRowPosition, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextEditState, TextInput,
+    ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{ControlSize, HostActionSink, IconName, WorkspaceRenderView, render_icon};
@@ -33,6 +34,337 @@ pub type SettingsUpdateCallback =
 
 /// Maximum number of per-file external Fig spec load errors shown inline in Preferences.
 const MAX_INLINE_SPEC_ERRORS: usize = 3;
+
+/// Sub-menu slug for General & Display settings.
+pub const SUB_GENERAL: &str = "general";
+/// Sub-menu slug for Completion Sources & Remote SSH settings.
+pub const SUB_SOURCES: &str = "sources";
+/// Sub-menu slug for External Fig Specs & Community Pack settings.
+pub const SUB_SPECS: &str = "specs";
+/// Sub-menu slug for History Maintenance controls.
+pub const SUB_MAINTENANCE: &str = "maintenance";
+
+/// Counts how many of the 5 core local completion sources are currently enabled.
+#[must_use]
+pub fn active_sources_count(config: &IntelliSenseConfigV2) -> usize {
+    usize::from(config.enable_specs)
+        + usize::from(config.filter_by_environment)
+        + usize::from(config.enable_live_context)
+        + usize::from(config.enable_history)
+        + usize::from(config.enable_paths)
+}
+
+/// Builds macOS-style secondary sub-menu topics for the `IntelliSense` tab.
+#[must_use]
+pub fn build_sub_sections(
+    config: &IntelliSenseConfigV2,
+    history_count: usize,
+    report: &FigLoadReport,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<SettingsSubSectionDescriptor> {
+    use IntellisenseKey as K;
+
+    let general_badge = if !config.enabled {
+        (
+            view.msg(K::SettingsOverviewOff).to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    } else if config.auto_trigger {
+        (
+            view.msg(K::SettingsTriggerModeAuto).to_string(),
+            SettingsBadgeTone::Accent,
+        )
+    } else {
+        (
+            view.msg(K::SettingsTriggerModeManual).to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    };
+
+    let sources_count = active_sources_count(config);
+    let sources_tone = if config.enabled && sources_count > 0 {
+        SettingsBadgeTone::Success
+    } else {
+        SettingsBadgeTone::Neutral
+    };
+
+    let (specs_badge, specs_tone) = if report.is_loading {
+        (
+            view.msg(K::SettingsFigSpecsLoading).to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    } else if let Some(pack) = report.community_pack.as_ref() {
+        (
+            view.fmt(K::overview_pack(pack.version.as_str()))
+                .to_string(),
+            SettingsBadgeTone::Success,
+        )
+    } else {
+        (
+            view.fmt(K::overview_specs(report.loaded_count)).to_string(),
+            if report.loaded_count > 0 && config.enable_fig_specs {
+                SettingsBadgeTone::Accent
+            } else {
+                SettingsBadgeTone::Neutral
+            },
+        )
+    };
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_GENERAL,
+            K::SettingsSubGeneralTitle.key(),
+            K::SettingsSubGeneralDesc.key(),
+        )
+        .with_icon_path(IconName::Lightbulb.asset_path())
+        .with_badge(general_badge.0, general_badge.1)
+        .with_keywords([
+            K::SettingsEnabledLabel.key(),
+            K::SettingsTriggerModeLabel.key(),
+            K::SettingsMinPrefixLabel.key(),
+            K::SettingsMaxItemsLabel.key(),
+            K::SettingsShowDescriptionsLabel.key(),
+            K::SettingsShowParamHintsLabel.key(),
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_SOURCES,
+            K::SettingsSubSourcesTitle.key(),
+            K::SettingsSubSourcesDesc.key(),
+        )
+        .with_icon_path(IconName::Sliders.asset_path())
+        .with_badge(format!("{sources_count}/5"), sources_tone)
+        .with_keywords([
+            K::SettingsSpecsLabel.key(),
+            K::SettingsFilterByEnvLabel.key(),
+            K::SettingsLiveContextLabel.key(),
+            K::SettingsHistoryLabel.key(),
+            K::SettingsPathsLabel.key(),
+            K::SettingsRemotePathsLabel.key(),
+            K::SettingsRemoteHistoryLabel.key(),
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_SPECS,
+            K::SettingsSubSpecsTitle.key(),
+            K::SettingsSubSpecsDesc.key(),
+        )
+        .with_icon_path(IconName::Package.asset_path())
+        .with_badge(specs_badge, specs_tone)
+        .with_keywords([
+            K::SettingsFigSpecsLabel.key(),
+            K::SettingsCommunityPackManifestLabel.key(),
+            "fig",
+            "withfig",
+            "community",
+            "sha256",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_MAINTENANCE,
+            K::SettingsSubMaintenanceTitle.key(),
+            K::SettingsSubMaintenanceDesc.key(),
+        )
+        .with_icon_path(IconName::History.asset_path())
+        .with_badge(
+            view.fmt(K::history_count(history_count)).to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+        .with_keywords([
+            K::SettingsActionReloadHistory.key(),
+            K::SettingsActionClearHistory.key(),
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 status summary card displayed above sub-menu rows.
+pub fn render_intellisense_overview_header(
+    config: &IntelliSenseConfigV2,
+    history_count: usize,
+    report: &FigLoadReport,
+    view: &WorkspaceRenderView<'_>,
+) -> AnyElement {
+    use IntellisenseKey as K;
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+
+    let status_label = view.msg(if config.enabled {
+        K::SettingsOverviewOn
+    } else {
+        K::SettingsOverviewOff
+    });
+    let status_tone = if config.enabled {
+        Tone::Success
+    } else {
+        Tone::Neutral
+    };
+    let trigger_label = view.msg(if config.auto_trigger {
+        K::SettingsTriggerModeAuto
+    } else {
+        K::SettingsTriggerModeManual
+    });
+    let sources_count = active_sources_count(config);
+
+    let mut stats = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(ui_rem(6.0))
+        .child(
+            Badge::new(trigger_label, ct)
+                .tone(if config.enabled {
+                    Tone::Accent
+                } else {
+                    Tone::Neutral
+                })
+                .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(view.fmt(K::overview_sources(sources_count, 5usize)), ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(view.fmt(K::overview_specs(report.loaded_count)), ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+        );
+
+    if let Some(pack) = report.community_pack.as_ref() {
+        stats = stats.child(
+            Badge::new(view.fmt(K::overview_pack(pack.version.as_str())), ct)
+                .tone(Tone::Success)
+                .size(ControlSize::Xs),
+        );
+    }
+
+    stats = stats.child(
+        Badge::new(view.fmt(K::history_count(history_count)), ct)
+            .tone(Tone::Neutral)
+            .size(ControlSize::Xs),
+    );
+
+    Card::new(ct)
+        .elevation(Elevation::Flat)
+        .padding(12.0)
+        .gap(8.0)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(8.0))
+                        .child(render_icon(
+                            IconName::Lightbulb,
+                            15.0,
+                            if config.enabled {
+                                ct.accent
+                            } else {
+                                ct.text_muted
+                            },
+                        ))
+                        .child(
+                            div()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ct.text)
+                                .truncate()
+                                .child(view.msg(K::SettingsTabLabel)),
+                        ),
+                )
+                .child(
+                    Badge::new(status_label, ct)
+                        .tone(status_tone)
+                        .size(ControlSize::Sm),
+                ),
+        )
+        .child(stats)
+        .into_any_element()
+}
+
+/// Renders a single drilled-in sub-section of the `IntelliSense` tab in Sub-Menu mode.
+pub fn render_intellisense_settings_sub_section(
+    sub_section_id: &str,
+    config: &IntelliSenseConfigV2,
+    history_count: usize,
+    external: &ExternalSpecsUiState<'_>,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+    on_update: &SettingsUpdateCallback,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let m = view.density();
+    let section_gap = ui_rem(m.scale_custom_gap(14.0, 10.0));
+    let group_gap = ui_rem(m.scale_custom_gap(6.0, 4.0));
+    let wrap = |header: SectionHeader, body: AnyElement| {
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(group_gap)
+            .child(header)
+            .child(body)
+    };
+
+    match sub_section_id {
+        SUB_GENERAL => wrap(
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionGeneral), ct)
+                .icon(IconName::Lightbulb),
+            render_general_group(config, view, on_update),
+        )
+        .into_any_element(),
+        SUB_SOURCES => div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(section_gap)
+            .child(wrap(
+                SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionSources), ct)
+                    .icon(IconName::Sliders),
+                render_sources_group(config, view, on_update),
+            ))
+            .child(wrap(
+                SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionRemote), ct)
+                    .icon(IconName::Server),
+                render_remote_group(config, view, on_update),
+            ))
+            .into_any_element(),
+        SUB_SPECS => wrap(
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionExternalSpecs), ct)
+                .icon(IconName::Package),
+            render_external_specs_section(config, external, view, sink, on_update),
+        )
+        .into_any_element(),
+        SUB_MAINTENANCE => {
+            let indexed_label = view.fmt(IntellisenseKey::history_count(history_count));
+            wrap(
+                SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionMaintenance), ct)
+                    .icon(IconName::History)
+                    .trailing(indexed_label),
+                render_maintenance_actions(history_count, view, sink),
+            )
+            .into_any_element()
+        }
+        _ => render_intellisense_settings_tab_v2(
+            config,
+            history_count,
+            external,
+            view,
+            sink,
+            on_update,
+        ),
+    }
+}
 
 /// Live runtime UI state for the External Fig Specs & Community Spec Pack settings section.
 pub struct ExternalSpecsUiState<'a> {
@@ -54,25 +386,80 @@ pub fn render_intellisense_settings_tab_v2(
     sink: &HostActionSink,
     on_update: &SettingsUpdateCallback,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
-    let ct = &theme.components;
+    let ct = &view.theme.components;
     let m = view.density();
+    let indexed_label = view.fmt(IntellisenseKey::history_count(history_count));
+    let section_gap = ui_rem(m.scale_custom_gap(14.0, 10.0));
+    let group_gap = ui_rem(m.scale_custom_gap(6.0, 4.0));
+    let section = |header: SectionHeader, body: AnyElement| {
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(group_gap)
+            .child(header)
+            .child(body)
+    };
+
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(section_gap)
+        .child(section(
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionGeneral), ct)
+                .icon(IconName::Lightbulb),
+            render_general_group(config, view, on_update),
+        ))
+        .child(section(
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionSources), ct)
+                .icon(IconName::Sliders),
+            render_sources_group(config, view, on_update),
+        ))
+        .child(section(
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionExternalSpecs), ct)
+                .icon(IconName::Package),
+            render_external_specs_section(config, external, view, sink, on_update),
+        ))
+        .child(section(
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionRemote), ct)
+                .icon(IconName::Server),
+            render_remote_group(config, view, on_update),
+        ))
+        .child(section(
+            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionMaintenance), ct)
+                .icon(IconName::History)
+                .trailing(indexed_label),
+            render_maintenance_actions(history_count, view, sink),
+        ))
+        .into_any_element()
+}
+
+fn save_cfg_cb(
+    on_update: &SettingsUpdateCallback,
+    updated: IntelliSenseConfigV2,
+) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
+    let cb = Rc::clone(on_update);
+    move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        cb(updated.clone(), window, cx);
+    }
+}
+
+fn render_general_group(
+    config: &IntelliSenseConfigV2,
+    view: &WorkspaceRenderView<'_>,
+    on_update: &SettingsUpdateCallback,
+) -> AnyElement {
+    let ct = &view.theme.components;
     let motion = view.effective_motion();
     let child_disabled = !config.enabled;
 
-    let save_cfg = |updated: IntelliSenseConfigV2| {
-        let cb = Rc::clone(on_update);
-        move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
-            cb(updated.clone(), window, cx);
-        }
-    };
-
-    // Enable toggle
     let mut cfg_toggle = config.clone();
     cfg_toggle.enabled = !config.enabled;
-    let on_toggle_enabled = save_cfg(cfg_toggle);
+    let on_toggle_enabled = save_cfg_cb(on_update, cfg_toggle);
 
-    // Trigger mode segmented control
     let mut cfg_auto = config.clone();
     cfg_auto.auto_trigger = true;
     let mut cfg_manual = config.clone();
@@ -82,10 +469,10 @@ pub fn render_intellisense_settings_tab_v2(
         vec![
             SegmentedItem::new(view.msg(IntellisenseKey::SettingsTriggerModeAuto))
                 .icon(IconName::Zap)
-                .on_select(save_cfg(cfg_auto)),
+                .on_select(save_cfg_cb(on_update, cfg_auto)),
             SegmentedItem::new(view.msg(IntellisenseKey::SettingsTriggerModeManual))
                 .icon(IconName::Command)
-                .on_select(save_cfg(cfg_manual)),
+                .on_select(save_cfg_cb(on_update, cfg_manual)),
         ],
         usize::from(!config.auto_trigger),
         ct,
@@ -94,14 +481,13 @@ pub fn render_intellisense_settings_tab_v2(
     .disabled(child_disabled)
     .motion(motion);
 
-    // Min prefix characters segmented control (1 / 2 / 3)
     let prefix_counts = [1usize, 2, 3];
     let prefix_items: Vec<SegmentedItem> = prefix_counts
         .iter()
         .map(|&count| {
             let mut next = config.clone();
             next.min_prefix_chars = count;
-            SegmentedItem::new(count.to_string()).on_select(save_cfg(next))
+            SegmentedItem::new(count.to_string()).on_select(save_cfg_cb(on_update, next))
         })
         .collect();
     let active_prefix_idx = prefix_counts
@@ -119,74 +505,13 @@ pub fn render_intellisense_settings_tab_v2(
     .disabled(child_disabled || !config.auto_trigger)
     .motion(motion);
 
-    // Show descriptions & parameter hints toggles
-    let mut cfg_desc = config.clone();
-    cfg_desc.show_descriptions = !config.show_descriptions;
-    let on_desc = save_cfg(cfg_desc);
-
-    let mut cfg_param_hints = config.clone();
-    cfg_param_hints.show_parameter_hints = !config.show_parameter_hints;
-    let on_param_hints = save_cfg(cfg_param_hints);
-
-    // Source & smart awareness toggles
-    let mut cfg_specs = config.clone();
-    cfg_specs.enable_specs = !config.enable_specs;
-    let on_specs = save_cfg(cfg_specs);
-
-    let mut cfg_env_filter = config.clone();
-    cfg_env_filter.filter_by_environment = !config.filter_by_environment;
-    let on_env_filter = save_cfg(cfg_env_filter);
-
-    let mut cfg_live_ctx = config.clone();
-    cfg_live_ctx.enable_live_context = !config.enable_live_context;
-    let on_live_ctx = save_cfg(cfg_live_ctx);
-
-    let mut cfg_hist = config.clone();
-    cfg_hist.enable_history = !config.enable_history;
-    let on_hist = save_cfg(cfg_hist);
-
-    let mut cfg_paths = config.clone();
-    cfg_paths.enable_paths = !config.enable_paths;
-    let on_paths = save_cfg(cfg_paths);
-
-    // Remote SSH IntelliSense toggles & TTL segmented control
-    let mut cfg_remote_paths = config.clone();
-    cfg_remote_paths.enable_remote_paths = !config.enable_remote_paths;
-    let on_remote_paths = save_cfg(cfg_remote_paths);
-
-    let mut cfg_remote_hist = config.clone();
-    cfg_remote_hist.enable_remote_history = !config.enable_remote_history;
-    let on_remote_hist = save_cfg(cfg_remote_hist);
-
-    let ttl_options = [5u64, 8, 15, 30];
-    let ttl_items: Vec<SegmentedItem> = ttl_options
-        .iter()
-        .map(|&secs| {
-            let mut next = config.clone();
-            next.remote_path_cache_ttl_secs = secs;
-            let label = view.fmt(IntellisenseKey::remote_path_ttl_seconds(secs));
-            SegmentedItem::new(label).on_select(save_cfg(next))
-        })
-        .collect();
-    let active_ttl_idx = ttl_options
-        .iter()
-        .position(|&s| s == config.remote_path_cache_ttl_secs)
-        .unwrap_or(1);
-    let remote_ttl_seg =
-        SegmentedControl::new("intellisense-remote-ttl-seg", ttl_items, active_ttl_idx, ct)
-            .size(ControlSize::Sm)
-            .compact()
-            .disabled(child_disabled || !config.enable_remote_paths)
-            .motion(motion);
-
-    // Max visible items segmented control
     let counts = [5usize, 8, 12, 16];
     let max_items_items: Vec<SegmentedItem> = counts
         .iter()
         .map(|&count| {
             let mut next = config.clone();
             next.max_visible_items = count;
-            SegmentedItem::new(count.to_string()).on_select(save_cfg(next))
+            SegmentedItem::new(count.to_string()).on_select(save_cfg_cb(on_update, next))
         })
         .collect();
     let active_count_idx = counts
@@ -204,26 +529,15 @@ pub fn render_intellisense_settings_tab_v2(
     .disabled(child_disabled)
     .motion(motion);
 
-    let external_specs_group =
-        render_external_specs_section(config, external, view, sink, on_update);
+    let mut cfg_desc = config.clone();
+    cfg_desc.show_descriptions = !config.show_descriptions;
+    let on_desc = save_cfg_cb(on_update, cfg_desc);
 
-    let reload_sink = Rc::clone(sink);
-    let clear_sink = Rc::clone(sink);
-    let indexed_label = view.fmt(IntellisenseKey::history_count(history_count));
-    let section_gap = ui_rem(m.scale_custom_gap(14.0, 10.0));
-    let group_gap = ui_rem(m.scale_custom_gap(6.0, 4.0));
-    let section = |header: SectionHeader, body: AnyElement| {
-        div()
-            .w_full()
-            .min_w(ui_rem(0.0))
-            .flex()
-            .flex_col()
-            .gap(group_gap)
-            .child(header)
-            .child(body)
-    };
+    let mut cfg_param_hints = config.clone();
+    cfg_param_hints.show_parameter_hints = !config.show_parameter_hints;
+    let on_param_hints = save_cfg_cb(on_update, cfg_param_hints);
 
-    let general_group = SettingsGroup::new(ct)
+    SettingsGroup::new(ct)
         .motion(motion)
         .child(
             ToggleRow::new(
@@ -232,6 +546,7 @@ pub fn render_intellisense_settings_tab_v2(
                 config.enabled,
                 ct,
             )
+            .group_position(GroupRowPosition::First)
             .motion(motion)
             .on_toggle(on_toggle_enabled),
         )
@@ -276,6 +591,7 @@ pub fn render_intellisense_settings_tab_v2(
                 config.show_descriptions,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .indent(true)
             .disabled(child_disabled)
             .motion(motion)
@@ -288,13 +604,36 @@ pub fn render_intellisense_settings_tab_v2(
                 config.show_parameter_hints,
                 ct,
             )
+            .group_position(GroupRowPosition::Last)
             .indent(true)
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(on_param_hints),
-        );
+        )
+        .into_any_element()
+}
 
-    let sources_group = SettingsGroup::new(ct)
+fn render_sources_group(
+    config: &IntelliSenseConfigV2,
+    view: &WorkspaceRenderView<'_>,
+    on_update: &SettingsUpdateCallback,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let child_disabled = !config.enabled;
+
+    let mut cfg_specs = config.clone();
+    cfg_specs.enable_specs = !config.enable_specs;
+    let mut cfg_env_filter = config.clone();
+    cfg_env_filter.filter_by_environment = !config.filter_by_environment;
+    let mut cfg_live_ctx = config.clone();
+    cfg_live_ctx.enable_live_context = !config.enable_live_context;
+    let mut cfg_hist = config.clone();
+    cfg_hist.enable_history = !config.enable_history;
+    let mut cfg_paths = config.clone();
+    cfg_paths.enable_paths = !config.enable_paths;
+
+    SettingsGroup::new(ct)
         .motion(motion)
         .child(
             ToggleRow::new(
@@ -303,9 +642,10 @@ pub fn render_intellisense_settings_tab_v2(
                 config.enable_specs,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(0, 5))
             .disabled(child_disabled)
             .motion(motion)
-            .on_toggle(on_specs),
+            .on_toggle(save_cfg_cb(on_update, cfg_specs)),
         )
         .child(
             ToggleRow::new(
@@ -314,9 +654,10 @@ pub fn render_intellisense_settings_tab_v2(
                 config.filter_by_environment,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(1, 5))
             .disabled(child_disabled)
             .motion(motion)
-            .on_toggle(on_env_filter),
+            .on_toggle(save_cfg_cb(on_update, cfg_env_filter)),
         )
         .child(
             ToggleRow::new(
@@ -325,10 +666,11 @@ pub fn render_intellisense_settings_tab_v2(
                 config.enable_live_context,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(2, 5))
             .subtitle(view.msg(IntellisenseKey::SettingsLiveContextDesc))
             .disabled(child_disabled)
             .motion(motion)
-            .on_toggle(on_live_ctx),
+            .on_toggle(save_cfg_cb(on_update, cfg_live_ctx)),
         )
         .child(
             ToggleRow::new(
@@ -337,9 +679,10 @@ pub fn render_intellisense_settings_tab_v2(
                 config.enable_history,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(3, 5))
             .disabled(child_disabled)
             .motion(motion)
-            .on_toggle(on_hist),
+            .on_toggle(save_cfg_cb(on_update, cfg_hist)),
         )
         .child(
             ToggleRow::new(
@@ -348,12 +691,50 @@ pub fn render_intellisense_settings_tab_v2(
                 config.enable_paths,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(4, 5))
             .disabled(child_disabled)
             .motion(motion)
-            .on_toggle(on_paths),
-        );
+            .on_toggle(save_cfg_cb(on_update, cfg_paths)),
+        )
+        .into_any_element()
+}
 
-    let remote_group = SettingsGroup::new(ct)
+fn render_remote_group(
+    config: &IntelliSenseConfigV2,
+    view: &WorkspaceRenderView<'_>,
+    on_update: &SettingsUpdateCallback,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let child_disabled = !config.enabled;
+
+    let mut cfg_remote_paths = config.clone();
+    cfg_remote_paths.enable_remote_paths = !config.enable_remote_paths;
+    let mut cfg_remote_hist = config.clone();
+    cfg_remote_hist.enable_remote_history = !config.enable_remote_history;
+
+    let ttl_options = [5u64, 8, 15, 30];
+    let ttl_items: Vec<SegmentedItem> = ttl_options
+        .iter()
+        .map(|&secs| {
+            let mut next = config.clone();
+            next.remote_path_cache_ttl_secs = secs;
+            let label = view.fmt(IntellisenseKey::remote_path_ttl_seconds(secs));
+            SegmentedItem::new(label).on_select(save_cfg_cb(on_update, next))
+        })
+        .collect();
+    let active_ttl_idx = ttl_options
+        .iter()
+        .position(|&s| s == config.remote_path_cache_ttl_secs)
+        .unwrap_or(1);
+    let remote_ttl_seg =
+        SegmentedControl::new("intellisense-remote-ttl-seg", ttl_items, active_ttl_idx, ct)
+            .size(ControlSize::Sm)
+            .compact()
+            .disabled(child_disabled || !config.enable_remote_paths)
+            .motion(motion);
+
+    SettingsGroup::new(ct)
         .motion(motion)
         .child(
             ToggleRow::new(
@@ -362,9 +743,10 @@ pub fn render_intellisense_settings_tab_v2(
                 config.enable_remote_paths,
                 ct,
             )
+            .group_position(GroupRowPosition::First)
             .disabled(child_disabled)
             .motion(motion)
-            .on_toggle(on_remote_paths),
+            .on_toggle(save_cfg_cb(on_update, cfg_remote_paths)),
         )
         .child(
             SettingRow::new(
@@ -384,13 +766,27 @@ pub fn render_intellisense_settings_tab_v2(
                 config.enable_remote_history,
                 ct,
             )
+            .group_position(GroupRowPosition::Last)
             .subtitle(view.msg(IntellisenseKey::SettingsRemoteHistoryDesc))
             .disabled(child_disabled)
             .motion(motion)
-            .on_toggle(on_remote_hist),
-        );
+            .on_toggle(save_cfg_cb(on_update, cfg_remote_hist)),
+        )
+        .into_any_element()
+}
 
-    let maintenance_actions = div()
+fn render_maintenance_actions(
+    history_count: usize,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let m = view.density();
+    let motion = view.effective_motion();
+    let reload_sink = Rc::clone(sink);
+    let clear_sink = Rc::clone(sink);
+
+    div()
         .w_full()
         .flex()
         .flex_row()
@@ -433,40 +829,7 @@ pub fn render_intellisense_settings_tab_v2(
                     cx,
                 );
             }),
-        );
-
-    div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .flex_col()
-        .gap(section_gap)
-        .child(section(
-            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionGeneral), ct)
-                .icon(IconName::Lightbulb),
-            general_group.into_any_element(),
-        ))
-        .child(section(
-            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionSources), ct)
-                .icon(IconName::Sliders),
-            sources_group.into_any_element(),
-        ))
-        .child(section(
-            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionExternalSpecs), ct)
-                .icon(IconName::Package),
-            external_specs_group,
-        ))
-        .child(section(
-            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionRemote), ct)
-                .icon(IconName::Server),
-            remote_group.into_any_element(),
-        ))
-        .child(section(
-            SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionMaintenance), ct)
-                .icon(IconName::History)
-                .trailing(indexed_label),
-            maintenance_actions.into_any_element(),
-        ))
+        )
         .into_any_element()
 }
 
@@ -941,6 +1304,7 @@ fn render_external_specs_section(
                 config.enable_fig_specs,
                 ct,
             )
+            .group_position(GroupRowPosition::First)
             .subtitle(view.msg(IntellisenseKey::SettingsFigSpecsDesc))
             .disabled(child_disabled || !config.enable_specs)
             .motion(motion)

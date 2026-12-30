@@ -3,8 +3,8 @@ use gpui_kit::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
 };
 use pawsh_components::{
-    Button, ButtonVariant, Chip, ControlSize, SectionHeader, SettingRow, SettingsGroup,
-    TextEditState, TextInput, ToggleRow, Tone,
+    Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, SectionHeader, SettingRow,
+    SettingsGroup, TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_config::{LogConfig, TerminalSettings};
 use pawsh_core::{CoreKey, I18nSnapshot, LogLevel};
@@ -327,6 +327,7 @@ pub(super) fn render_logging_section(
                 log_config.enabled,
                 comp,
             )
+            .group_position(GroupRowPosition::First)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 cb_toggle(

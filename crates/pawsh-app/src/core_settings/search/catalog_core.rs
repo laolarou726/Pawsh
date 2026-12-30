@@ -1,6 +1,6 @@
 use crate::core_settings::{
-    TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS, TAB_WORKSPACE, classify_settings_tab_group,
-    keybindings_tab,
+    TAB_ABOUT, TAB_AI_MCP, TAB_KEYBINDINGS, TAB_PLUGINS, TAB_WORKSPACE,
+    classify_settings_tab_group, keybindings_tab,
 };
 use crate::i18n::{
     AppSettingsKey, classify_plugin_category, localized_plugin_desc, localized_plugin_name,
@@ -47,6 +47,26 @@ pub(super) fn append_core_and_plugin_records(
         ));
     };
 
+    push_ws(
+        out,
+        "language",
+        AppSettingsKey::LanguageSection,
+        AppSettingsKey::LanguageSection,
+        None,
+        &[
+            "english",
+            "中文",
+            "简体中文",
+            "语言",
+            "界面语言",
+            "zh-cn",
+            "locale",
+            "language",
+            "auto",
+            "i18n",
+            "translation",
+        ],
+    );
     push_ws(
         out,
         "ui_scale",
@@ -282,6 +302,21 @@ pub(super) fn append_core_and_plugin_records(
         out,
         "window_modes",
         AppSettingsKey::WorkspaceSectionWindow,
+        AppSettingsKey::WindowCloseBehaviorLabel,
+        None,
+        &[
+            AppSettingsKey::WindowCloseBehaviorConfirm.key(),
+            AppSettingsKey::WindowCloseBehaviorExitNow.key(),
+            "close confirmation",
+            "exit",
+            "关闭确认",
+            "退出确认",
+        ],
+    );
+    push_ws(
+        out,
+        "window_modes",
+        AppSettingsKey::WorkspaceSectionWindow,
         AppSettingsKey::WorkspaceAlwaysOnTopTitle,
         None,
         &["pin window", "always on top", "置顶", "窗口置顶"],
@@ -299,14 +334,6 @@ pub(super) fn append_core_and_plugin_records(
             "托盘",
             "最小化到托盘",
         ],
-    );
-    push_ws(
-        out,
-        "window_modes",
-        AppSettingsKey::WorkspaceSectionWindow,
-        AppSettingsKey::WorkspaceAudioBellTitle,
-        None,
-        &["bell", "audio bell", "beep", "系统响铃", "提示音"],
     );
     push_ws(
         out,
@@ -370,26 +397,97 @@ pub(super) fn append_core_and_plugin_records(
             "禅模式",
         ],
     );
-    push_ws(
-        out,
-        "mcp_server",
-        AppSettingsKey::WorkspaceSectionMcpServer,
-        AppSettingsKey::WorkspaceMcpServerEnabledTitle,
-        Some(AppSettingsKey::WorkspaceMcpServerEnabledDesc),
-        &[
-            "mcp",
-            "mcp server",
-            "pawsh mcp",
-            "ipc",
-            "agent",
-            "claude",
-            "cursor",
-            "list_sessions",
-            "read_scrollback",
-            "send_text",
-            "外部智能体",
-        ],
-    );
+    // Pawsh MCP Server routes to the AI Assistant plugin ("ai" -> "agent_mcp") when active,
+    // or Core's fallback "ai_mcp" ("mcp_server") tab when `pawsh.ai` is disabled / pure-Core.
+    let mcp_kws: Vec<String> = [
+        "mcp",
+        "mcp server",
+        "pawsh mcp",
+        "ipc",
+        "agent",
+        "claude",
+        "cursor",
+        "list_sessions",
+        "read_scrollback",
+        "send_text",
+        "外部智能体",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let plugin_items: Vec<SettingsSearchItem> = ctx.ui_extensions.settings_search_items(ctx.view);
+    if let Some(ai_tab) = ctx
+        .ui_extensions
+        .settings_tabs()
+        .iter()
+        .find(|t| t.id == "ai")
+    {
+        // When `pawsh-plugin-ai` already registers its own Pawsh MCP Server search item under
+        // `("ai", Some("agent_mcp"))`, avoid emitting a second Core duplicate for the same toggle.
+        let ai_plugin_indexes_pawsh_mcp = plugin_items.iter().any(|item| {
+            item.tab_id == "ai"
+                && item.anchor_id.as_deref() == Some("agent_mcp")
+                && (item
+                    .keywords
+                    .iter()
+                    .any(|kw| kw.eq_ignore_ascii_case("pawsh mcp"))
+                    || item.title.to_ascii_lowercase().contains("pawsh_mcp")
+                    || item.title.to_ascii_lowercase().contains("pawsh mcp"))
+        });
+        if !ai_plugin_indexes_pawsh_mcp {
+            let (ai_label, ai_bi) = resolve_bilingual(&ai_tab.label, i18n);
+            let ai_icon = ai_tab
+                .icon_path
+                .as_ref()
+                .map(|p| IconSource::from(p.clone()))
+                .or_else(|| Some(IconSource::from(IconName::Sparkles)));
+            out.push(make_record(
+                SettingsSearchKind::Setting,
+                "ai",
+                &ai_label,
+                ai_icon,
+                Some("agent_mcp"),
+                Some(AppSettingsKey::WorkspaceSectionMcpServer.key()),
+                AppSettingsKey::WorkspaceMcpServerEnabledTitle.key(),
+                Some(AppSettingsKey::WorkspaceMcpServerEnabledDesc.key()),
+                &mcp_kws,
+                &ai_bi,
+                i18n,
+            ));
+        }
+    } else {
+        let ai_mcp_label = i18n.msg(AppSettingsKey::TabAiMcp).into_owned();
+        let ai_mcp_bi = core_tab_bilingual(AppSettingsKey::TabAiMcp);
+        let ai_mcp_icon = Some(IconSource::from(IconName::Sparkles));
+        let mut overview = make_record(
+            SettingsSearchKind::Setting,
+            TAB_AI_MCP,
+            &ai_mcp_label,
+            ai_mcp_icon.clone(),
+            None,
+            Some(AppSettingsKey::PrefsGroupAiAgents.key()),
+            AppSettingsKey::TabAiMcp.key(),
+            Some(AppSettingsKey::TabDescAiMcp.key()),
+            &mcp_kws,
+            &ai_mcp_bi,
+            i18n,
+        );
+        overview.is_tab_overview = true;
+        out.push(overview);
+        out.push(make_record(
+            SettingsSearchKind::Setting,
+            TAB_AI_MCP,
+            &ai_mcp_label,
+            ai_mcp_icon,
+            Some("mcp_server"),
+            Some(AppSettingsKey::WorkspaceSectionMcpServer.key()),
+            AppSettingsKey::WorkspaceMcpServerEnabledTitle.key(),
+            Some(AppSettingsKey::WorkspaceMcpServerEnabledDesc.key()),
+            &mcp_kws,
+            &ai_mcp_bi,
+            i18n,
+        ));
+    }
 
     // 3. Core Built-in: Keybindings tab (overview + every editable shortcut row)
     let kb_tab_label = i18n.msg(AppSettingsKey::TabKeybindings).into_owned();
@@ -715,11 +813,13 @@ pub(super) fn append_core_and_plugin_records(
         .collect();
 
     let mut tab_has_items: FxHashMap<String, bool> = FxHashMap::default();
-    let plugin_items: Vec<SettingsSearchItem> = ctx.ui_extensions.settings_search_items(ctx.view);
 
     for ptab in ctx.ui_extensions.settings_tabs() {
         let (tab_label_display, tab_bilingual) = resolve_bilingual(&ptab.label, i18n);
         let tab_icon = ptab.icon_path.as_ref().map(|p| IconSource::from(p.clone()));
+        let tab_desc = ctx
+            .ui_extensions
+            .settings_tab_description(&ptab.id, ctx.view);
         let group = classify_settings_tab_group(ptab);
         let group_kws = vec![
             ptab.id.clone(),
@@ -730,17 +830,41 @@ pub(super) fn append_core_and_plugin_records(
             SettingsSearchKind::Setting,
             &ptab.id,
             &tab_label_display,
-            tab_icon,
+            tab_icon.clone(),
             None,
             Some(group.i18n_key().key()),
             &ptab.label,
-            None,
+            tab_desc.as_deref(),
             &group_kws,
             &tab_bilingual,
             i18n,
         );
         overview.is_tab_overview = true;
         out.push(overview);
+
+        // Index plugin-contributed macOS-style sub-sections so searching by sub-section title,
+        // description, or keywords drills straight into `SettingsSubSection::Plugin`.
+        for sub in ctx.ui_extensions.settings_sub_sections(&ptab.id, ctx.view) {
+            let sub_icon = sub
+                .icon_path
+                .as_ref()
+                .map(|p| IconSource::from(p.clone()))
+                .or_else(|| tab_icon.clone());
+            let sub_desc = (!sub.description.trim().is_empty()).then_some(sub.description.as_str());
+            out.push(make_record(
+                SettingsSearchKind::Setting,
+                &ptab.id,
+                &tab_label_display,
+                sub_icon,
+                Some(sub.id.as_str()),
+                Some(&ptab.label),
+                &sub.title,
+                sub_desc,
+                &sub.keywords,
+                &tab_bilingual,
+                i18n,
+            ));
+        }
     }
 
     for item in plugin_items {

@@ -60,6 +60,19 @@ impl NotificationsUiPlugin {
             && view.active_popover.is_none()
     }
 
+    fn focused_field_is_active(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if !Self::tab_is_interactive(view) {
+            return false;
+        }
+        let Some(field) = self.inputs.focused else {
+            return false;
+        };
+        match view.active_settings_sub_section {
+            Some(active_sub) => active_sub == field.settings_sub_section(),
+            None => true,
+        }
+    }
+
     fn sync_inputs_from_config(&mut self) {
         let cfg = self.runtime.state.read().config.clone();
         self.inputs.sync_non_secret_from_config(&cfg);
@@ -897,7 +910,7 @@ impl UiPlugin for NotificationsUiPlugin {
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
-        Self::tab_is_interactive(view) && self.inputs.focused.is_some()
+        self.focused_field_is_active(view)
     }
 
     fn on_activate(
@@ -1320,8 +1333,10 @@ impl UiPlugin for NotificationsUiPlugin {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<Vec<HostAction>> {
-        if !Self::tab_is_interactive(view) {
-            self.inputs.focused = None;
+        if !self.focused_field_is_active(view) {
+            if !Self::tab_is_interactive(view) {
+                self.inputs.focused = None;
+            }
             return None;
         }
         let field = self.inputs.focused?;
@@ -1380,7 +1395,7 @@ impl UiPlugin for NotificationsUiPlugin {
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
-        if !Self::tab_is_interactive(view) {
+        if !self.focused_field_is_active(view) {
             return None;
         }
         let field = self.inputs.focused?;
@@ -1398,7 +1413,7 @@ impl UiPlugin for NotificationsUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !Self::tab_is_interactive(view) {
+        if !self.focused_field_is_active(view) {
             return None;
         }
         let field = self.inputs.focused?;
@@ -1419,7 +1434,7 @@ impl UiPlugin for NotificationsUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !Self::tab_is_interactive(view) {
+        if !self.focused_field_is_active(view) {
             return None;
         }
         let field = self.inputs.focused?;
@@ -1464,6 +1479,75 @@ impl UiPlugin for NotificationsUiPlugin {
             icon_path: Some(IconName::Bell.asset_path().to_string()),
             priority: 68,
         }]
+    }
+
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        (tab_id == TAB_NOTIFICATIONS)
+            .then(|| i18n::NotificationsKey::TabDescription.key().to_string())
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<pawsh_plugin_api::SettingsSubSectionDescriptor> {
+        if tab_id != TAB_NOTIFICATIONS {
+            return Vec::new();
+        }
+        let snapshot = self.runtime.state.read().clone();
+        if !snapshot.active {
+            return Vec::new();
+        }
+        settings_tab::build_settings_sub_sections(&snapshot, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_NOTIFICATIONS {
+            return None;
+        }
+        let snapshot = self.runtime.state.read().clone();
+        if !snapshot.active {
+            return None;
+        }
+        Some(settings_tab::render_settings_overview_header(
+            &snapshot, view, sink,
+        ))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_NOTIFICATIONS {
+            return None;
+        }
+        let snapshot = self.runtime.state.read().clone();
+        if !snapshot.active {
+            return None;
+        }
+        settings_tab::render_settings_sub_section(
+            sub_section_id,
+            &snapshot,
+            &self.inputs,
+            view,
+            sink,
+        )
+    }
+
+    fn clear_settings_input_focus(&mut self) {
+        self.inputs.focused = None;
     }
 
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {

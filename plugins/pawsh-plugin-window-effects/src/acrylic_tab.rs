@@ -11,17 +11,25 @@ use crate::state::{
 };
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_core::{BackdropMode, CoreKey, I18nSnapshot, RgbColor, SurfaceStyle};
+use pawsh_plugin_api::{SettingsBadgeTone, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
-    Badge, ButtonVariant, Card, Chip, Divider, IconButton, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingsGroup, Slider, SwatchPill, TextEditState, TextInput, ToggleRow,
+    Badge, ButtonVariant, Card, Chip, Divider, GroupRowPosition, IconButton, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingsGroup, Slider, SwatchPill, TextEditState, TextInput,
+    ToggleRow,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, MotionPolicy, ResolvedTheme,
-    SliderPickHandler, Tone, WorkspaceRenderView, browse_file_input_row, rgb_to_hsla,
+    SliderPickHandler, Tone, WorkspaceRenderView, browse_file_input_row, render_icon, rgb_to_hsla,
 };
 use std::path::PathBuf;
 use std::rc::Rc;
+
+/// Stable sub-section slugs for Preferences -> Acrylic in Sub-Menu mode.
+pub const SUB_BACKDROP: &str = "backdrop";
+pub const SUB_PANES: &str = "panes";
+pub const SUB_WALLPAPER: &str = "wallpaper";
+pub const SUB_SHADERS: &str = "shaders";
 
 /// Text input focus and edit buffers passed from `WindowEffectsUiPlugin` into the Acrylic tab.
 pub struct AcrylicTabInputs<'a> {
@@ -75,8 +83,284 @@ pub fn render_acrylic_tab(
     render_acrylic_tab_with_inputs(config, &inputs, view, sink)
 }
 
+fn backdrop_mode_key(mode: BackdropMode) -> WindowEffectsKey {
+    match mode {
+        BackdropMode::Acrylic => WindowEffectsKey::ModeAcrylic,
+        BackdropMode::Transparent => WindowEffectsKey::ModeTransparent,
+        BackdropMode::Opaque => WindowEffectsKey::ModeOpaque,
+    }
+}
+
+fn wallpaper_status_spec(
+    config: &WindowEffectsConfig,
+    i18n: &I18nSnapshot,
+) -> (SharedString, Tone, SettingsBadgeTone) {
+    let desc = config.background_descriptor(true);
+    if desc.path.is_none() {
+        (
+            i18n.msg_shared(WindowEffectsKey::WallpaperStatusNone),
+            Tone::Neutral,
+            SettingsBadgeTone::Neutral,
+        )
+    } else if desc.file_exists {
+        (
+            i18n.msg_shared(WindowEffectsKey::WallpaperStatusReady),
+            Tone::Success,
+            SettingsBadgeTone::Success,
+        )
+    } else {
+        (
+            i18n.msg_shared(WindowEffectsKey::WallpaperStatusMissing),
+            Tone::Warning,
+            SettingsBadgeTone::Warning,
+        )
+    }
+}
+
+/// Builds the 4 macOS-style sub-menu descriptors for Preferences -> Acrylic.
+pub fn build_settings_sub_sections(
+    config: &WindowEffectsConfig,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<SettingsSubSectionDescriptor> {
+    let i18n = view.i18n.as_ref();
+    let win_pct = round_nonneg_u32(config.window_opacity * 100.0);
+    let backdrop_badge = if config.backdrop_mode == BackdropMode::Opaque {
+        i18n.msg_shared(WindowEffectsKey::ModeOpaque).to_string()
+    } else {
+        format!(
+            "{} · {}%",
+            i18n.msg_shared(backdrop_mode_key(config.backdrop_mode)),
+            win_pct
+        )
+    };
+    let backdrop_tone = if config.backdrop_mode == BackdropMode::Opaque {
+        SettingsBadgeTone::Neutral
+    } else {
+        SettingsBadgeTone::Accent
+    };
+
+    let pad_px = round_nonneg_u32(config.terminal_padding);
+    let panes_badge = view
+        .fmt(WindowEffectsKey::overview_padding_badge(pad_px))
+        .to_string();
+
+    let (wp_label, _, wp_badge_tone) = wallpaper_status_spec(config, i18n);
+
+    let shader_label = i18n
+        .msg_shared(config.shader_preset.message_key())
+        .to_string();
+    let shader_tone = if config.shader_preset.is_active() {
+        SettingsBadgeTone::Accent
+    } else {
+        SettingsBadgeTone::Neutral
+    };
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_BACKDROP,
+            WindowEffectsKey::SubBackdropTitle.key(),
+            WindowEffectsKey::SubBackdropDesc.key(),
+        )
+        .with_icon_path(IconName::Blend.asset_path())
+        .with_badge(backdrop_badge, backdrop_tone)
+        .with_keywords([
+            WindowEffectsKey::SectionBackdrop.key(),
+            WindowEffectsKey::SectionWindowOpacity.key(),
+            WindowEffectsKey::SectionChromeOpacity.key(),
+            WindowEffectsKey::SectionBlurRadius.key(),
+            "acrylic",
+            "vibrancy",
+            "mica",
+            "opacity",
+            "blur",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_PANES,
+            WindowEffectsKey::SubPanesTitle.key(),
+            WindowEffectsKey::SubPanesDesc.key(),
+        )
+        .with_icon_path(IconName::LayoutGrid.asset_path())
+        .with_badge(panes_badge, SettingsBadgeTone::Neutral)
+        .with_keywords([
+            WindowEffectsKey::SectionTerminalPadding.key(),
+            WindowEffectsKey::SectionPaneEffects.key(),
+            WindowEffectsKey::ToggleFocusGlowTitle.key(),
+            WindowEffectsKey::ToggleDimUnfocusedTitle.key(),
+            "padding",
+            "glow",
+            "dim",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_WALLPAPER,
+            WindowEffectsKey::SubWallpaperTitle.key(),
+            WindowEffectsKey::SubWallpaperDesc.key(),
+        )
+        .with_icon_path(IconName::Image.asset_path())
+        .with_badge(wp_label, wp_badge_tone)
+        .with_keywords([
+            WindowEffectsKey::SectionWallpaper.key(),
+            "wallpaper",
+            "background image",
+            "tint",
+            "png",
+            "webp",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_SHADERS,
+            WindowEffectsKey::SubShadersTitle.key(),
+            WindowEffectsKey::SubShadersDesc.key(),
+        )
+        .with_icon_path(IconName::Sparkles.asset_path())
+        .with_badge(shader_label, shader_tone)
+        .with_keywords([
+            WindowEffectsKey::SectionShaders.key(),
+            "crt",
+            "scanline",
+            "bloom",
+            "cursor trail",
+            "shader",
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 status overview card above Acrylic's sub-menu rows.
+pub fn render_settings_overview_header(
+    config: &WindowEffectsConfig,
+    view: &WorkspaceRenderView<'_>,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let m = view.density();
+    let motion = view.effective_motion();
+    let i18n = view.i18n.as_ref();
+
+    let win_pct = round_nonneg_u32(config.window_opacity * 100.0);
+    let chrome_pct = round_nonneg_u32(config.chrome_opacity * 100.0);
+    let blur_px = round_nonneg_u32(config.blur_radius);
+    let (wp_label, wp_tone, _) = wallpaper_status_spec(config, i18n);
+    let shader_label = i18n.msg_shared(config.shader_preset.message_key());
+
+    let top_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .child(render_icon(IconName::Blend, ICON_SM, ct.accent))
+        .child(
+            div()
+                .text_size(ui_rem(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ct.text)
+                .child(i18n.msg_shared(backdrop_mode_key(config.backdrop_mode))),
+        )
+        .child(
+            Badge::new(
+                view.fmt(WindowEffectsKey::overview_opacity_badge(
+                    win_pct, chrome_pct,
+                )),
+                ct,
+            )
+            .tone(if config.backdrop_mode == BackdropMode::Opaque {
+                Tone::Neutral
+            } else {
+                Tone::Accent
+            })
+            .monospace(true)
+            .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(view.fmt(WindowEffectsKey::overview_blur_badge(blur_px)), ct)
+                .tone(if config.backdrop_mode == BackdropMode::Acrylic {
+                    Tone::Accent
+                } else {
+                    Tone::Neutral
+                })
+                .monospace(true)
+                .size(ControlSize::Xs),
+        );
+
+    let badges_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .child(
+            Badge::new(
+                view.fmt(WindowEffectsKey::overview_wallpaper_badge(
+                    wp_label.as_ref(),
+                )),
+                ct,
+            )
+            .tone(wp_tone)
+            .icon(IconName::Image)
+            .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.fmt(WindowEffectsKey::overview_shader_badge(
+                    shader_label.as_ref(),
+                )),
+                ct,
+            )
+            .tone(if config.shader_preset.is_active() {
+                Tone::Accent
+            } else {
+                Tone::Neutral
+            })
+            .icon(IconName::Sparkles)
+            .size(ControlSize::Xs),
+        );
+
+    Card::new(ct)
+        .gap(m.card_pad.min(8.0))
+        .motion(motion)
+        .child(top_row)
+        .child(badges_row)
+        .into_any_element()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AcrylicSectionFilter {
+    All,
+    Backdrop,
+    Panes,
+    Wallpaper,
+    Shaders,
+}
+
+/// Renders a drilled-in macOS-style sub-section of Preferences -> Acrylic.
+pub fn render_acrylic_sub_section(
+    sub_section_id: &str,
+    config: &WindowEffectsConfig,
+    inputs: &AcrylicTabInputs<'_>,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let filter = match sub_section_id {
+        SUB_BACKDROP => AcrylicSectionFilter::Backdrop,
+        SUB_PANES => AcrylicSectionFilter::Panes,
+        SUB_WALLPAPER => AcrylicSectionFilter::Wallpaper,
+        SUB_SHADERS => AcrylicSectionFilter::Shaders,
+        _ => return None,
+    };
+    Some(render_acrylic_sections(filter, config, inputs, view, sink))
+}
+
 /// Renders the `Acrylic` Preferences tab contributed by `pawsh.window_effects`.
 pub fn render_acrylic_tab_with_inputs(
+    config: &WindowEffectsConfig,
+    inputs: &AcrylicTabInputs<'_>,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    render_acrylic_sections(AcrylicSectionFilter::All, config, inputs, view, sink)
+}
+
+fn render_acrylic_sections(
+    filter: AcrylicSectionFilter,
     config: &WindowEffectsConfig,
     inputs: &AcrylicTabInputs<'_>,
     view: &WorkspaceRenderView<'_>,
@@ -181,6 +465,7 @@ pub fn render_acrylic_tab_with_inputs(
                         config.focus_glow,
                         ct,
                     )
+                    .group_position(GroupRowPosition::from_index(0, 2))
                     .motion(motion)
                     .on_toggle(dispatch_msg(
                         sink,
@@ -194,6 +479,7 @@ pub fn render_acrylic_tab_with_inputs(
                         config.dim_unfocused_panes,
                         ct,
                     )
+                    .group_position(GroupRowPosition::from_index(1, 2))
                     .motion(motion)
                     .on_toggle(dispatch_msg(
                         sink,
@@ -202,43 +488,69 @@ pub fn render_acrylic_tab_with_inputs(
                 ),
         );
 
-    // 6. Custom Background Image / Wallpaper section
-    let wallpaper_section = render_wallpaper_section(config, inputs, i18n, theme, motion, sink);
-
-    // 7. Visual Post-Processing / Shader Presets section
-    let shader_section = render_shader_section(config, i18n, theme, motion, sink);
-
-    div()
+    let backdrop_section = div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(14.0))
-        .child(
+        .gap(px(7.0))
+        .child(SectionHeader::new(
+            i18n.msg_shared(WindowEffectsKey::SectionBackdrop),
+            ct,
+        ))
+        .child(mode_segmented);
+
+    match filter {
+        AcrylicSectionFilter::All => {
+            let wallpaper_section =
+                render_wallpaper_section(config, inputs, i18n, theme, motion, sink);
+            let shader_section = render_shader_section(config, i18n, theme, motion, sink);
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(7.0))
-                .child(SectionHeader::new(
-                    i18n.msg_shared(WindowEffectsKey::SectionBackdrop),
-                    ct,
-                ))
-                .child(mode_segmented),
-        )
-        .child(Divider::horizontal(ct))
-        .child(window_opacity_section)
-        .child(chrome_opacity_section)
-        .child(Divider::horizontal(ct))
-        .child(blur_radius_section)
-        .child(Divider::horizontal(ct))
-        .child(padding_section)
-        .child(Divider::horizontal(ct))
-        .child(toggles)
-        .child(Divider::horizontal(ct))
-        .child(wallpaper_section)
-        .child(Divider::horizontal(ct))
-        .child(shader_section)
-        .into_any_element()
+                .gap(px(14.0))
+                .child(backdrop_section)
+                .child(Divider::horizontal(ct))
+                .child(window_opacity_section)
+                .child(chrome_opacity_section)
+                .child(Divider::horizontal(ct))
+                .child(blur_radius_section)
+                .child(Divider::horizontal(ct))
+                .child(padding_section)
+                .child(Divider::horizontal(ct))
+                .child(toggles)
+                .child(Divider::horizontal(ct))
+                .child(wallpaper_section)
+                .child(Divider::horizontal(ct))
+                .child(shader_section)
+                .into_any_element()
+        }
+        AcrylicSectionFilter::Backdrop => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(backdrop_section)
+            .child(Divider::horizontal(ct))
+            .child(window_opacity_section)
+            .child(chrome_opacity_section)
+            .child(Divider::horizontal(ct))
+            .child(blur_radius_section)
+            .into_any_element(),
+        AcrylicSectionFilter::Panes => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(padding_section)
+            .child(Divider::horizontal(ct))
+            .child(toggles)
+            .into_any_element(),
+        AcrylicSectionFilter::Wallpaper => {
+            render_wallpaper_section(config, inputs, i18n, theme, motion, sink)
+        }
+        AcrylicSectionFilter::Shaders => render_shader_section(config, i18n, theme, motion, sink),
+    }
 }
 
 fn render_wallpaper_section(

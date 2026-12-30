@@ -590,13 +590,14 @@ mod full_plugin_suite {
             u.id().as_str() == "pawsh.tabs"
                 && u.settings_tabs().len() == 1
                 && u.settings_tabs()[0].id == "tabs"
-                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Workflow
         }));
         assert!(ui_plugins.iter().any(|u| {
             u.id().as_str() == "pawsh.search"
                 && u.settings_tabs().len() == 1
                 && u.settings_tabs()[0].id == "search"
-                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+                && classify_settings_tab_group(&u.settings_tabs()[0])
+                    == SettingsNavGroup::TerminalTools
         }));
         assert!(ui_plugins.iter().any(|u| {
             u.id().as_str() == "pawsh.minimap"
@@ -609,43 +610,44 @@ mod full_plugin_suite {
             u.id().as_str() == "pawsh.notifications"
                 && u.settings_tabs().len() == 1
                 && u.settings_tabs()[0].id == "notifications"
-                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Workflow
         }));
         assert!(ui_plugins.iter().any(|u| {
             u.id().as_str() == "pawsh.quick_launch"
                 && u.settings_tabs().len() == 1
                 && u.settings_tabs()[0].id == "quick_launch"
-                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Workflow
         }));
         assert!(ui_plugins.iter().any(|u| {
             u.id().as_str() == "pawsh.cloud_sync"
                 && u.settings_tabs().len() == 1
                 && u.settings_tabs()[0].id == "cloud_sync"
-                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Workflow
         }));
         assert!(ui_plugins.iter().any(|u| {
             u.id().as_str() == "pawsh.shortcuts_hud"
                 && u.settings_tabs().len() == 1
                 && u.settings_tabs()[0].id == "shortcuts_hud"
-                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Workflow
         }));
         assert!(ui_plugins.iter().any(|u| {
             u.id().as_str() == "pawsh.triggers"
                 && u.settings_tabs().len() == 1
                 && u.settings_tabs()[0].id == "triggers"
-                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Workflow
         }));
         assert!(ui_plugins.iter().any(|u| {
             u.id().as_str() == "pawsh.recorder"
                 && u.settings_tabs().len() == 1
                 && u.settings_tabs()[0].id == "recorder"
-                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+                && classify_settings_tab_group(&u.settings_tabs()[0])
+                    == SettingsNavGroup::TerminalTools
         }));
         assert!(ui_plugins.iter().any(|u| {
             u.id().as_str() == "pawsh.ai"
                 && u.settings_tabs().len() == 1
                 && u.settings_tabs()[0].id == "ai"
-                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::AiAgents
         }));
         assert!(
             ui_plugins
@@ -666,20 +668,19 @@ mod full_plugin_suite {
                 "missing remote UI plugin {remote_id}"
             );
         }
-        for (plugin_id, tab_slug) in [
-            ("pawsh.mux", "mux"),
-            ("pawsh.vnc", "vnc"),
-            ("pawsh.rdp", "rdp"),
+        for (plugin_id, tab_slug, expected_group) in [
+            ("pawsh.mux", "mux", SettingsNavGroup::TerminalTools),
+            ("pawsh.vnc", "vnc", SettingsNavGroup::ProtocolsSecurity),
+            ("pawsh.rdp", "rdp", SettingsNavGroup::ProtocolsSecurity),
         ] {
             assert!(
                 ui_plugins.iter().any(|u| {
                     u.id().as_str() == plugin_id
                         && u.settings_tabs().len() == 1
                         && u.settings_tabs()[0].id == tab_slug
-                        && classify_settings_tab_group(&u.settings_tabs()[0])
-                            == SettingsNavGroup::Remote
+                        && classify_settings_tab_group(&u.settings_tabs()[0]) == expected_group
                 }),
-                "expected {plugin_id} to contribute Remote settings tab `{tab_slug}`"
+                "expected {plugin_id} to contribute {expected_group:?} settings tab `{tab_slug}`"
             );
         }
         assert!(
@@ -1887,6 +1888,9 @@ mod full_plugin_suite {
                     active_popover: pop_id.as_ref(),
                     settings_open: false,
                     active_settings_tab: None,
+                    active_settings_sub_section: None,
+                    settings_highlight_anchor: None,
+                    mcp_server_enabled: false,
                     reduce_motion: false,
                     commands: &commands,
                     quick_connect: &self.providers,
@@ -2434,6 +2438,9 @@ max_fuel = 1000
                     active_popover: None,
                     settings_open: false,
                     active_settings_tab: None,
+                    active_settings_sub_section: None,
+                    settings_highlight_anchor: None,
+                    mcp_server_enabled: false,
                     reduce_motion: false,
                     commands: self.host.commands(),
                     quick_connect: self.host.quick_connect_providers(),
@@ -2671,6 +2678,9 @@ max_fuel = 1000
             active_popover: None,
             settings_open: false,
             active_settings_tab: None,
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
             reduce_motion: false,
             commands: h.host.commands(),
             quick_connect: h.host.quick_connect_providers(),

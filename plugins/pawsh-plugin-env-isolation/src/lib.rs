@@ -27,7 +27,7 @@ use pawsh_plugin_api::{
     EnvironmentStylePolicy, GuardSeverity, HookFlags, HostAction, HostEvent, PawshPlugin,
     PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
-    SettingsTabDescriptor,
+    SettingsSubSectionDescriptor, SettingsTabDescriptor,
 };
 use pawsh_ui::components::TextEditOutcome;
 use pawsh_ui::{
@@ -553,6 +553,15 @@ impl EnvIsolationUiPlugin {
         }
 
         if key == "left" || key == "right" || key == "home" || key == "end" {
+            if !cfg!(target_os = "macos")
+                && mods.alt
+                && !mods.control
+                && !mods.platform
+                && !mods.shift
+                && key == "left"
+            {
+                return None;
+            }
             let word_mod = if cfg!(target_os = "macos") {
                 mods.alt && !mods.platform && !mods.control
             } else {
@@ -723,6 +732,26 @@ impl EnvIsolationUiPlugin {
         }
         Some(Self::save_and_refresh(&guard.config))
     }
+    /// Returns `(guard_pattern_mounted, rule_editor_mounted)` for the active settings view.
+    fn mounted_input_state(&self, view: &WorkspaceRenderView<'_>) -> (bool, bool) {
+        if view.active_overlay.is_some()
+            || view.active_popover.is_some()
+            || !view.settings_open
+            || view.active_settings_tab != Some(TAB_ENV_ISOLATION)
+        {
+            return (false, false);
+        }
+        let guard = self.shared.read();
+        match view.active_settings_sub_section {
+            None => (
+                guard.guard_pattern_focused && guard.editor.is_none(),
+                guard.editor.is_some(),
+            ),
+            Some(settings_tab::SUB_ENV_GUARD) => (guard.guard_pattern_focused, false),
+            Some(settings_tab::SUB_ENV_RULES) => (false, guard.editor.is_some()),
+            Some(_) => (false, false),
+        }
+    }
 }
 
 impl UiPlugin for EnvIsolationUiPlugin {
@@ -743,15 +772,8 @@ impl UiPlugin for EnvIsolationUiPlugin {
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
-        if view.active_overlay.is_some()
-            || view.active_popover.is_some()
-            || !view.settings_open
-            || view.active_settings_tab != Some(TAB_ENV_ISOLATION)
-        {
-            return false;
-        }
-        let guard = self.shared.read();
-        guard.guard_pattern_focused || guard.editor.is_some()
+        let (guard_active, editor_active) = self.mounted_input_state(view);
+        guard_active || editor_active
     }
 
     fn on_activate(
@@ -814,15 +836,13 @@ impl UiPlugin for EnvIsolationUiPlugin {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<Vec<HostAction>> {
-        if view.active_overlay.is_some() || view.active_popover.is_some() {
-            return None;
-        }
-        if !view.settings_open || view.active_settings_tab != Some(TAB_ENV_ISOLATION) {
+        let (guard_active, editor_active) = self.mounted_input_state(view);
+        if !guard_active && !editor_active {
             return None;
         }
         {
             let mut guard = self.shared.write();
-            if guard.guard_pattern_focused && guard.editor.is_none() {
+            if guard_active {
                 match guard
                     .guard_pattern_input
                     .handle_keystroke(keystroke, cx, false)
@@ -832,7 +852,7 @@ impl UiPlugin for EnvIsolationUiPlugin {
                     }
                     TextEditOutcome::Ignored => {}
                 }
-            } else if let Some(ed) = guard.editor.as_mut() {
+            } else if editor_active && let Some(ed) = guard.editor.as_mut() {
                 match ed.active_edit_mut().handle_keystroke(keystroke, cx, false) {
                     TextEditOutcome::TextChanged => {
                         let snapshot = ed.clone();
@@ -857,15 +877,12 @@ impl UiPlugin for EnvIsolationUiPlugin {
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
-        if view.active_overlay.is_some()
-            || view.active_popover.is_some()
-            || !view.settings_open
-            || view.active_settings_tab != Some(TAB_ENV_ISOLATION)
-        {
+        let (guard_active, editor_active) = self.mounted_input_state(view);
+        if !guard_active && !editor_active {
             return None;
         }
         let guard = self.shared.read();
-        if guard.guard_pattern_focused && guard.editor.is_none() {
+        if guard_active {
             return Some(FormKeyDispatch::handle_copy(
                 &guard.guard_pattern_input,
                 false,
@@ -880,7 +897,8 @@ impl UiPlugin for EnvIsolationUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if view.active_overlay.is_some() || view.active_popover.is_some() {
+        let (guard_active, editor_active) = self.mounted_input_state(view);
+        if !guard_active && !editor_active {
             return None;
         }
         self.process_paste(text, view.settings_open, view.active_settings_tab)
@@ -891,7 +909,8 @@ impl UiPlugin for EnvIsolationUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if view.active_overlay.is_some() || view.active_popover.is_some() {
+        let (guard_active, editor_active) = self.mounted_input_state(view);
+        if !guard_active && !editor_active {
             return None;
         }
         self.process_text_input(text, view.settings_open, view.active_settings_tab)
@@ -907,10 +926,79 @@ impl UiPlugin for EnvIsolationUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        if tab_id == TAB_ENV_ISOLATION {
+            Some(i18n::EnvIsolationKey::SettingsTabDesc.key().to_string())
+        } else {
+            None
+        }
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_ENV_ISOLATION {
+            return Vec::new();
+        }
+        let snapshot = self.shared.read().clone();
+        settings_tab::build_env_sub_sections(&snapshot, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_ENV_ISOLATION {
+            return None;
+        }
+        let snapshot = self.shared.read().clone();
+        Some(settings_tab::render_env_overview_header(
+            &snapshot, view, sink,
+        ))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_ENV_ISOLATION {
+            return None;
+        }
+        let snapshot = self.shared.read().clone();
+        Some(settings_tab::render_settings_sub_section(
+            &snapshot,
+            sub_section_id,
+            view,
+            sink,
+        ))
+    }
+
+    fn clear_settings_input_focus(&mut self) {
+        let mut guard = self.shared.write();
+        guard.guard_pattern_focused = false;
+        if let Some(ed) = guard.editor.take()
+            && let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == ed.rule_id)
+        {
+            ed.apply_to_rule(rule);
+        }
+    }
+
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         use i18n::EnvIsolationKey as K;
         let mut items = vec![
             SettingsSearchItem::new(TAB_ENV_ISOLATION, K::SettingsEnabledTitle.key())
+                .with_anchor(settings_tab::SUB_ENV_VISUAL)
                 .with_section(K::SettingsSectionVisuals.key())
                 .with_keywords([
                     K::SettingsTitlebarTintTitle.key(),
@@ -929,10 +1017,13 @@ impl UiPlugin for EnvIsolationUiPlugin {
                     "auto theme",
                 ]),
             SettingsSearchItem::new(TAB_ENV_ISOLATION, K::SettingsDetectNestedRemoteTitle.key())
+                .with_anchor(settings_tab::SUB_ENV_VISUAL)
                 .with_section(K::SettingsSectionVisuals.key()),
             SettingsSearchItem::new(TAB_ENV_ISOLATION, K::SettingsSectionRules.key())
+                .with_anchor(settings_tab::SUB_ENV_RULES)
                 .with_keywords([K::SettingsAddRule.key(), K::SettingsResetPresets.key()]),
             SettingsSearchItem::new(TAB_ENV_ISOLATION, K::SettingsGuardEnabledTitle.key())
+                .with_anchor(settings_tab::SUB_ENV_GUARD)
                 .with_section(K::SettingsSectionGuard.key())
                 .with_keywords([
                     K::SettingsGuardEnvsLabel.key(),
@@ -949,6 +1040,7 @@ impl UiPlugin for EnvIsolationUiPlugin {
             for rule in &st.config.rules {
                 items.push(
                     SettingsSearchItem::new(TAB_ENV_ISOLATION, rule.name.clone())
+                        .with_anchor(settings_tab::SUB_ENV_RULES)
                         .with_section(K::SettingsSectionRules.key())
                         .with_keywords(rule.tag_aliases.iter().cloned())
                         .with_keywords(rule.host_patterns.iter().cloned()),
@@ -957,6 +1049,7 @@ impl UiPlugin for EnvIsolationUiPlugin {
             for guard in &st.config.command_guard.rules {
                 items.push(
                     SettingsSearchItem::new(TAB_ENV_ISOLATION, guard.pattern.clone())
+                        .with_anchor(settings_tab::SUB_ENV_GUARD)
                         .with_section(K::SettingsSectionGuard.key()),
                 );
             }
@@ -1736,5 +1829,117 @@ enable_titlebar_tint = true
         // Hot-disabling the plugin immediately clears resolved style (reverting open panes).
         host.deactivate_plugin(&id).unwrap();
         assert!(ui.resolve_environment_style(&prod_target).is_none());
+    }
+
+    #[test]
+    fn env_isolation_sub_menus_anchors_and_focus_gating_work() {
+        use gpui_kit::{px, size};
+        use pawsh_core::{I18nRegistry, TabId, ThemeTone, WindowId};
+        use pawsh_plugin_api::{CommandRegistry, ServiceRegistry};
+        use pawsh_ui::{
+            ActiveSessionsDisplay, ChromeLayoutState, MotionPolicy, ResolvedTheme,
+            TerminalSettings, host_action_sink,
+        };
+
+        let shared = Arc::new(RwLock::new(EnvIsolationState::default()));
+        shared.write().activate_with(None);
+        let mut ui = EnvIsolationUiPlugin {
+            shared: Arc::clone(&shared),
+        };
+
+        let theme = ResolvedTheme::core_default();
+        let motion = MotionPolicy::instant();
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
+        let i18n = reg.snapshot();
+        let terminal_settings = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let sink = host_action_sink(|_, _, _| {});
+
+        let make_view = |sub: Option<&'static str>| WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_ENV_ISOLATION),
+            active_settings_sub_section: sub,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let overview = make_view(None);
+        assert!(
+            ui.settings_tab_description(TAB_ENV_ISOLATION, &overview)
+                .is_some()
+        );
+        let subs = ui.settings_sub_sections(TAB_ENV_ISOLATION, &overview);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["visual", "guard", "rules"]);
+        assert!(
+            ui.render_settings_overview_header(TAB_ENV_ISOLATION, &overview, &sink)
+                .is_some()
+        );
+        assert!(
+            ui.render_settings_tab(TAB_ENV_ISOLATION, &overview, &sink)
+                .is_some()
+        );
+        for id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_ENV_ISOLATION, id, &overview, &sink)
+                    .is_some()
+            );
+        }
+        for item in ui.settings_search_items(&overview) {
+            assert!(
+                item.anchor_id.as_deref().is_some_and(|a| ids.contains(&a)),
+                "search item {} must target a valid sub-section anchor",
+                item.title
+            );
+        }
+
+        // Unfocused overview does not capture input.
+        assert!(!ui.wants_input(&overview));
+
+        // Guard input only captures in guard sub-section, never visual or rules.
+        shared.write().guard_pattern_focused = true;
+        assert!(ui.wants_input(&make_view(Some("guard"))));
+        assert!(!ui.wants_input(&make_view(Some("visual"))));
+        assert!(!ui.wants_input(&make_view(Some("rules"))));
+
+        // clear_settings_input_focus clears both guard focus and open rule editor.
+        let rule_id = shared.read().config.rules[0].id.clone();
+        ui.process_message(EnvIsolationMessage::StartEditRule(rule_id));
+        assert!(shared.read().editor.is_some());
+        assert!(ui.wants_input(&make_view(Some("rules"))));
+        assert!(!ui.wants_input(&make_view(Some("visual"))));
+        ui.clear_settings_input_focus();
+        assert!(!shared.read().guard_pattern_focused);
+        assert!(shared.read().editor.is_none());
+        assert!(!ui.wants_input(&overview));
     }
 }

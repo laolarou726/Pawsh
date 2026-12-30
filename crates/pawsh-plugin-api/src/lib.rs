@@ -26,10 +26,10 @@ pub use commands::{
 pub use events::{
     CliFlagSpec, CommandExecutionContext, CommandInterceptDecision, GuardSeverity, HostAction,
     HostEvent, MAX_TERMINAL_LINE_EVENT_BYTES, NotificationUrgency, OverlayId, PluginActions,
-    SessionCwdUpdate, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
-    TerminalInputKind, TerminalLineEvent, TerminalNotificationPayload, TerminalNotificationSource,
-    TerminalProgressState, TerminalProgressUpdate, TerminalRawChunkEvent, TitlebarButtonDescriptor,
-    TitlebarSlot,
+    SessionCwdUpdate, SettingsBadgeTone, SettingsSearchItem, SettingsSubSectionDescriptor,
+    SettingsTabDescriptor, StatusAlign, TerminalBarDock, TerminalInputKind, TerminalLineEvent,
+    TerminalNotificationPayload, TerminalNotificationSource, TerminalProgressState,
+    TerminalProgressUpdate, TerminalRawChunkEvent, TitlebarButtonDescriptor, TitlebarSlot,
 };
 pub use hooks::{ActiveHookMask, HookFlags};
 pub use host::PluginHost;

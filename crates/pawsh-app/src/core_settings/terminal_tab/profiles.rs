@@ -4,17 +4,16 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div,
 };
 use pawsh_components::{
-    Badge, Button, ButtonVariant, ControlSize, IconButton, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingRow, SettingsGroup, TextEditState, TextInput, Tone,
+    Badge, Button, ButtonVariant, ControlSize, GroupRowPosition, IconButton, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextEditState, TextInput, Tone,
 };
 use pawsh_config::{NewSessionWorkingDirMode, TerminalSettings};
 use pawsh_core::{CoreKey, I18nSnapshot};
-use pawsh_motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
+use pawsh_motion::{MotionPolicy, MotionTokens, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
-use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
-use pawsh_ui::ui_rem;
+use pawsh_ui::{I18nUiExt, WhenExt, ui_rem};
 
 use super::{CoreTerminalAction, CoreTerminalCallback, CoreTerminalUiState};
 
@@ -65,6 +64,15 @@ pub(super) fn render_default_profile_section(
         .flex()
         .flex_col();
 
+    let hover_animated = motion.enabled
+        && motion.control_transitions
+        && !motion
+            .scale_duration(MotionTokens::DEFAULT.hover_enter)
+            .is_zero();
+    let inner_r = GroupRowPosition::inner_radius_for_scale(comp.radius_md, comp.ui_scale, 1.0);
+    let total_rows = 1 + catalog.profiles.len().max(1);
+    let auto_pos = GroupRowPosition::from_index(0, total_rows);
+
     let is_auto = terminal.default_profile.is_none();
     let cb_auto = on_action.clone();
     let accent_hover_bg = comp.accent_subtle_hover();
@@ -87,18 +95,23 @@ pub(super) fn render_default_profile_section(
         true,
         motion,
         move |hover_t| {
-            div()
-                .id("profile-default-auto")
-                .w_full()
-                .min_h(ui_rem(34.0))
-                .px(ui_rem(9.0))
-                .py(ui_rem(6.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(8.0))
-                .bg(lerp_hsla(auto_base_bg, auto_hover_bg, hover_t))
-                .cursor_pointer()
+            auto_pos
+                .apply_corners(
+                    div()
+                        .id("profile-default-auto")
+                        .w_full()
+                        .min_h(ui_rem(34.0))
+                        .px(ui_rem(9.0))
+                        .py(ui_rem(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(ui_rem(8.0))
+                        .bg(lerp_hsla(auto_base_bg, auto_hover_bg, hover_t))
+                        .when(!hover_animated, |d| d.hover(move |s| s.bg(auto_hover_bg)))
+                        .cursor_pointer(),
+                    inner_r,
+                )
                 .on_click(move |_, window, cx| {
                     cb_auto(CoreTerminalAction::SetDefaultProfile(None), window, cx);
                 })
@@ -156,6 +169,7 @@ pub(super) fn render_default_profile_section(
         );
     } else {
         for (idx, profile) in catalog.profiles.iter().enumerate() {
+            let row_pos = GroupRowPosition::from_index(idx + 1, total_rows);
             let selected = terminal
                 .default_profile
                 .as_deref()
@@ -257,19 +271,24 @@ pub(super) fn render_default_profile_section(
 
                     let cb_edit = cb_customize.clone();
                     let edit_pid = pid_customize.clone();
-                    div()
-                        .id(("profile-default-row", idx))
-                        .w_full()
-                        .min_h(ui_rem(34.0))
-                        .px(ui_rem(9.0))
-                        .py(ui_rem(6.0))
-                        .border_t_1()
-                        .border_color(divider_hairline)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(ui_rem(6.0))
-                        .bg(lerp_hsla(row_base_bg, row_hover_bg, hover_t))
+                    row_pos
+                        .apply_corners(
+                            div()
+                                .id(("profile-default-row", idx))
+                                .w_full()
+                                .min_h(ui_rem(34.0))
+                                .px(ui_rem(9.0))
+                                .py(ui_rem(6.0))
+                                .border_t_1()
+                                .border_color(divider_hairline)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(ui_rem(6.0))
+                                .bg(lerp_hsla(row_base_bg, row_hover_bg, hover_t))
+                                .when(!hover_animated, |d| d.hover(move |s| s.bg(row_hover_bg))),
+                            inner_r,
+                        )
                         .child(left_cluster)
                         .child(
                             div()

@@ -2,7 +2,8 @@
 //!
 //! Design & security invariants:
 //! - **Disabled by default** (`enabled: false`): unless the user explicitly enables
-//!   **Preferences -> Workspace & Window -> MCP Server**, EVERY `pawsh mcp` tool call is
+//!   **Preferences -> AI & Agents** (under **AI Assistant -> Agent Mode & MCP**, or the Core
+//!   **AI & MCP** fallback tab), EVERY `pawsh mcp` tool call is
 //!   rejected immediately with `IpcErrorCode::Disabled` without popping any modal.
 //! - **Zero plugin crate coupling**: lives purely in Core `pawsh-app` and builds cleanly with
 //!   `--no-default-features`.
@@ -47,7 +48,7 @@ const fn default_approval_timeout_secs() -> u64 {
 /// Opt-in configuration for Pawsh's local IPC-backed MCP server (`pawsh mcp`).
 ///
 /// Defaults to `enabled: false` so external MCP clients cannot query or control Pawsh until
-/// the user explicitly opts in via **Preferences -> Workspace & Window**.
+/// the user explicitly opts in via **Preferences -> AI & Agents**.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PawshMcpServerConfig {

@@ -14,11 +14,11 @@ core-subtitle-plugins =
 # Preferences navigation rail groups & built-in tabs
 core-prefs-group-general = GENERAL
 core-prefs-group-appearance = APPEARANCE
+core-prefs-group-ai_agents = AI & AGENTS
 core-prefs-group-tools = TERMINAL TOOLS
 core-prefs-group-workflow = WORKFLOW & SYNC
 core-prefs-group-ssh_transfers = SSH & TRANSFERS
 core-prefs-group-protocols = PROTOCOLS & SECURITY
-core-prefs-group-remote = REMOTE & SECURITY
 core-prefs-group-extensions = EXTENSIONS
 core-prefs-nav-expand_group = Expand group
 core-prefs-nav-collapse_group = Collapse group
@@ -29,11 +29,6 @@ core-prefs-layout-flat_tip = Show all sections of a category stacked in one scro
 core-prefs-layout-sub_menu_tip = Browse categories via a macOS-style secondary sub-menu before drilling into a topic
 core-prefs-submenu-back_tip = Back to { $category }
 core-prefs-submenu-hint = Choose a topic above to configure its settings, or switch to Flat view in the header to see all sections together.
-core-prefs-submenu-sections_count =
-    { $count ->
-        [one] { $count } section
-       *[other] { $count } sections
-    }
 core-prefs-submenu-status_on = On
 core-prefs-submenu-status_off = Off
 core-prefs-submenu-installed_count =
@@ -42,45 +37,78 @@ core-prefs-submenu-installed_count =
        *[other] { $count } installed
     }
 core-tab-about = About
+core-tab-ai_mcp = AI & MCP
 core-tab-keybindings = Keybindings
 core-tab-workspace = Workspace & Window
-core-tab-desc-terminal = Language, profiles, fonts, cursor, input, command history, and logs
+core-tab-desc-terminal = Profiles, shell integration, fonts, cursor, input, bell, command history, and logs
 core-tab-desc-keybindings = Search, record, unbind, and resolve shortcut conflicts
-core-tab-desc-workspace = UI scaling, titlebar, window behavior, sessions, Quake visor, and MCP
+core-tab-desc-workspace = Language, UI scaling, titlebar, window behavior, close confirmation, sessions, and Quake visor
 core-tab-desc-plugins = Enable built-in features or install external WASM & Lua extensions
 core-tab-desc-about = Version info, updates, release notes, and settings backup or reset
+core-tab-desc-ai_mcp = Local Pawsh MCP server bridge for external AI clients and coding agents
+core-ai_mcp-fallback_notice = The built-in AI Assistant plugin is currently inactive. You can still control the local Pawsh MCP server bridge here so external AI tools can connect with approval.
 
 # In-page sub-category filters for multi-section built-in tabs
 core-term-cat-all = All
 core-term-cat-general = General & Shell
-core-term-cat-general_desc = Interface language, default shell profile, starting folder, and shell integration
+core-term-cat-general_desc = Default shell profile, starting working folder, and automatic shell integration
 core-term-cat-display = Fonts & Cursor
-core-term-cat-display_desc = Font fallback chain, size, line height, OpenType ligatures, cursor, and output timestamps
+core-term-cat-display_desc = Font fallback chain, size, line height, OpenType ligatures, cursor, and output display
 core-term-cat-input = Input & Bell
 core-term-cat-input_desc = Keyboard, mouse & clipboard actions, multi-line paste safety, and visual or audio bell
 core-term-cat-history = History & Emulation
 core-term-cat-history_desc = Scrollback buffer size, command history & ghost text, TERM emulation, and contrast
 core-term-cat-system = System & Logs
-core-term-cat-system_desc = Close confirmation, session title, file logging directory, setup wizard, and backup shortcut
+core-term-cat-system_desc = Session title, file logging directory, setup wizard, and backup shortcut
 core-ws-cat-all = All
 core-ws-cat-interface = Interface & Chrome
-core-ws-cat-interface_desc = Overall UI scaling, interface density, preferences layout, titlebar buttons, and panel docks
+core-ws-cat-interface_desc = Interface language, UI scaling, density, preferences layout, titlebar buttons, and panel docks
 core-ws-cat-window = Window & Sessions
-core-ws-cat-window_desc = Session & scrollback restore, startup window size, tab location, always-on-top, and tray
+core-ws-cat-window_desc = Session & scrollback restore, startup window size, close confirmation, tab location, always-on-top, and tray
 core-ws-cat-quake = Quake Visor
 core-ws-cat-quake_desc = Quake drop-down visor edge, dimensions, monitor target, blur auto-hide, and layout presets
-core-ws-cat-integrations = Integrations
-core-ws-cat-integrations_desc = Local Pawsh MCP server bridge for external AI clients and agents
 core-ws-quake-disabled_hint = Enable Quake Drop-Down above to configure visor options.
 core-plugins-sub-builtin_desc = Enable, disable, and filter Pawsh's built-in modules for appearance, workflow, and remote transports
 core-plugins-sub-external_desc = Install, update, and manage external WASM & Lua extensions, catalogs, and capabilities
 core-about-cat-all = All
-core-about-cat-updates = Updates & Notes
-core-about-cat-updates_desc = Current version, GitHub Releases updates, What's New release notes, and check schedule
+core-about-cat-updates = Updates & Release Notes
+core-about-cat-updates_desc = Release notes, update channel, automatic check schedule, and skipped version settings
 core-about-cat-backup = Backup & Reset
 core-about-cat-backup_desc = Export or import portable settings bundles (.zip) with diff preview, or reset all settings
 core-about-cat-info = Build & Links
-core-about-cat-info_desc = Build target, distribution format, active plugin summary, MIT license, and project links
+
+# Sub-menu Level-1 overview summaries & live row badges
+core-term-overview-profile = Profile
+core-term-overview-font = Font
+core-term-overview-scrollback = Scrollback
+core-term-overview-shell = Shell Integration
+core-term-badge-bell_off = Bell Off
+core-term-badge-bell_visual = Visual Bell
+core-term-badge-bell_sound = Audio Bell
+core-term-badge-bell_both = Visual + Audio
+core-term-badge-paste_guard = Paste Guard
+core-term-badge-log_off = Logs Off
+core-term-badge-scrollback_k = { $lines } lines
+core-term-badge-shell_prefix = Shell: { $mode }
+core-ws-overview-scale = Scale & Density
+core-ws-overview-restore = Session Restore
+core-ws-overview-quake = Quake Visor
+core-ws-overview-language = Language
+core-ws-badge-restore_on = Restore On
+core-ws-badge-restore_off = Restore Off
+core-plugins-overview-builtin = Built-in Modules
+core-plugins-overview-external = External Extensions
+core-plugins-overview-faulted =
+    { $count ->
+        [one] { $count } faulted
+       *[other] { $count } faulted
+    }
+core-plugins-overview-core_only = Core Only
+core-about-channel_label = Update Channel
+core-about-channel_auto = { $channel } · Auto
+core-about-channel_manual = { $channel } · Manual
+core-about-schema_badge = Schema v{ $version }
+core-about-release_date = Released { $date }
 
 # Generic settings action
 core-action-apply = Apply
@@ -190,6 +218,7 @@ core-cursor-shape-beam = Beam
 core-cursor-shape-underline = Underline
 core-cursor-blink_section = Blink Style
 core-cursor-blink_rate_section = Blink Rate
+core-output_display-section = OUTPUT DISPLAY
 
 # Terminal behavior toggles
 core-toggle-bold_as_bright = Bold as Bright
@@ -258,7 +287,7 @@ core-audio_bell-custom_file = Custom Sound File
 core-audio_bell-path_placeholder = /path/to/bell.wav
 
 # Window settings
-core-window-section = WINDOW & SESSION TITLE
+core-window-section = SESSION TITLE
 core-window-close_behavior_label = On Close with Active Sessions
 core-window-close_behavior-confirm = Ask for Confirmation
 core-window-close_behavior-exit_now = Exit Immediately
@@ -483,14 +512,13 @@ core-workspace-startup_size-memorized = Memorized: { $width } × { $height } px
 core-workspace-startup_size-memorized_max = Memorized: { $width } × { $height } px (Maximized)
 core-workspace-startup_size-not_memorized = Memorizes automatically when you resize the window
 core-workspace-startup_size-current = Current window: { $width } × { $height } px
-core-workspace-section-window = WINDOW MODES & AUDIO
+core-workspace-section-window = WINDOW MODES
 core-workspace-active_sessions_display-title = Active Sessions Location
 core-workspace-active_sessions_display-top_tab = Top Tab Bar
 core-workspace-active_sessions_display-left_list = Left Sidebar
 core-workspace-active_sessions_display-both = Both
 core-workspace-always_on_top-title = Always on Top
 core-workspace-minimize_to_tray-title = Minimize to System Tray
-core-workspace-audio_bell-title = Terminal Audio Bell
 core-workspace-section-quake = QUAKE DROP-DOWN WINDOW
 core-workspace-quake-enabled-title = Enable Quake Drop-Down
 core-workspace-quake-enabled-subtitle = Toggle with Ctrl+`

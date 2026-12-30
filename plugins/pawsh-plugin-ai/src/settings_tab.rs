@@ -20,11 +20,13 @@ use gpui_kit::{
     AnyElement, FontWeight, IntoElement, ListSizingBehavior, ParentElement, SharedString, Styled,
     div,
 };
-use pawsh_plugin_api::PluginActions;
+use pawsh_plugin_api::{
+    HostAction, PluginActions, SettingsBadgeTone, SettingsSubSectionDescriptor,
+};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Divider,
-    IconButton, NumericStepper, SecretInput, SectionHeader, SettingsGroup, Slider,
-    SliderPickHandler, TextInput, ToggleRow, Tone, VirtualList,
+    GroupRowPosition, IconButton, NumericStepper, SecretInput, SectionHeader, SettingsGroup,
+    Slider, SliderPickHandler, TextInput, ToggleRow, Tone, VirtualList,
 };
 use pawsh_ui::{
     DensityMetrics, FormField, HostActionSink, ICON_SM, IconName, MotionPolicy,
@@ -33,6 +35,12 @@ use pawsh_ui::{
 use std::rc::Rc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+/// Stable sub-section slugs for Preferences -> AI Assistant in Sub-Menu mode.
+pub const SUB_PROVIDER: &str = "provider";
+pub const SUB_LIMITS_PRICING: &str = "limits_pricing";
+pub const SUB_SAFETY: &str = "safety";
+pub const SUB_AGENT_MCP: &str = "agent_mcp";
 
 /// Snapshot captured outside locks before building Preferences GPUI elements.
 pub struct AiSettingsSnapshot {
@@ -97,7 +105,166 @@ fn settings_section(header: impl IntoElement, body: impl IntoElement) -> AnyElem
         .into_any_element()
 }
 
-pub fn render_settings_tab(
+fn key_status_badge_spec(
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+) -> (SharedString, Tone, SettingsBadgeTone) {
+    let provider = snap.config.provider;
+    if !provider.supports_api_key() {
+        (
+            view.msg(AiKey::KeychainNotRequired),
+            Tone::Success,
+            SettingsBadgeTone::Success,
+        )
+    } else if snap.has_stored_key {
+        (
+            view.msg(AiKey::KeychainStored),
+            Tone::Success,
+            SettingsBadgeTone::Success,
+        )
+    } else if provider.requires_api_key() {
+        (
+            view.msg(AiKey::KeychainMissing),
+            Tone::Warning,
+            SettingsBadgeTone::Warning,
+        )
+    } else {
+        (
+            view.msg(AiKey::KeychainMissing),
+            Tone::Neutral,
+            SettingsBadgeTone::Neutral,
+        )
+    }
+}
+
+/// Builds the 4 macOS-style sub-menu descriptors for Preferences -> AI Assistant.
+pub fn build_settings_sub_sections(
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<SettingsSubSectionDescriptor> {
+    let cfg = &snap.config;
+    let provider = cfg.provider;
+    let profile = cfg.active_profile();
+    let (_, _, key_badge_tone) = key_status_badge_spec(snap, view);
+    let provider_badge = format!(
+        "{} · {}",
+        view.msg(provider.key()),
+        if profile.model.trim().is_empty() {
+            provider.default_model()
+        } else {
+            profile.model.trim()
+        }
+    );
+
+    let limits_badge = view
+        .fmt(AiKey::overview_limits_badge(profile.max_tokens))
+        .to_string();
+
+    let custom_rules = cfg.redaction_denylist.len() + cfg.redaction_allowlist.len();
+    let safety_badge = view
+        .fmt(AiKey::overview_safety_badge(custom_rules))
+        .to_string();
+    let safety_tone = if custom_rules > 0 {
+        SettingsBadgeTone::Accent
+    } else {
+        SettingsBadgeTone::Neutral
+    };
+
+    let enabled_mcp = cfg.mcp_servers.iter().filter(|s| s.enabled).count();
+    let total_mcp = cfg.mcp_servers.len();
+    let (agent_badge, agent_tone) = if view.mcp_server_enabled {
+        (
+            view.msg(AiKey::OverviewPawshMcpOn).to_string(),
+            SettingsBadgeTone::Success,
+        )
+    } else if enabled_mcp > 0 {
+        (
+            view.fmt(AiKey::overview_mcp_clients(enabled_mcp, total_mcp))
+                .to_string(),
+            SettingsBadgeTone::Success,
+        )
+    } else {
+        (
+            view.fmt(AiKey::overview_agent_limits(
+                cfg.max_agent_steps,
+                cfg.effective_max_agent_timeout_secs(),
+            ))
+            .to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    };
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_PROVIDER,
+            AiKey::SubProviderTitle.key(),
+            AiKey::SubProviderDesc.key(),
+        )
+        .with_icon_path(IconName::Key.asset_path())
+        .with_badge(provider_badge, key_badge_tone)
+        .with_keywords([
+            AiKey::SectionProvider.key(),
+            AiKey::SectionCredentials.key(),
+            "openai",
+            "anthropic",
+            "gemini",
+            "ollama",
+            "api key",
+            "model",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_LIMITS_PRICING,
+            AiKey::SubLimitsPricingTitle.key(),
+            AiKey::SubLimitsPricingDesc.key(),
+        )
+        .with_icon_path(IconName::Sliders.asset_path())
+        .with_badge(limits_badge, SettingsBadgeTone::Neutral)
+        .with_keywords([
+            AiKey::SectionLimits.key(),
+            AiKey::SectionPricing.key(),
+            "tokens",
+            "temperature",
+            "pricing",
+            "retries",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_SAFETY,
+            AiKey::SubSafetyTitle.key(),
+            AiKey::SubSafetyDesc.key(),
+        )
+        .with_icon_path(IconName::ShieldCheck.asset_path())
+        .with_badge(safety_badge, safety_tone)
+        .with_keywords([
+            AiKey::SectionContext.key(),
+            AiKey::SectionRedaction.key(),
+            "redaction",
+            "denylist",
+            "allowlist",
+            "biometric",
+            "http",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_AGENT_MCP,
+            AiKey::SubAgentMcpTitle.key(),
+            AiKey::SubAgentMcpDesc.key(),
+        )
+        .with_icon_path(IconName::Plug.asset_path())
+        .with_badge(agent_badge, agent_tone)
+        .with_keywords([
+            AiAgentKey::SectionAgent.key(),
+            AiAgentKey::SectionPawshMcpServer.key(),
+            AiAgentKey::SectionMcp.key(),
+            "pawsh mcp",
+            "mcp server",
+            "claude",
+            "cursor",
+            "agent",
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 status overview card above the AI Assistant sub-menu rows.
+pub fn render_settings_overview_header(
     snap: &AiSettingsSnapshot,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -107,6 +274,7 @@ pub fn render_settings_tab(
     let motion = view.effective_motion();
     let cfg = &snap.config;
     let provider = cfg.provider;
+    let profile = cfg.active_profile();
     let shortcut = platform_ai_shortcut();
     let muted_color = if ct.high_contrast {
         ct.text
@@ -114,28 +282,186 @@ pub fn render_settings_tab(
         ct.text_muted
     };
 
+    let model_display = if profile.model.trim().is_empty() {
+        provider.default_model()
+    } else {
+        profile.model.trim()
+    };
+    let base_url_display = if profile.base_url.trim().is_empty() {
+        provider.default_base_url()
+    } else {
+        profile.base_url.trim()
+    };
+
+    let (key_badge_label, key_badge_tone, _) = key_status_badge_spec(snap, view);
+    let enabled_mcp = cfg.mcp_servers.iter().filter(|s| s.enabled).count();
+    let total_mcp = cfg.mcp_servers.len();
+
+    let open_assistant_btn = Button::new(
+        "ai-overview-open-assistant",
+        view.msg(AiKey::ActionOpenAssistant),
+        ct,
+    )
+    .variant(ButtonVariant::Subtle)
+    .size(ControlSize::Xs)
+    .icon(IconName::SquareTerminal)
+    .tooltip_with_shortcut(view.msg(AiKey::TooltipToggleAssistant), shortcut)
+    .motion(motion)
+    .on_click(dispatch(
+        sink,
+        AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand),
+    ));
+
+    let header_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .gap(ui_rem(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(ui_rem(6.0))
+                .child(render_icon(IconName::Sparkles, ICON_SM, ct.accent))
+                .child(
+                    div()
+                        .min_w(ui_rem(0.0))
+                        .text_size(ui_rem(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text)
+                        .truncate()
+                        .child(format!("{} · {}", view.msg(provider.key()), model_display)),
+                )
+                .child(
+                    Badge::new(key_badge_label, ct)
+                        .tone(key_badge_tone)
+                        .size(ControlSize::Xs),
+                ),
+        )
+        .child(open_assistant_btn);
+
+    let badges_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .child(
+            Badge::new(
+                view.fmt(AiKey::overview_agent_limits(
+                    cfg.max_agent_steps,
+                    cfg.effective_max_agent_timeout_secs(),
+                )),
+                ct,
+            )
+            .tone(Tone::Neutral)
+            .icon(IconName::ShieldCheck)
+            .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.fmt(AiKey::overview_mcp_clients(enabled_mcp, total_mcp)),
+                ct,
+            )
+            .tone(if enabled_mcp > 0 {
+                Tone::Accent
+            } else {
+                Tone::Neutral
+            })
+            .icon(IconName::Plug)
+            .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.msg(if view.mcp_server_enabled {
+                    AiKey::OverviewPawshMcpOn
+                } else {
+                    AiKey::OverviewPawshMcpOff
+                }),
+                ct,
+            )
+            .tone(if view.mcp_server_enabled {
+                Tone::Success
+            } else {
+                Tone::Neutral
+            })
+            .icon(IconName::Terminal)
+            .size(ControlSize::Xs),
+        );
+
+    let summary_card = Card::new(ct)
+        .gap(m.card_pad.min(8.0))
+        .motion(motion)
+        .child(header_row)
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.0))
+                .font_family("monospace")
+                .text_color(muted_color)
+                .truncate()
+                .child(base_url_display.to_string()),
+        )
+        .child(badges_row);
+
     let mut root = div()
         .w_full()
         .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(ui_rem(14.0));
-
-    if let Some(fb) = &snap.feedback {
-        let (msg, tone) = match fb {
-            AiFeedback::Info(m) => (m.clone(), Tone::Accent),
-            AiFeedback::Success(m) => (m.clone(), Tone::Success),
-            AiFeedback::Error(m) => (m.clone(), Tone::Danger),
-        };
-        root = root.child(
-            Banner::new("ai-settings-feedback", msg, ct)
-                .tone(tone)
-                .motion(motion)
-                .dismiss(IconName::Close, dispatch(sink, AiMessage::DismissFeedback)),
-        );
+        .gap(ui_rem(8.0));
+    if let Some(banner) = render_feedback_banner(snap, ct, motion, sink) {
+        root = root.child(banner);
     }
+    root.child(summary_card).into_any_element()
+}
 
-    // Section 1: Provider Profile
+fn render_feedback_banner(
+    snap: &AiSettingsSnapshot,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let fb = snap.feedback.as_ref()?;
+    let (msg, tone) = match fb {
+        AiFeedback::Info(m) => (m.clone(), Tone::Accent),
+        AiFeedback::Success(m) => (m.clone(), Tone::Success),
+        AiFeedback::Error(m) => (m.clone(), Tone::Danger),
+    };
+    Some(
+        Banner::new("ai-settings-feedback", msg, ct)
+            .tone(tone)
+            .motion(motion)
+            .dismiss(IconName::Close, dispatch(sink, AiMessage::DismissFeedback))
+            .into_any_element(),
+    )
+}
+
+fn render_provider_section(
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    m: &DensityMetrics,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let cfg = &snap.config;
+    let provider = cfg.provider;
+    let shortcut = platform_ai_shortcut();
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+
     let mut provider_chips = div()
         .w_full()
         .min_w(ui_rem(0.0))
@@ -288,32 +614,22 @@ pub fn render_settings_tab(
         AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand),
     ));
 
-    root = root
-        .child(settings_section(
-            SectionHeader::new(view.msg(AiKey::SectionProvider), ct)
-                .trailing_element(open_assistant_btn),
-            provider_card,
-        ))
-        .child(settings_section(
-            SectionHeader::new(view.msg(AiKey::SectionLimits), ct),
-            render_limits_settings_card(snap, view, m, ct, motion, sink),
-        ));
+    settings_section(
+        SectionHeader::new(view.msg(AiKey::SectionProvider), ct)
+            .trailing_element(open_assistant_btn),
+        provider_card,
+    )
+}
 
-    // Section 2: OS Keychain Credentials (Set / Test / Clear)
-    let (key_badge_label, key_badge_tone) = if !provider.supports_api_key() {
-        (view.msg(AiKey::KeychainNotRequired), Tone::Success)
-    } else if snap.has_stored_key {
-        (view.msg(AiKey::KeychainStored), Tone::Success)
-    } else {
-        (
-            view.msg(AiKey::KeychainMissing),
-            if provider.requires_api_key() {
-                Tone::Warning
-            } else {
-                Tone::Neutral
-            },
-        )
-    };
+fn render_credentials_section(
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let provider = snap.config.provider;
+    let (key_badge_label, key_badge_tone, _) = key_status_badge_spec(snap, view);
 
     let mut cred_card = Card::new(ct).gap(10.0).motion(motion).child(
         div()
@@ -417,60 +733,229 @@ pub fn render_settings_tab(
 
     cred_card = cred_card.child(key_actions);
 
-    root = root.child(settings_section(
+    settings_section(
         SectionHeader::new(view.msg(AiKey::SectionCredentials), ct),
         cred_card,
-    ));
+    )
+}
 
-    // Section 3: Context & Safety Preferences
-    root = root
-        .child(settings_section(
-            SectionHeader::new(view.msg(AiKey::SectionContext), ct),
-            SettingsGroup::new(ct)
+fn render_context_section(
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let cfg = &snap.config;
+    settings_section(
+        SectionHeader::new(view.msg(AiKey::SectionContext), ct),
+        SettingsGroup::new(ct)
+            .motion(motion)
+            .child(
+                ToggleRow::new(
+                    "ai-toggle-cwd",
+                    view.msg(AiKey::ToggleIncludeCwd),
+                    cfg.include_cwd_context,
+                    ct,
+                )
+                .group_position(GroupRowPosition::from_index(0, 4))
                 .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "ai-toggle-cwd",
-                        view.msg(AiKey::ToggleIncludeCwd),
-                        cfg.include_cwd_context,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch(sink, AiMessage::ToggleIncludeCwd)),
+                .on_toggle(dispatch(sink, AiMessage::ToggleIncludeCwd)),
+            )
+            .child(
+                ToggleRow::new(
+                    "ai-toggle-failed-badge",
+                    view.msg(AiKey::ToggleFailedBadge),
+                    cfg.show_failed_command_badge,
+                    ct,
                 )
-                .child(
-                    ToggleRow::new(
-                        "ai-toggle-failed-badge",
-                        view.msg(AiKey::ToggleFailedBadge),
-                        cfg.show_failed_command_badge,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch(sink, AiMessage::ToggleFailedCommandBadge)),
+                .group_position(GroupRowPosition::from_index(1, 4))
+                .motion(motion)
+                .on_toggle(dispatch(sink, AiMessage::ToggleFailedCommandBadge)),
+            )
+            .child(
+                ToggleRow::new(
+                    "ai-toggle-os-verify",
+                    view.msg(AiKey::ToggleOsVerify),
+                    cfg.require_os_verification,
+                    ct,
                 )
-                .child(
-                    ToggleRow::new(
-                        "ai-toggle-os-verify",
-                        view.msg(AiKey::ToggleOsVerify),
-                        cfg.require_os_verification,
-                        ct,
-                    )
-                    .subtitle(view.msg(AiKey::ToggleOsVerifyDesc))
-                    .motion(motion)
-                    .on_toggle(dispatch(sink, AiMessage::ToggleRequireOsVerification)),
+                .subtitle(view.msg(AiKey::ToggleOsVerifyDesc))
+                .group_position(GroupRowPosition::from_index(2, 4))
+                .motion(motion)
+                .on_toggle(dispatch(sink, AiMessage::ToggleRequireOsVerification)),
+            )
+            .child(
+                ToggleRow::new(
+                    "ai-toggle-allow-http",
+                    view.msg(AiKey::ToggleAllowHttp),
+                    cfg.allow_insecure_http,
+                    ct,
                 )
-                .child(
-                    ToggleRow::new(
-                        "ai-toggle-allow-http",
-                        view.msg(AiKey::ToggleAllowHttp),
-                        cfg.allow_insecure_http,
-                        ct,
-                    )
-                    .subtitle(view.msg(AiKey::ToggleAllowHttpDesc))
-                    .motion(motion)
-                    .on_toggle(dispatch(sink, AiMessage::ToggleAllowHttp)),
-                ),
+                .subtitle(view.msg(AiKey::ToggleAllowHttpDesc))
+                .group_position(GroupRowPosition::from_index(3, 4))
+                .motion(motion)
+                .on_toggle(dispatch(sink, AiMessage::ToggleAllowHttp)),
+            ),
+    )
+}
+
+fn render_pawsh_mcp_server_section(
+    view: &WorkspaceRenderView<'_>,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let enabled = view.mcp_server_enabled;
+    let sink_mcp = Rc::clone(sink);
+    let status_badge = Badge::new(
+        view.msg(if enabled {
+            AiAgentKey::PawshMcpServerBadgeOn
+        } else {
+            AiAgentKey::PawshMcpServerBadgeOff
+        }),
+        ct,
+    )
+    .tone(if enabled {
+        Tone::Success
+    } else {
+        Tone::Neutral
+    })
+    .size(ControlSize::Xs);
+
+    settings_section(
+        SectionHeader::new(view.msg(AiAgentKey::SectionPawshMcpServer), ct)
+            .icon(IconName::Terminal)
+            .trailing_element(status_badge),
+        SettingsGroup::new(ct).motion(motion).child(
+            ToggleRow::new(
+                "ai-pawsh-mcp-server-enabled",
+                view.msg(AiAgentKey::PawshMcpServerTitle),
+                enabled,
+                ct,
+            )
+            .subtitle(view.msg(AiAgentKey::PawshMcpServerDesc))
+            .group_position(GroupRowPosition::Only)
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                sink_mcp(HostAction::SetMcpServerEnabled(!enabled), window, cx);
+            }),
+        ),
+    )
+}
+
+fn render_reset_footer(
+    view: &WorkspaceRenderView<'_>,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .justify_end()
+        .child(
+            Button::new("ai-btn-reset", view.msg(AiKey::ActionResetDefaults), ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .icon(IconName::RotateCcw)
+                .motion(motion)
+                .on_click(dispatch(sink, AiMessage::ResetDefaults)),
+        )
+        .into_any_element()
+}
+
+/// Renders a drilled-in macOS-style sub-section of Preferences -> AI Assistant.
+pub fn render_settings_sub_section(
+    sub_section_id: &str,
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let ct = &view.theme.components;
+    let m = view.density();
+    let motion = view.effective_motion();
+
+    let mut root = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0));
+
+    if let Some(banner) = render_feedback_banner(snap, ct, motion, sink) {
+        root = root.child(banner);
+    }
+
+    match sub_section_id {
+        SUB_PROVIDER => Some(
+            root.child(render_provider_section(snap, view, m, ct, motion, sink))
+                .child(render_credentials_section(snap, view, ct, motion, sink))
+                .child(render_reset_footer(view, ct, motion, sink))
+                .into_any_element(),
+        ),
+        SUB_LIMITS_PRICING => Some(
+            root.child(settings_section(
+                SectionHeader::new(view.msg(AiKey::SectionLimits), ct),
+                render_limits_settings_card(snap, view, m, ct, motion, sink),
+            ))
+            .child(settings_section(
+                SectionHeader::new(view.msg(AiKey::SectionPricing), ct),
+                render_pricing_settings_card(snap, view, m, ct, motion, sink),
+            ))
+            .into_any_element(),
+        ),
+        SUB_SAFETY => Some(
+            root.child(render_context_section(snap, view, ct, motion, sink))
+                .child(settings_section(
+                    SectionHeader::new(view.msg(AiKey::SectionRedaction), ct),
+                    render_redaction_settings_card(snap, view, ct, motion, sink),
+                ))
+                .into_any_element(),
+        ),
+        SUB_AGENT_MCP => Some(
+            root.child(settings_section(
+                SectionHeader::new(view.msg(AiAgentKey::SectionAgent), ct),
+                render_agent_settings_card(snap, view, m, ct, motion, sink),
+            ))
+            .child(render_pawsh_mcp_server_section(view, ct, motion, sink))
+            .child(settings_section(
+                SectionHeader::new(view.msg(AiAgentKey::SectionMcp), ct),
+                render_mcp_settings_card(snap, view, m, ct, motion, sink),
+            ))
+            .into_any_element(),
+        ),
+        _ => None,
+    }
+}
+
+pub fn render_settings_tab(
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let m = view.density();
+    let motion = view.effective_motion();
+
+    let mut root = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0));
+
+    if let Some(banner) = render_feedback_banner(snap, ct, motion, sink) {
+        root = root.child(banner);
+    }
+
+    root.child(render_provider_section(snap, view, m, ct, motion, sink))
+        .child(settings_section(
+            SectionHeader::new(view.msg(AiKey::SectionLimits), ct),
+            render_limits_settings_card(snap, view, m, ct, motion, sink),
         ))
+        .child(render_credentials_section(snap, view, ct, motion, sink))
+        .child(render_context_section(snap, view, ct, motion, sink))
         .child(settings_section(
             SectionHeader::new(view.msg(AiKey::SectionPricing), ct),
             render_pricing_settings_card(snap, view, m, ct, motion, sink),
@@ -483,22 +968,13 @@ pub fn render_settings_tab(
             SectionHeader::new(view.msg(AiAgentKey::SectionAgent), ct),
             render_agent_settings_card(snap, view, m, ct, motion, sink),
         ))
+        .child(render_pawsh_mcp_server_section(view, ct, motion, sink))
         .child(settings_section(
             SectionHeader::new(view.msg(AiAgentKey::SectionMcp), ct),
             render_mcp_settings_card(snap, view, m, ct, motion, sink),
         ))
-        .child(
-            div().w_full().flex().justify_end().child(
-                Button::new("ai-btn-reset", view.msg(AiKey::ActionResetDefaults), ct)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::RotateCcw)
-                    .motion(motion)
-                    .on_click(dispatch(sink, AiMessage::ResetDefaults)),
-            ),
-        );
-
-    root.into_any_element()
+        .child(render_reset_footer(view, ct, motion, sink))
+        .into_any_element()
 }
 
 fn render_redaction_settings_card(

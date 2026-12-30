@@ -117,3 +117,17 @@ vnc-settings-telemetry_hud = Show Performance Overlay
 vnc-settings-open_connect = New VNC Connection
 vnc-settings-clear_certs = Clear All Trusted Certs
 vnc-settings-insecure_warning = Certificate validation is disabled. Connections are vulnerable to interception.
+vnc-settings-tab_desc = Manage saved VNC hosts, TLS security defaults, encodings, and display scaling.
+vnc-sub-hosts_desc = View, edit, or remove saved VNC host connections.
+vnc-sub-security_desc = Configure authentication security, TLS certificate policy, auto-reconnect, and trusted certs.
+vnc-sub-display_desc = Configure default encodings, color depth, target frame rate, scaling, and clipboard sync.
+vnc-settings-saved_count =
+    { $count ->
+        [one] { $count } saved host
+       *[other] { $count } saved hosts
+    }
+vnc-settings-certs_count =
+    { $count ->
+        [one] { $count } trusted cert
+       *[other] { $count } trusted certs
+    }

@@ -849,9 +849,9 @@ impl PawshWorkbench {
         cx.notify();
     }
 
-    /// Clears text-input focus and shortcut recording across every built-in Preferences pane so
-    /// switching layout modes or navigating out of a drilled-in sub-section can never leave a
-    /// hidden text field focused and intercepting subsequent typing.
+    /// Clears text-input focus and shortcut recording across every built-in and plugin
+    /// Preferences pane so switching tabs, switching layout modes, or navigating out of a
+    /// drilled-in sub-section can never leave a hidden text field focused and intercepting keys.
     pub(crate) fn clear_all_settings_input_focus(&mut self) {
         self.state.settings_search_ui.clear_input_focus();
         self.state.terminal_ui.clear_input_focus();
@@ -860,6 +860,7 @@ impl PawshWorkbench {
         self.state.keybindings_ui.search_focused = false;
         self.state.keybindings_ui.search_input.collapse_selection();
         self.state.keybindings_ui.recording_action_id = None;
+        self.services.ui_extensions.clear_all_settings_input_focus();
     }
 
     /// Exits any drilled-in Sub-menu topic back to its category overview, clearing active search
@@ -895,6 +896,7 @@ impl PawshWorkbench {
                 self.state.keybindings_ui.recording_action_id = None;
                 self.state.plugins_ui.clear_input_focus();
                 self.state.workspace_ui.clear_input_focus();
+                self.services.ui_extensions.clear_all_settings_input_focus();
             }
             CoreSettingsSearchAction::BlurSearch => {
                 self.state.settings_search_ui.clear_input_focus();
@@ -910,6 +912,7 @@ impl PawshWorkbench {
                 self.state.keybindings_ui.recording_action_id = None;
                 self.state.plugins_ui.clear_input_focus();
                 self.state.workspace_ui.clear_input_focus();
+                self.services.ui_extensions.clear_all_settings_input_focus();
             }
             CoreSettingsSearchAction::ClearSearch => {
                 self.state.settings_search_ui.search_input.clear();
@@ -932,17 +935,35 @@ impl PawshWorkbench {
             }
             CoreSettingsSearchAction::ActivateResult(target) => {
                 self.open_settings_tab_preserving_search(target.tab_id.clone(), cx);
-                let layout_mode = self.state.config.ui.settings_layout_mode;
-                self.state.settings_search_ui.route_search_target(
+                let resolved_tab = crate::core_settings::resolve_active_settings_tab(
                     &target.tab_id,
-                    target.anchor_id.as_deref(),
-                    target.prefill_sub_query.is_some(),
-                    layout_mode,
-                );
+                    &self.services.ui_extensions,
+                )
+                .to_string();
+                let layout_mode = self.state.config.ui.settings_layout_mode;
+                let plugin_subs = if layout_mode.is_sub_menu()
+                    && target.anchor_id.is_some()
+                    && !crate::core_settings::tab_has_sub_menu(&resolved_tab)
+                {
+                    self.with_render_view(window, cx, |ui_ext, view, _, _| {
+                        ui_ext.settings_sub_sections(&resolved_tab, view)
+                    })
+                } else {
+                    Vec::new()
+                };
+                self.state
+                    .settings_search_ui
+                    .route_search_target_with_plugins(
+                        &resolved_tab,
+                        target.anchor_id.as_deref(),
+                        target.prefill_sub_query.is_some(),
+                        layout_mode,
+                        &plugin_subs,
+                    );
                 if let Some(anchor_id) = target.anchor_id {
                     self.state.settings_search_ui.highlighted_target =
                         Some(SettingsHighlightTarget {
-                            tab_id: target.tab_id.clone(),
+                            tab_id: resolved_tab,
                             anchor_id,
                             title: target.title,
                         });
@@ -1125,6 +1146,17 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         match action {
+            CoreWorkspaceAction::SetLocale(opt_locale) => {
+                let mut follow = VecDeque::new();
+                self.apply_locale_setting(opt_locale, &mut follow, window, cx);
+                if !follow.is_empty() {
+                    self.dispatch_host_actions(follow.into(), window, cx);
+                }
+                return;
+            }
+            CoreWorkspaceAction::SetWindowCloseBehavior(behavior) => {
+                self.state.config.ui.window_close_behavior = behavior;
+            }
             CoreWorkspaceAction::SetUiScale(scale) => {
                 self.set_ui_scale(scale, window, cx);
                 return;
@@ -1528,35 +1560,38 @@ impl PawshWorkbench {
                 self.state.config.window.quake.layout.hide_accessory_bars = enabled;
                 self.chrome.quake_controller.saved_pre_zen_layout = None;
             }
-            CoreWorkspaceAction::SetAudioBellSystem(enabled) => {
-                self.state.config.terminal.audio_bell = if enabled {
-                    AudioBellMode::System
-                } else {
-                    AudioBellMode::Off
-                };
-            }
             CoreWorkspaceAction::SetMcpServerEnabled(enabled) => {
-                let mut mcp_cfg = crate::mcp_server::read_mcp_server_config(&self.state.config);
-                mcp_cfg.enabled = enabled;
-                crate::mcp_server::write_mcp_server_config(&mut self.state.config, mcp_cfg);
-                self.state.workspace_ui.mcp_server_enabled = enabled;
-                if cx.has_global::<crate::workspace_hub::AppSharedContext>() {
-                    let pid = crate::mcp_server::MCP_SERVER_CONFIG_KEY.to_string();
-                    let cfg_clone = self
-                        .state
-                        .config
-                        .plugins
-                        .raw_settings(crate::mcp_server::MCP_SERVER_CONFIG_KEY)
-                        .cloned()
-                        .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()));
-                    cx.update_global::<crate::workspace_hub::AppSharedContext, _>(|shared, _cx| {
-                        shared.publish_plugin_config(&pid, cfg_clone);
-                    });
-                }
-                self.state.settings_search_ui.bump_plugin_config_revision();
+                self.set_mcp_server_enabled(enabled, cx);
+                return;
             }
         }
 
+        self.schedule_debounced_save(cx);
+        cx.notify();
+    }
+
+    /// Canonical Core handler for toggling the local Pawsh MCP Server bridge (`pawsh mcp`),
+    /// shared by both Core's `AI & MCP` fallback tab and `HostAction::SetMcpServerEnabled`
+    /// emitted by `pawsh-plugin-ai`.
+    pub(crate) fn set_mcp_server_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let mut mcp_cfg = crate::mcp_server::read_mcp_server_config(&self.state.config);
+        mcp_cfg.enabled = enabled;
+        crate::mcp_server::write_mcp_server_config(&mut self.state.config, mcp_cfg);
+        self.state.workspace_ui.mcp_server_enabled = enabled;
+        if cx.has_global::<crate::workspace_hub::AppSharedContext>() {
+            let pid = crate::mcp_server::MCP_SERVER_CONFIG_KEY.to_string();
+            let cfg_clone = self
+                .state
+                .config
+                .plugins
+                .raw_settings(crate::mcp_server::MCP_SERVER_CONFIG_KEY)
+                .cloned()
+                .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()));
+            cx.update_global::<crate::workspace_hub::AppSharedContext, _>(|shared, _cx| {
+                shared.publish_plugin_config(&pid, cfg_clone);
+            });
+        }
+        self.state.settings_search_ui.bump_plugin_config_revision();
         self.schedule_debounced_save(cx);
         cx.notify();
     }

@@ -2,6 +2,12 @@
 highlighter-plugin-name = Output Highlighting
 highlighter-plugin-description = Keyword and regex terminal output highlighting.
 highlighter-tab-title = Highlighting
+highlighter-sub-presets-title = Presets & Live Preview
+highlighter-sub-presets-desc = Master toggle, built-in preset packs, and live output preview
+highlighter-sub-rules-title = Highlight Rules
+highlighter-sub-rules-desc = Manage custom keyword and regex rules, styles, and capture groups
+highlighter-status-on = On
+highlighter-status-off = Off
 highlighter-cmd-toggle = Toggle Output Highlighting
 highlighter-cmd-toggle_desc = Enable or disable custom terminal output highlighting rules
 highlighter-cmd-open_settings = Open Output Highlighting Settings

@@ -16,6 +16,15 @@ quick_launch-os-task-new_tab_desc = 在 Pawsh 中打开一个新的本地终端�
 quick_launch-os-task-clear_history = 清除最近历史
 
 # Settings Tab Sections & Controls
+quick_launch-settings-sub-behavior-title = 常规与来源
+quick_launch-settings-sub-behavior-desc = 系统菜单开关、打开方式、条数上限与追踪会话来源
+quick_launch-settings-sub-lists-title = 启动配置与最近历史
+quick_launch-settings-sub-lists-desc = 管理工作区启动配置、固定项与最近会话历史
+quick_launch-settings-overview-on = 已启用
+quick_launch-settings-overview-off = 已关闭
+quick_launch-settings-overview-sources = 来源 { $active }/{ $total }
+quick_launch-settings-overview-configs = { $count } 个启动配置
+quick_launch-settings-overview-pinned_recent = { $pinned } 已固定 · { $recent } 最近
 quick_launch-settings-section-general = 任务栏与程序坞
 quick_launch-settings-enabled-title = 启用任务栏与程序坞历史
 quick_launch-settings-enabled-subtitle = 在任务栏或程序坞菜单中显示最近目录和会话

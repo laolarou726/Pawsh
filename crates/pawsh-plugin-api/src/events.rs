@@ -87,6 +87,94 @@ pub struct SettingsTabDescriptor {
     pub priority: i32,
 }
 
+/// Semantic tone for an optional trailing status badge on a plugin
+/// [`SettingsSubSectionDescriptor`] row inside Preferences sub-menu overviews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SettingsBadgeTone {
+    #[default]
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// Descriptor for a macOS-style secondary sub-menu topic contributed by a plugin settings tab.
+///
+/// Text fields accept either qualified i18n translation keys or already-localized literal strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsSubSectionDescriptor {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub icon_path: Option<String>,
+    pub badge_text: Option<String>,
+    pub badge_tone: SettingsBadgeTone,
+    pub keywords: Vec<String>,
+}
+
+impl SettingsSubSectionDescriptor {
+    /// Creates a new sub-section descriptor with stable slug `id`, display `title`, and
+    /// subtitle `description`.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            description: description.into(),
+            icon_path: None,
+            badge_text: None,
+            badge_tone: SettingsBadgeTone::default(),
+            keywords: Vec::new(),
+        }
+    }
+
+    /// Assigns an optional embedded SVG icon asset path (e.g. `IconName::Key.asset_path()`).
+    #[must_use]
+    pub fn with_icon_path(mut self, icon_path: impl Into<String>) -> Self {
+        self.icon_path = Some(icon_path.into());
+        self
+    }
+
+    /// Attaches a trailing status badge pill with the given semantic [`SettingsBadgeTone`].
+    #[must_use]
+    pub fn with_badge(mut self, text: impl Into<String>, tone: SettingsBadgeTone) -> Self {
+        self.badge_text = Some(text.into());
+        self.badge_tone = tone;
+        self
+    }
+
+    /// Appends a single searchable keyword or i18n key associated with this sub-section.
+    #[must_use]
+    pub fn with_keyword(mut self, keyword: impl Into<String>) -> Self {
+        let kw = keyword.into();
+        if !kw.is_empty() {
+            self.keywords.push(kw);
+        }
+        self
+    }
+
+    /// Appends multiple searchable keywords or i18n keys associated with this sub-section.
+    #[must_use]
+    pub fn with_keywords<I, S>(mut self, keywords: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for kw in keywords {
+            let s = kw.into();
+            if !s.is_empty() {
+                self.keywords.push(s);
+            }
+        }
+        self
+    }
+}
+
 /// Structured searchable setting descriptor contributed by a plugin (or Core) for the
 /// Preferences global search bar.
 ///
@@ -805,6 +893,9 @@ pub enum HostAction {
     },
     SetLocale(Locale),
     SetLogLevel(LogLevel),
+    /// Toggles Pawsh's opt-in Core MCP server bridge (`pawsh mcp`), persisting to
+    /// `[plugins.settings."pawsh.mcp_server"]` and refreshing Preferences UI immediately.
+    SetMcpServerEnabled(bool),
     OpenLogsDirectory,
     NotifyAppearanceChanged,
     RefreshWindowSurface,
@@ -1149,6 +1240,9 @@ impl fmt::Debug for HostAction {
                 .finish(),
             Self::SetLocale(loc) => f.debug_tuple("SetLocale").field(loc).finish(),
             Self::SetLogLevel(lvl) => f.debug_tuple("SetLogLevel").field(lvl).finish(),
+            Self::SetMcpServerEnabled(enabled) => {
+                f.debug_tuple("SetMcpServerEnabled").field(enabled).finish()
+            }
             Self::OpenLogsDirectory => f.write_str("OpenLogsDirectory"),
             Self::NotifyAppearanceChanged => f.write_str("NotifyAppearanceChanged"),
             Self::RefreshWindowSurface => f.write_str("RefreshWindowSurface"),
@@ -1464,5 +1558,34 @@ mod tests {
             HostAction::open_settings_tab("sample"),
             HostAction::OpenSettingsTab(ref slug) if slug == "sample"
         ));
+        assert_eq!(
+            format!("{:?}", HostAction::SetMcpServerEnabled(true)),
+            "SetMcpServerEnabled(true)"
+        );
+    }
+
+    #[test]
+    fn settings_sub_section_descriptor_builders_and_default_badge_tone() {
+        assert_eq!(SettingsBadgeTone::default(), SettingsBadgeTone::Neutral);
+
+        let bare = SettingsSubSectionDescriptor::new("provider", "Provider", "Configure endpoint");
+        assert_eq!(bare.id, "provider");
+        assert_eq!(bare.title, "Provider");
+        assert_eq!(bare.description, "Configure endpoint");
+        assert_eq!(bare.icon_path, None);
+        assert_eq!(bare.badge_text, None);
+        assert_eq!(bare.badge_tone, SettingsBadgeTone::Neutral);
+        assert_eq!(bare.keywords, Vec::<String>::new());
+
+        let rich = bare
+            .with_icon_path("icons/key.svg")
+            .with_badge("Stored", SettingsBadgeTone::Success)
+            .with_keyword("api")
+            .with_keyword("")
+            .with_keywords(["openai", "", "keychain"]);
+        assert_eq!(rich.icon_path.as_deref(), Some("icons/key.svg"));
+        assert_eq!(rich.badge_text.as_deref(), Some("Stored"));
+        assert_eq!(rich.badge_tone, SettingsBadgeTone::Success);
+        assert_eq!(rich.keywords, vec!["api", "openai", "keychain"]);
     }
 }

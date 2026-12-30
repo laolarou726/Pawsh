@@ -1,25 +1,28 @@
 //! Core **Preferences -> Workspace & Window** tab (`P0.6` & `P2.6`).
 //!
 //! Exposes:
-//! - Workspace Session Restoration (`restore_workspace`, `restore_window_bounds`,
-//!   `max_closed_tab_history`)
-//! - Window Modes (`always_on_top`, `minimize_to_tray`, Quake drop-down visor edge/height/blur)
-//! - Terminal Audio Bell mode (`Off` / `System`)
+//! - Interface & Chrome (Language, Overall UI Scale, Density, Preferences layout, Titlebar buttons, Panel docks)
+//! - Workspace Session Restoration (`restore_workspace`, `restore_window_bounds`, `max_closed_tab_history`)
+//! - Starting Window Size & Window Modes (`active_sessions_display`, `window_close_behavior`, `always_on_top`, `minimize_to_tray`)
+//! - Quake Drop-Down Visor & Layout Presets
+//! - Core fallback `AI & MCP` tab (`render_mcp_server_fallback_tab`) when `pawsh.ai` is inactive
 
 use crate::core_settings::search::{CoreSettingsSearchCallback, SettingsHighlightTarget};
 use crate::i18n::AppSettingsKey;
-use gpui_kit::{AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div};
+use gpui_kit::{
+    AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, Styled, div,
+};
 use pawsh_components::{
-    Button, ButtonVariant, Chip, ControlSize, IconSource, SectionHeader, SegmentedControl,
-    SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup, Slider, TextEditState, TextInput,
-    ToggleRow,
+    Banner, Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, IconSource, SectionHeader,
+    SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup, Slider,
+    TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_config::{
     ActiveSessionsDisplay, AudioBellMode, QuakeEdge, QuakeLayoutPreset, QuakeMonitor,
     QuakeStatusBarMode, QuakeTabBarMode, SettingsLayoutMode, SidePanelDock, UiDensity,
-    WindowSettings, WindowStartupSizeMode, WorkspaceSettings,
+    WindowCloseBehavior, WindowSettings, WindowStartupSizeMode, WorkspaceSettings,
 };
-use pawsh_core::I18nSnapshot;
+use pawsh_core::{CoreKey, I18nSnapshot, Locale};
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{TitlebarButtonDescriptor, TitlebarSlot};
 use pawsh_ui::icons::IconName;
@@ -48,24 +51,12 @@ pub enum WorkspaceSettingsCategory {
     Interface,
     Window,
     Quake,
-    Integrations,
 }
 
 impl WorkspaceSettingsCategory {
-    pub const ALL: [Self; 5] = [
-        Self::All,
-        Self::Interface,
-        Self::Window,
-        Self::Quake,
-        Self::Integrations,
-    ];
+    pub const ALL: [Self; 4] = [Self::All, Self::Interface, Self::Window, Self::Quake];
 
-    pub const SUB_CATEGORIES: [Self; 4] = [
-        Self::Interface,
-        Self::Window,
-        Self::Quake,
-        Self::Integrations,
-    ];
+    pub const SUB_CATEGORIES: [Self; 3] = [Self::Interface, Self::Window, Self::Quake];
 
     #[inline]
     #[must_use]
@@ -75,7 +66,6 @@ impl WorkspaceSettingsCategory {
             Self::Interface => "interface",
             Self::Window => "window",
             Self::Quake => "quake",
-            Self::Integrations => "integrations",
         }
     }
 
@@ -87,7 +77,6 @@ impl WorkspaceSettingsCategory {
             Self::Interface => AppSettingsKey::WsCatInterface,
             Self::Window => AppSettingsKey::WsCatWindow,
             Self::Quake => AppSettingsKey::WsCatQuake,
-            Self::Integrations => AppSettingsKey::WsCatIntegrations,
         }
     }
 
@@ -99,7 +88,6 @@ impl WorkspaceSettingsCategory {
             Self::Interface => IconName::ZoomIn,
             Self::Window => IconName::AppWindow,
             Self::Quake => IconName::PanelTopOpen,
-            Self::Integrations => IconName::Server,
         }
     }
 
@@ -107,10 +95,9 @@ impl WorkspaceSettingsCategory {
     #[must_use]
     pub fn for_anchor(anchor: &str) -> Self {
         match anchor {
-            "ui_scale" | "titlebar_buttons" | "panel_positions" => Self::Interface,
+            "language" | "ui_scale" | "titlebar_buttons" | "panel_positions" => Self::Interface,
             "workspace_restore" | "startup_size" | "window_modes" => Self::Window,
             "quake_visor" | "quake_layout" => Self::Quake,
-            "mcp_server" => Self::Integrations,
             _ => Self::All,
         }
     }
@@ -221,6 +208,8 @@ const QUAKE_MARGIN_PRESETS: [u8; 4] = [0, 8, 16, 24];
     reason = "all workspace preference actions share the Set* imperative naming convention"
 )]
 pub enum CoreWorkspaceAction {
+    SetLocale(Option<Locale>),
+    SetWindowCloseBehavior(WindowCloseBehavior),
     SetUiScale(f32),
     ResetUiScale,
     SetUiDensity(UiDensity),
@@ -281,7 +270,6 @@ pub enum CoreWorkspaceAction {
     SetQuakeHideToolbarActions(bool),
     SetQuakeHideSidebars(bool),
     SetQuakeHideAccessoryBars(bool),
-    SetAudioBellSystem(bool),
     SetMcpServerEnabled(bool),
 }
 
@@ -319,7 +307,7 @@ pub fn render_workspace_tab(
     ui_density: UiDensity,
     titlebar_buttons: &[TitlebarButtonDescriptor],
     hidden_titlebar_buttons: &[String],
-    audio_bell: &AudioBellMode,
+    _audio_bell: &AudioBellMode,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     motion: &MotionPolicy,
@@ -331,6 +319,8 @@ pub fn render_workspace_tab(
         workspace,
         window_cfg,
         current_window_size,
+        None,
+        WindowCloseBehavior::default(),
         active_sessions_display,
         ui_scale,
         ui_density,
@@ -339,7 +329,6 @@ pub fn render_workspace_tab(
         hidden_titlebar_buttons,
         &[],
         &empty_docks,
-        audio_bell,
         i18n,
         theme,
         motion,
@@ -376,11 +365,14 @@ pub struct WorkspaceTabDockRenderProps<'a> {
 /// Renders Core's **Preferences -> Workspace & Window** tab including active dockable side-panel
 /// position controls (`Left` / `Right`).
 pub fn render_workspace_tab_with_docks(props: &WorkspaceTabDockRenderProps<'_>) -> AnyElement {
+    let _ = props.audio_bell;
     render_workspace_tab_with_highlight(
         props.workspace_ui,
         props.workspace,
         props.window_cfg,
         props.current_window_size,
+        None,
+        WindowCloseBehavior::default(),
         props.active_sessions_display,
         props.ui_scale,
         props.ui_density,
@@ -389,7 +381,6 @@ pub fn render_workspace_tab_with_docks(props: &WorkspaceTabDockRenderProps<'_>) 
         props.hidden_titlebar_buttons,
         props.dockable_panels,
         props.plugin_panel_docks,
-        props.audio_bell,
         props.i18n,
         props.theme,
         props.motion,
@@ -413,6 +404,8 @@ pub(crate) fn render_workspace_tab_with_highlight(
     workspace: &WorkspaceSettings,
     window_cfg: &WindowSettings,
     current_window_size: (u16, u16),
+    locale: Option<Locale>,
+    window_close_behavior: WindowCloseBehavior,
     active_sessions_display: ActiveSessionsDisplay,
     ui_scale: f32,
     ui_density: UiDensity,
@@ -421,7 +414,6 @@ pub(crate) fn render_workspace_tab_with_highlight(
     hidden_titlebar_buttons: &[String],
     dockable_panels: &[DockableSidePanelDescriptor],
     plugin_panel_docks: &BTreeMap<String, SidePanelDock>,
-    audio_bell: &AudioBellMode,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     motion: &MotionPolicy,
@@ -1015,10 +1007,39 @@ pub(crate) fn render_workspace_tab_with_highlight(
     let always_on_top = window_cfg.always_on_top;
     let minimize_to_tray = window_cfg.minimize_to_tray;
     let sessions_disp_cb = Rc::clone(on_action);
+    let close_behavior_cb = Rc::clone(on_action);
     let top_cb = Rc::clone(on_action);
     let tray_cb = Rc::clone(on_action);
-    let bell_cb = Rc::clone(on_action);
-    let bell_enabled = !matches!(audio_bell, AudioBellMode::Off);
+
+    let close_choices = [
+        WindowCloseBehavior::ConfirmWhenActive,
+        WindowCloseBehavior::ExitImmediately,
+    ];
+    let close_idx = close_choices
+        .iter()
+        .position(|&b| b == window_close_behavior)
+        .unwrap_or(0);
+    let close_behavior_seg = SegmentedControl::new(
+        "ws-window-close-segmented",
+        vec![
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WindowCloseBehaviorConfirm)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WindowCloseBehaviorExitNow)),
+        ],
+        close_idx,
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        if let Some(&choice) = close_choices.get(idx) {
+            close_behavior_cb(
+                CoreWorkspaceAction::SetWindowCloseBehavior(choice),
+                window,
+                cx,
+            );
+        }
+    });
 
     let sessions_disp_seg = SegmentedControl::new(
         "ws-active-sessions-display-seg",
@@ -1181,111 +1202,8 @@ pub(crate) fn render_workspace_tab_with_highlight(
             quake_monitor_cb(CoreWorkspaceAction::SetQuakeMonitor(next), window, cx);
         });
 
-    // 4. Quake UI Layout section
-    let layout = &quake.layout;
-    let active_preset = layout.matching_preset();
-    let swap_bars = layout.swap_bars;
-    let compact_bars = layout.compact_bars;
-    let hide_win_ctrl = layout.hide_window_controls;
-    let hide_toolbar = layout.hide_toolbar_actions;
-    let hide_sidebars = layout.hide_sidebars;
-    let hide_accessory = layout.hide_accessory_bars;
-
-    let swap_cb = Rc::clone(on_action);
-    let compact_cb = Rc::clone(on_action);
-    let tab_bar_cb = Rc::clone(on_action);
-    let status_bar_cb = Rc::clone(on_action);
-    let win_ctrl_cb = Rc::clone(on_action);
-    let toolbar_cb = Rc::clone(on_action);
-    let sidebars_cb = Rc::clone(on_action);
-    let accessory_cb = Rc::clone(on_action);
-
-    let preset_chips = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .gap(ui_rem(6.0))
-        .children(QuakeLayoutPreset::ALL.into_iter().map(|preset| {
-            let label = match preset {
-                QuakeLayoutPreset::Standard => {
-                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakePresetStandard)
-                }
-                QuakeLayoutPreset::BottomTabs => {
-                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakePresetBottomTabs)
-                }
-                QuakeLayoutPreset::Minimal => {
-                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakePresetMinimal)
-                }
-                QuakeLayoutPreset::Zen => i18n.msg_shared(AppSettingsKey::WorkspaceQuakePresetZen),
-            };
-            let id = match preset {
-                QuakeLayoutPreset::Standard => "ws-quake-preset-standard",
-                QuakeLayoutPreset::BottomTabs => "ws-quake-preset-bottom-tabs",
-                QuakeLayoutPreset::Minimal => "ws-quake-preset-minimal",
-                QuakeLayoutPreset::Zen => "ws-quake-preset-zen",
-            };
-            let cb = Rc::clone(on_action);
-            Chip::new(id, label, ct)
-                .size(ControlSize::Xs)
-                .bordered(true)
-                .active(active_preset == Some(preset))
-                .disabled(!quake.enabled)
-                .motion(*motion)
-                .on_click(move |window, cx| {
-                    cb(
-                        CoreWorkspaceAction::ApplyQuakeLayoutPreset(preset),
-                        window,
-                        cx,
-                    );
-                })
-        }));
-
-    let tab_bar_seg = SegmentedControl::new(
-        "ws-quake-tabbar-seg",
-        vec![
-            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeTabBarAlways)),
-            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeTabBarMulti)),
-            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeTabBarHidden)),
-        ],
-        layout.tab_bar_mode.to_index(),
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .compact()
-    .pill_style(SegmentedPillStyle::Elevated)
-    .disabled(!quake.enabled)
-    .motion(*motion)
-    .on_change(move |idx, window, cx| {
-        tab_bar_cb(
-            CoreWorkspaceAction::SetQuakeTabBarMode(QuakeTabBarMode::from_index(idx)),
-            window,
-            cx,
-        );
-    });
-
-    let status_bar_seg = SegmentedControl::new(
-        "ws-quake-statusbar-seg",
-        vec![
-            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeStatusBarFull)),
-            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeStatusBarMinimal)),
-            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeStatusBarHidden)),
-        ],
-        layout.status_bar_mode.to_index(),
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .compact()
-    .pill_style(SegmentedPillStyle::Elevated)
-    .disabled(!quake.enabled)
-    .motion(*motion)
-    .on_change(move |idx, window, cx| {
-        status_bar_cb(
-            CoreWorkspaceAction::SetQuakeStatusBarMode(QuakeStatusBarMode::from_index(idx)),
-            window,
-            cx,
-        );
-    });
+    // 4. Quake UI Layout section (extracted into helper to keep stack frames lean)
+    let quake_layout_group = render_quake_layout_group(quake, i18n, theme, motion, on_action);
 
     let persist_sb = workspace.persist_scrollback;
     let encrypt_sb = workspace.encrypt_scrollback;
@@ -1327,6 +1245,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
     )
     .indent(true)
     .disabled(!workspace.restore_workspace)
+    .group_position(GroupRowPosition::Middle)
     .motion(*motion)
     .on_toggle(move |window, cx| {
         persist_sb_cb(
@@ -1349,6 +1268,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 workspace.restore_workspace,
                 ct,
             )
+            .group_position(GroupRowPosition::First)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 restore_cb(
@@ -1367,6 +1287,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
             )
             .indent(true)
             .disabled(!workspace.restore_workspace)
+            .group_position(GroupRowPosition::Middle)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 bounds_cb(
@@ -1400,6 +1321,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceEncryptScrollbackDesc))
                 .indent(true)
                 .disabled(!workspace.restore_workspace)
+                .group_position(GroupRowPosition::Middle)
                 .motion(*motion)
                 .on_toggle(move |window, cx| {
                     encrypt_sb_cb(
@@ -1433,12 +1355,23 @@ pub(crate) fn render_workspace_tab_with_highlight(
             .motion(*motion),
         )
         .child(
+            SettingRow::new(
+                "ws-window-close-row",
+                i18n.msg_shared(AppSettingsKey::WindowCloseBehaviorLabel),
+                ct,
+            )
+            .stacked(true)
+            .control(close_behavior_seg)
+            .motion(*motion),
+        )
+        .child(
             ToggleRow::new(
                 "ws-always-on-top",
                 i18n.msg_shared(AppSettingsKey::WorkspaceAlwaysOnTopTitle),
                 window_cfg.always_on_top,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 top_cb(
@@ -1455,26 +1388,11 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 window_cfg.minimize_to_tray,
                 ct,
             )
+            .group_position(GroupRowPosition::Last)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 tray_cb(
                     CoreWorkspaceAction::SetMinimizeToTray(!minimize_to_tray),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            ToggleRow::new(
-                "ws-audio-bell",
-                i18n.msg_shared(AppSettingsKey::WorkspaceAudioBellTitle),
-                bell_enabled,
-                ct,
-            )
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                bell_cb(
-                    CoreWorkspaceAction::SetAudioBellSystem(!bell_enabled),
                     window,
                     cx,
                 );
@@ -1491,6 +1409,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
             ct,
         )
         .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEnabledSubtitle))
+        .group_position(GroupRowPosition::First)
         .motion(*motion)
         .on_toggle(move |window, cx| {
             quake_en_cb(
@@ -1566,6 +1485,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 )
                 .indent(true)
                 .disabled(!quake.enabled)
+                .group_position(GroupRowPosition::Last)
                 .motion(*motion)
                 .on_toggle(move |window, cx| {
                     quake_blur_cb(
@@ -1587,165 +1507,15 @@ pub(crate) fn render_workspace_tab_with_highlight(
         );
     }
 
-    let quake_layout_group = SettingsGroup::new(ct)
-        .motion(*motion)
-        .child(
-            SettingRow::new(
-                "ws-quake-preset-row",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakePresetLabel),
-                ct,
-            )
-            .stacked(true)
-            .disabled(!quake.enabled)
-            .control(preset_chips)
-            .motion(*motion),
-        )
-        .child(
-            ToggleRow::new(
-                "ws-quake-swap-bars",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeSwapBarsTitle),
-                swap_bars,
-                ct,
-            )
-            .disabled(!quake.enabled)
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                swap_cb(
-                    CoreWorkspaceAction::SetQuakeSwapBars(!swap_bars),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            ToggleRow::new(
-                "ws-quake-compact-bars",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeCompactBarsTitle),
-                compact_bars,
-                ct,
-            )
-            .disabled(!quake.enabled)
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                compact_cb(
-                    CoreWorkspaceAction::SetQuakeCompactBars(!compact_bars),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            SettingRow::new(
-                "ws-quake-tabbar-row",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeTabBarLabel),
-                ct,
-            )
-            .disabled(!quake.enabled)
-            .control(tab_bar_seg)
-            .motion(*motion),
-        )
-        .child(
-            SettingRow::new(
-                "ws-quake-statusbar-row",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeStatusBarLabel),
-                ct,
-            )
-            .disabled(!quake.enabled)
-            .control(status_bar_seg)
-            .motion(*motion),
-        )
-        .child(
-            ToggleRow::new(
-                "ws-quake-hide-win-controls",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideWinControlsTitle),
-                hide_win_ctrl,
-                ct,
-            )
-            .disabled(!quake.enabled)
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                win_ctrl_cb(
-                    CoreWorkspaceAction::SetQuakeHideWindowControls(!hide_win_ctrl),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            ToggleRow::new(
-                "ws-quake-hide-toolbar",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideToolbarTitle),
-                hide_toolbar,
-                ct,
-            )
-            .disabled(!quake.enabled)
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                toolbar_cb(
-                    CoreWorkspaceAction::SetQuakeHideToolbarActions(!hide_toolbar),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            ToggleRow::new(
-                "ws-quake-hide-sidebars",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideSidebarsTitle),
-                hide_sidebars,
-                ct,
-            )
-            .disabled(!quake.enabled)
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                sidebars_cb(
-                    CoreWorkspaceAction::SetQuakeHideSidebars(!hide_sidebars),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            ToggleRow::new(
-                "ws-quake-hide-accessory",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideAccessoryBarsTitle),
-                hide_accessory,
-                ct,
-            )
-            .disabled(!quake.enabled)
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                accessory_cb(
-                    CoreWorkspaceAction::SetQuakeHideAccessoryBars(!hide_accessory),
-                    window,
-                    cx,
-                );
-            }),
-        );
-
-    let mcp_server_enabled = workspace_ui.mcp_server_enabled;
-    let mcp_server_cb = Rc::clone(on_action);
-    let mcp_server_group = SettingsGroup::new(ct).motion(*motion).child(
-        ToggleRow::new(
-            "ws-mcp-server-enabled",
-            i18n.msg_shared(AppSettingsKey::WorkspaceMcpServerEnabledTitle),
-            mcp_server_enabled,
-            ct,
-        )
-        .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceMcpServerEnabledDesc))
-        .motion(*motion)
-        .on_toggle(move |window, cx| {
-            mcp_server_cb(
-                CoreWorkspaceAction::SetMcpServerEnabled(!mcp_server_enabled),
-                window,
-                cx,
-            );
-        }),
-    );
-
     let mut col = div().w_full().flex().flex_col().gap(ui_rem(14.0));
 
     // Category 1: Interface & Chrome
+    if show("language") {
+        col = col.child(wrap(
+            "language",
+            render_language_section(locale, i18n, theme, motion, on_action),
+        ));
+    }
     if show("ui_scale") {
         col = col.child(wrap(
             "ui_scale",
@@ -1885,28 +1655,421 @@ pub(crate) fn render_workspace_tab_with_highlight(
         ));
     }
 
-    // Category 4: Integrations
-    if show("mcp_server") {
-        col = col.child(wrap(
-            "mcp_server",
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(6.0))
-                .child(
-                    SectionHeader::new(
-                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionMcpServer),
-                        ct,
-                    )
-                    .icon(IconName::Server),
-                )
-                .child(mcp_server_group)
-                .into_any_element(),
-        ));
-    }
-
     col.into_any_element()
+}
+
+fn render_quake_layout_group(
+    quake: &pawsh_config::QuakeSettings,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreWorkspaceCallback,
+) -> AnyElement {
+    let ct = &theme.components;
+    let layout = &quake.layout;
+    let active_preset = layout.matching_preset();
+    let swap_bars = layout.swap_bars;
+    let compact_bars = layout.compact_bars;
+    let hide_win_ctrl = layout.hide_window_controls;
+    let hide_toolbar = layout.hide_toolbar_actions;
+    let hide_sidebars = layout.hide_sidebars;
+    let hide_accessory = layout.hide_accessory_bars;
+
+    let swap_cb = Rc::clone(on_action);
+    let compact_cb = Rc::clone(on_action);
+    let tab_bar_cb = Rc::clone(on_action);
+    let status_bar_cb = Rc::clone(on_action);
+    let win_ctrl_cb = Rc::clone(on_action);
+    let toolbar_cb = Rc::clone(on_action);
+    let sidebars_cb = Rc::clone(on_action);
+    let accessory_cb = Rc::clone(on_action);
+
+    let preset_chips = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .children(QuakeLayoutPreset::ALL.into_iter().map(|preset| {
+            let label = match preset {
+                QuakeLayoutPreset::Standard => {
+                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakePresetStandard)
+                }
+                QuakeLayoutPreset::BottomTabs => {
+                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakePresetBottomTabs)
+                }
+                QuakeLayoutPreset::Minimal => {
+                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakePresetMinimal)
+                }
+                QuakeLayoutPreset::Zen => i18n.msg_shared(AppSettingsKey::WorkspaceQuakePresetZen),
+            };
+            let id = match preset {
+                QuakeLayoutPreset::Standard => "ws-quake-preset-standard",
+                QuakeLayoutPreset::BottomTabs => "ws-quake-preset-bottom-tabs",
+                QuakeLayoutPreset::Minimal => "ws-quake-preset-minimal",
+                QuakeLayoutPreset::Zen => "ws-quake-preset-zen",
+            };
+            let cb = Rc::clone(on_action);
+            Chip::new(id, label, ct)
+                .size(ControlSize::Xs)
+                .bordered(true)
+                .active(active_preset == Some(preset))
+                .disabled(!quake.enabled)
+                .motion(*motion)
+                .on_click(move |window, cx| {
+                    cb(
+                        CoreWorkspaceAction::ApplyQuakeLayoutPreset(preset),
+                        window,
+                        cx,
+                    );
+                })
+        }));
+
+    let tab_bar_seg = SegmentedControl::new(
+        "ws-quake-tabbar-seg",
+        vec![
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeTabBarAlways)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeTabBarMulti)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeTabBarHidden)),
+        ],
+        layout.tab_bar_mode.to_index(),
+        ct,
+    )
+    .size(ControlSize::Xs)
+    .compact()
+    .pill_style(SegmentedPillStyle::Elevated)
+    .disabled(!quake.enabled)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        tab_bar_cb(
+            CoreWorkspaceAction::SetQuakeTabBarMode(QuakeTabBarMode::from_index(idx)),
+            window,
+            cx,
+        );
+    });
+
+    let status_bar_seg = SegmentedControl::new(
+        "ws-quake-statusbar-seg",
+        vec![
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeStatusBarFull)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeStatusBarMinimal)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeStatusBarHidden)),
+        ],
+        layout.status_bar_mode.to_index(),
+        ct,
+    )
+    .size(ControlSize::Xs)
+    .compact()
+    .pill_style(SegmentedPillStyle::Elevated)
+    .disabled(!quake.enabled)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        status_bar_cb(
+            CoreWorkspaceAction::SetQuakeStatusBarMode(QuakeStatusBarMode::from_index(idx)),
+            window,
+            cx,
+        );
+    });
+
+    SettingsGroup::new(ct)
+        .motion(*motion)
+        .child(
+            SettingRow::new(
+                "ws-quake-preset-row",
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakePresetLabel),
+                ct,
+            )
+            .stacked(true)
+            .disabled(!quake.enabled)
+            .control(preset_chips)
+            .motion(*motion),
+        )
+        .child(
+            ToggleRow::new(
+                "ws-quake-swap-bars",
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeSwapBarsTitle),
+                swap_bars,
+                ct,
+            )
+            .disabled(!quake.enabled)
+            .group_position(GroupRowPosition::Middle)
+            .motion(*motion)
+            .on_toggle(move |window, cx| {
+                swap_cb(
+                    CoreWorkspaceAction::SetQuakeSwapBars(!swap_bars),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "ws-quake-compact-bars",
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeCompactBarsTitle),
+                compact_bars,
+                ct,
+            )
+            .disabled(!quake.enabled)
+            .group_position(GroupRowPosition::Middle)
+            .motion(*motion)
+            .on_toggle(move |window, cx| {
+                compact_cb(
+                    CoreWorkspaceAction::SetQuakeCompactBars(!compact_bars),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            SettingRow::new(
+                "ws-quake-tabbar-row",
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeTabBarLabel),
+                ct,
+            )
+            .disabled(!quake.enabled)
+            .control(tab_bar_seg)
+            .motion(*motion),
+        )
+        .child(
+            SettingRow::new(
+                "ws-quake-statusbar-row",
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeStatusBarLabel),
+                ct,
+            )
+            .disabled(!quake.enabled)
+            .control(status_bar_seg)
+            .motion(*motion),
+        )
+        .child(
+            ToggleRow::new(
+                "ws-quake-hide-win-controls",
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideWinControlsTitle),
+                hide_win_ctrl,
+                ct,
+            )
+            .disabled(!quake.enabled)
+            .group_position(GroupRowPosition::Middle)
+            .motion(*motion)
+            .on_toggle(move |window, cx| {
+                win_ctrl_cb(
+                    CoreWorkspaceAction::SetQuakeHideWindowControls(!hide_win_ctrl),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "ws-quake-hide-toolbar",
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideToolbarTitle),
+                hide_toolbar,
+                ct,
+            )
+            .disabled(!quake.enabled)
+            .group_position(GroupRowPosition::Middle)
+            .motion(*motion)
+            .on_toggle(move |window, cx| {
+                toolbar_cb(
+                    CoreWorkspaceAction::SetQuakeHideToolbarActions(!hide_toolbar),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "ws-quake-hide-sidebars",
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideSidebarsTitle),
+                hide_sidebars,
+                ct,
+            )
+            .disabled(!quake.enabled)
+            .group_position(GroupRowPosition::Middle)
+            .motion(*motion)
+            .on_toggle(move |window, cx| {
+                sidebars_cb(
+                    CoreWorkspaceAction::SetQuakeHideSidebars(!hide_sidebars),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "ws-quake-hide-accessory",
+                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideAccessoryBarsTitle),
+                hide_accessory,
+                ct,
+            )
+            .disabled(!quake.enabled)
+            .group_position(GroupRowPosition::Last)
+            .motion(*motion)
+            .on_toggle(move |window, cx| {
+                accessory_cb(
+                    CoreWorkspaceAction::SetQuakeHideAccessoryBars(!hide_accessory),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .into_any_element()
+}
+
+fn render_language_section(
+    configured_locale: Option<Locale>,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreWorkspaceCallback,
+) -> AnyElement {
+    let comp = &theme.components;
+    let active_locale = configured_locale.unwrap_or_else(|| i18n.locale());
+    let badge = if configured_locale.is_none() {
+        i18n.fmt_shared(AppSettingsKey::language_auto_hint(
+            active_locale.native_name(),
+        ))
+    } else {
+        SharedString::new_static(active_locale.native_name())
+    };
+
+    let available = Locale::available();
+    let mut choices: Vec<Option<Locale>> = Vec::with_capacity(available.len() + 1);
+    choices.push(None);
+    let mut items: Vec<SegmentedItem> = Vec::with_capacity(available.len() + 1);
+    items.push(SegmentedItem::new(
+        i18n.msg_shared(CoreKey::LanguageFollowSystem),
+    ));
+    for loc in available {
+        choices.push(Some(loc));
+        items.push(SegmentedItem::new(loc.native_name()));
+    }
+    if let Some(configured) = configured_locale
+        && !choices.contains(&Some(configured))
+    {
+        choices.push(Some(configured));
+        items.push(SegmentedItem::new(configured.native_name()));
+    }
+    let active_idx = choices
+        .iter()
+        .position(|&c| c == configured_locale)
+        .unwrap_or(0);
+    let cb = Rc::clone(on_action);
+    let segmented = SegmentedControl::new("ws-language-segmented", items, active_idx, comp)
+        .size(ControlSize::Sm)
+        .pill_style(SegmentedPillStyle::Elevated)
+        .motion(*motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&choice) = choices.get(idx) {
+                cb(CoreWorkspaceAction::SetLocale(choice), window, cx);
+            }
+        });
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::LanguageSection), comp)
+                .icon(IconName::Globe)
+                .trailing(badge),
+        )
+        .child(
+            SettingsGroup::new(comp).motion(*motion).child(
+                div()
+                    .w_full()
+                    .px(ui_rem(comp.metrics.row_pad_x))
+                    .py(ui_rem(comp.metrics.row_pad_y + 2.0))
+                    .child(segmented),
+            ),
+        )
+        .into_any_element()
+}
+
+/// Renders Core's fallback **AI & MCP** preferences tab when `pawsh.ai` is disabled or absent
+/// (e.g. `--no-default-features`), keeping the local Pawsh MCP Server bridge always reachable.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI fallback tab threads MCP toggle state, theme, highlight state, and callback"
+)]
+pub(crate) fn render_mcp_server_fallback_tab(
+    mcp_server_enabled: bool,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreWorkspaceCallback,
+    highlight_target: Option<&SettingsHighlightTarget>,
+    content_scroll: Option<&ScrollHandle>,
+    viewport_bounds: Option<&Rc<Cell<Option<Bounds<Pixels>>>>>,
+    pending_anchor_scroll: Option<&Rc<Cell<bool>>>,
+    on_search_action: Option<&CoreSettingsSearchCallback>,
+) -> AnyElement {
+    let ct = &theme.components;
+    let mcp_server_cb = Rc::clone(on_action);
+    let mcp_server_group = SettingsGroup::new(ct).motion(*motion).child(
+        ToggleRow::new(
+            "ws-mcp-server-enabled",
+            i18n.msg_shared(AppSettingsKey::WorkspaceMcpServerEnabledTitle),
+            mcp_server_enabled,
+            ct,
+        )
+        .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceMcpServerEnabledDesc))
+        .group_position(GroupRowPosition::Only)
+        .motion(*motion)
+        .on_toggle(move |window, cx| {
+            mcp_server_cb(
+                CoreWorkspaceAction::SetMcpServerEnabled(!mcp_server_enabled),
+                window,
+                cx,
+            );
+        }),
+    );
+
+    let section = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(
+            SectionHeader::new(
+                i18n.msg_shared(AppSettingsKey::WorkspaceSectionMcpServer),
+                ct,
+            )
+            .icon(IconName::Server),
+        )
+        .child(mcp_server_group)
+        .into_any_element();
+
+    let wrapped = crate::core_settings::search::wrap_highlighted_section(
+        "mcp_server",
+        highlight_target,
+        content_scroll,
+        viewport_bounds,
+        pending_anchor_scroll,
+        i18n,
+        theme,
+        motion,
+        on_search_action,
+        section,
+    );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0))
+        .child(
+            Banner::new(
+                "ai-mcp-fallback-banner",
+                i18n.msg_shared(AppSettingsKey::AiMcpFallbackNotice),
+                ct,
+            )
+            .tone(Tone::Accent)
+            .icon(IconName::Sparkles)
+            .motion(*motion),
+        )
+        .child(wrapped)
+        .into_any_element()
 }
 
 #[inline]

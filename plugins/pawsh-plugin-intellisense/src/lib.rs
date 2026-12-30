@@ -37,7 +37,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
     PluginInitContext, PluginManifest, PluginResult, ServiceRegistry, SettingsSearchItem,
-    SettingsTabDescriptor, TerminalInputKind,
+    SettingsSubSectionDescriptor, SettingsTabDescriptor, TerminalInputKind,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState, VirtualScrollHandle};
 use pawsh_ui::{
@@ -824,6 +824,10 @@ impl IntelliSenseUiPlugin {
     fn is_manifest_input_active(&self, view: &WorkspaceRenderView<'_>) -> bool {
         view.settings_open
             && view.active_settings_tab == Some(TAB_INTELLISENSE)
+            && matches!(
+                view.active_settings_sub_section,
+                None | Some(settings_tab::SUB_SPECS)
+            )
             && self.manifest_url_focused.load(Ordering::Acquire)
     }
 
@@ -2083,10 +2087,104 @@ impl UiPlugin for IntelliSenseUiPlugin {
         }]
     }
 
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        (tab_id == TAB_INTELLISENSE).then(|| IntellisenseKey::PluginDescription.key().to_string())
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<SettingsSubSectionDescriptor> {
+        if tab_id != TAB_INTELLISENSE {
+            return Vec::new();
+        }
+        let config = self.shared.config.read().clone();
+        let history_count = self.shared.engine.history().read().len()
+            + self.shared.engine.remote().total_remote_history_count();
+        let fig_report = self.shared.engine.fig_specs().report();
+        settings_tab::build_sub_sections(&config, history_count, &fig_report, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_INTELLISENSE {
+            return None;
+        }
+        let config = self.shared.config.read().clone();
+        let history_count = self.shared.engine.history().read().len()
+            + self.shared.engine.remote().total_remote_history_count();
+        let fig_report = self.shared.engine.fig_specs().report();
+        Some(settings_tab::render_intellisense_overview_header(
+            &config,
+            history_count,
+            &fig_report,
+            view,
+        ))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_INTELLISENSE {
+            return None;
+        }
+        let config = self.shared.config.read().clone();
+        let history_count = self.shared.engine.history().read().len()
+            + self.shared.engine.remote().total_remote_history_count();
+        let fig_report = self.shared.engine.fig_specs().report();
+        let pack_status = self.shared.engine.fig_specs().pack_status();
+        let open_dir_error = self.shared.engine.fig_specs().open_dir_error();
+        let manifest_edit = self.manifest_url_edit.lock().clone();
+        let manifest_focused = self.manifest_url_focused.load(Ordering::Acquire);
+        let external = settings_tab::ExternalSpecsUiState {
+            report: &fig_report,
+            pack_status: &pack_status,
+            open_dir_error: open_dir_error.as_deref(),
+            manifest_url_edit: &manifest_edit,
+            manifest_url_focused: manifest_focused,
+        };
+        let update_sink = Rc::clone(sink);
+        let on_update: settings_tab::SettingsUpdateCallback =
+            Rc::new(move |updated, window, cx| {
+                update_sink(
+                    HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::UpdateConfig(updated)),
+                    window,
+                    cx,
+                );
+            });
+        Some(settings_tab::render_intellisense_settings_sub_section(
+            sub_section_id,
+            &config,
+            history_count,
+            &external,
+            view,
+            sink,
+            &on_update,
+        ))
+    }
+
+    fn clear_settings_input_focus(&mut self) {
+        self.manifest_url_focused.store(false, Ordering::Release);
+    }
+
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         use i18n::IntellisenseKey as K;
         vec![
             SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsEnabledLabel.key())
+                .with_anchor(settings_tab::SUB_GENERAL)
                 .with_section(K::SettingsSectionGeneral.key())
                 .with_keywords([
                     K::SettingsTriggerModeLabel.key(),
@@ -2101,6 +2199,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     "intellisense",
                 ]),
             SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsSectionSources.key())
+                .with_anchor(settings_tab::SUB_SOURCES)
                 .with_keywords([
                     K::SettingsSpecsLabel.key(),
                     K::SettingsFilterByEnvLabel.key(),
@@ -2109,6 +2208,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     K::SettingsPathsLabel.key(),
                 ]),
             SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsSectionExternalSpecs.key())
+                .with_anchor(settings_tab::SUB_SPECS)
                 .with_keywords([
                     K::SettingsFigSpecsLabel.key(),
                     K::SettingsActionReloadSpecs.key(),
@@ -2123,6 +2223,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     "sha256",
                 ]),
             SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsSectionRemote.key())
+                .with_anchor(settings_tab::SUB_SOURCES)
                 .with_keywords([
                     K::SettingsRemotePathsLabel.key(),
                     K::SettingsRemotePathTtlLabel.key(),
@@ -2130,6 +2231,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     "ttl",
                 ]),
             SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsSectionMaintenance.key())
+                .with_anchor(settings_tab::SUB_MAINTENANCE)
                 .with_keywords([
                     K::SettingsActionReloadHistory.key(),
                     K::SettingsActionClearHistory.key(),
@@ -3201,5 +3303,95 @@ mod tests {
         // Hot-disable clears core_history handle cleanly.
         shared.clear_core_history_handle();
         assert!(shared.core_history.read().is_none());
+    }
+
+    #[test]
+    fn intellisense_sub_menus_overview_search_anchors_and_focus_gating() {
+        let shared = Arc::new(SharedState::new_with_shared_history());
+        let mut ui = IntelliSenseUiPlugin::with_shared(shared);
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let i18n_reg = pawsh_core::I18nRegistry::with_core_bundles(Locale::En);
+        i18n_reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
+        let i18n = i18n_reg.snapshot();
+        let term_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+
+        let make_view = |sub: Option<&'static str>| WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1024.0), px(720.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_INTELLISENSE),
+            active_settings_sub_section: sub,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let overview = make_view(None);
+        assert!(
+            ui.settings_tab_description(TAB_INTELLISENSE, &overview)
+                .is_some()
+        );
+        let subs = ui.settings_sub_sections(TAB_INTELLISENSE, &overview);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["general", "sources", "specs", "maintenance"]);
+        assert!(
+            ui.render_settings_overview_header(TAB_INTELLISENSE, &overview, &sink)
+                .is_some()
+        );
+        assert!(
+            ui.render_settings_tab(TAB_INTELLISENSE, &overview, &sink)
+                .is_some()
+        );
+        for sub_id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_INTELLISENSE, sub_id, &overview, &sink)
+                    .is_some()
+            );
+        }
+
+        let search_items = ui.settings_search_items(&overview);
+        assert_eq!(search_items.len(), 5);
+        for item in &search_items {
+            let anchor = item.anchor_id.as_deref().expect("search anchor set");
+            assert!(ids.contains(&anchor), "unexpected anchor {anchor}");
+        }
+
+        // Focus gating: manifest URL input only active in Flat (None) or `specs` sub-section.
+        ui.manifest_url_focused.store(true, Ordering::Release);
+        assert!(ui.wants_input(&make_view(Some(settings_tab::SUB_SPECS))));
+        assert!(!ui.wants_input(&make_view(Some(settings_tab::SUB_GENERAL))));
+        assert!(ui.wants_input(&make_view(None)));
+
+        ui.clear_settings_input_focus();
+        assert!(!ui.wants_input(&make_view(None)));
+        assert!(!ui.wants_input(&make_view(Some(settings_tab::SUB_SPECS))));
     }
 }

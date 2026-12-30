@@ -1409,6 +1409,9 @@ fn latency_show_in_tab_title_controls_only_tab_badge_and_preserves_status_and_le
         active_popover: None,
         settings_open: false,
         active_settings_tab: None,
+        active_settings_sub_section: None,
+        settings_highlight_anchor: None,
+        mcp_server_enabled: false,
         reduce_motion: false,
         commands: &commands,
         quick_connect: &[],
@@ -1664,4 +1667,83 @@ fn path_picker_messages_update_host_draft_key_gen_and_importer_cleanly() {
         ui.ui_state().focused_input,
         Some(SshInputFocus::ImportHosts(ImportHostsField::SourcePath))
     );
+}
+
+#[test]
+fn ssh_sub_menus_overview_and_search_anchors_work() {
+    use gpui_kit::{px, size};
+    use pawsh_core::{I18nRegistry, Locale, TabId, ThemeTone, WindowId};
+    use pawsh_plugin_api::{CommandRegistry, ServiceRegistry};
+    use pawsh_ui::{MotionPolicy, ResolvedTheme, TerminalSettings, host_action_sink};
+
+    let shared = Arc::new(RwLock::new(SshSharedState::default()));
+    let mut ui = SshUiPlugin::new(Arc::clone(&shared));
+    let theme = ResolvedTheme::core_default();
+    let reg = I18nRegistry::with_core_bundles(Locale::En);
+    reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
+    let i18n = reg.snapshot();
+    let terminal_settings = TerminalSettings::default();
+    let commands = CommandRegistry::new();
+    let services = ServiceRegistry::new();
+    let motion = MotionPolicy::instant();
+    let sink = host_action_sink(|_, _, _| {});
+    let view = WorkspaceRenderView {
+        window_id: WindowId::new(),
+        theme: &theme,
+        motion: &motion,
+        i18n: &i18n,
+        system_tone: ThemeTone::Dark,
+        system_accent: None,
+        terminal_settings: &terminal_settings,
+        active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+        chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+        tabs: &[],
+        active_tab: TabId::new(),
+        active_pane: None,
+        active_session: None,
+        active_cursor: None,
+        active_env_style: None,
+        all_sessions: &[],
+        zoomed_pane: None,
+        font_zoom_percent: None,
+        window_focused: true,
+        viewport_size: size(px(1200.0), px(800.0)),
+        active_overlay: None,
+        active_popover: None,
+        settings_open: true,
+        active_settings_tab: Some(TAB_SSH),
+        active_settings_sub_section: None,
+        settings_highlight_anchor: None,
+        mcp_server_enabled: false,
+        reduce_motion: false,
+        commands: &commands,
+        quick_connect: &[],
+        plugin_descriptors: &[],
+        services: &services,
+    };
+
+    assert!(ui.settings_tab_description(TAB_SSH, &view).is_some());
+    let subs = ui.settings_sub_sections(TAB_SSH, &view);
+    let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec!["credentials", "config_sync", "connection"]);
+    assert!(
+        ui.render_settings_overview_header(TAB_SSH, &view, &sink)
+            .is_some()
+    );
+    assert!(ui.render_settings_tab(TAB_SSH, &view, &sink).is_some());
+    for id in &ids {
+        assert!(
+            ui.render_settings_sub_section(TAB_SSH, id, &view, &sink)
+                .is_some()
+        );
+    }
+    for item in ui.settings_search_items(&view) {
+        assert!(
+            item.anchor_id.as_deref().is_some_and(|a| ids.contains(&a)),
+            "search item {} must target a valid SSH sub-section anchor",
+            item.title
+        );
+    }
+    ui.clear_settings_input_focus();
+    assert!(!ui.wants_input(&view));
 }

@@ -1,6 +1,18 @@
 # Fluent translation catalog `ThemesKey` (`themes.*`) — English (`en`)
 themes-tab-themes = Themes
+themes-tab-themes-desc = Choose built-in or custom themes, follow OS appearance, and import community palettes.
 themes-tab-colors = Colors
+themes-tab-colors-desc = Preview and customize terminal core, UI chrome, and 16-color ANSI palette tokens.
+themes-sub-gallery-title = Gallery & System Sync
+themes-sub-gallery-desc = Follow OS light/dark/high-contrast mode, system accent, and browse themes
+themes-sub-manage-title = Manage & Community Import
+themes-sub-manage-desc = Duplicate, reset, copy TOML/JSON, or import community theme files
+themes-overview-totals = { $builtin } built-in · { $custom } custom
+themes-overview-follow_system-on = Follow System: On
+themes-overview-follow_system-off = Follow System: Off
+themes-overview-accent-on = System Accent: On
+themes-overview-accent-on_hex = System Accent: { $hex }
+themes-overview-accent-off = System Accent: Off
 themes-filter-all = All ({ $count })
 themes-filter-dark = Dark
 themes-filter-light = Light

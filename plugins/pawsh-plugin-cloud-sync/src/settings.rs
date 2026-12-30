@@ -12,7 +12,9 @@ use crate::state::{
 use crate::team::TeamSyncedItemRecord;
 use crate::team_ui::{TeamVaultsRenderSnapshot, render_team_vaults_section};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
-use pawsh_plugin_api::{HostAction, SyncScopeDescriptor};
+use pawsh_plugin_api::{
+    HostAction, SettingsBadgeTone, SettingsSubSectionDescriptor, SyncScopeDescriptor,
+};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, SecretInput,
     SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput,
@@ -25,6 +27,12 @@ use pawsh_ui::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+
+/// Stable sub-section slugs for Preferences -> Cloud Sync in Sub-Menu mode.
+pub const SUB_ENCRYPTION: &str = "encryption";
+pub const SUB_PROVIDER: &str = "provider";
+pub const SUB_SCOPES: &str = "scopes";
+pub const SUB_HISTORY_TEAMS: &str = "history_teams";
 
 /// Snapshot passed to [`render_settings_tab`] so no lock is held while constructing GPUI elements.
 pub struct SettingsRenderSnapshot {
@@ -88,18 +96,139 @@ fn localize_notice(notice: &SyncNotice, view: &WorkspaceRenderView<'_>) -> Share
     }
 }
 
-pub fn render_settings_tab(
+fn provider_label_key(kind: ProviderKind) -> CloudSyncKey {
+    match kind {
+        ProviderKind::GitHubGist => CloudSyncKey::ProviderGithubGist,
+        ProviderKind::WebDav => CloudSyncKey::ProviderWebDav,
+        ProviderKind::S3 => CloudSyncKey::ProviderS3,
+        ProviderKind::LocalFolder => CloudSyncKey::ProviderFolder,
+    }
+}
+
+fn count_enabled_personal_scopes(cfg: &CloudSyncConfig) -> usize {
+    let s = &cfg.scopes;
+    [
+        s.core_terminal,
+        s.appearance,
+        s.plugins,
+        s.hosts,
+        s.keybindings,
+        s.launch_configs,
+        s.runbooks,
+        s.history,
+    ]
+    .into_iter()
+    .filter(|&on| on)
+    .count()
+}
+
+/// Builds the 4 macOS-style sub-menu descriptors for Preferences -> Cloud Sync.
+pub fn build_settings_sub_sections(
     snap: &SettingsRenderSnapshot,
     view: &WorkspaceRenderView<'_>,
-    sink: &HostActionSink,
-) -> AnyElement {
-    let theme = view.theme.as_ref();
-    let comp = &theme.components;
-    let motion = view.effective_motion();
-    let busy = matches!(snap.status, SyncStatus::Busy(_));
+) -> Vec<SettingsSubSectionDescriptor> {
     let cfg = &snap.config;
+    let enabled_scopes = count_enabled_personal_scopes(cfg);
+    let team_count = cfg.team_vaults.len();
+    let (enc_badge, enc_tone) = if snap.unlocked {
+        (
+            view.msg(CloudSyncKey::StatusReady).to_string(),
+            SettingsBadgeTone::Success,
+        )
+    } else {
+        (
+            view.msg(CloudSyncKey::StatusLocked).to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    };
+    let provider_badge = view.msg(provider_label_key(cfg.provider)).to_string();
+    let scopes_badge = view
+        .fmt(CloudSyncKey::overview_scopes_badge(enabled_scopes, 8))
+        .to_string();
+    let scopes_tone = if enabled_scopes > 0 {
+        SettingsBadgeTone::Accent
+    } else {
+        SettingsBadgeTone::Neutral
+    };
+    let history_teams_badge = view
+        .fmt(CloudSyncKey::overview_history_teams_badge(
+            snap.personal_history_count,
+            team_count,
+        ))
+        .to_string();
+    let history_teams_tone = if team_count > 0 {
+        SettingsBadgeTone::Accent
+    } else {
+        SettingsBadgeTone::Neutral
+    };
 
-    // 1. Vault lock state badge + optional live operation/sync state badge
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_ENCRYPTION,
+            CloudSyncKey::SubEncryptionTitle.key(),
+            CloudSyncKey::SubEncryptionDesc.key(),
+        )
+        .with_icon_path(IconName::Lock.asset_path())
+        .with_badge(enc_badge, enc_tone)
+        .with_keywords([
+            CloudSyncKey::SectionEncryption.key(),
+            CloudSyncKey::FieldPassphrase.key(),
+            "argon2",
+            "aes",
+            "chacha20",
+            "e2ee",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_PROVIDER,
+            CloudSyncKey::SubProviderTitle.key(),
+            CloudSyncKey::SubProviderDesc.key(),
+        )
+        .with_icon_path(IconName::CloudSync.asset_path())
+        .with_badge(provider_badge, SettingsBadgeTone::Accent)
+        .with_keywords([
+            CloudSyncKey::SectionProvider.key(),
+            "gist",
+            "webdav",
+            "s3",
+            "folder",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_SCOPES,
+            CloudSyncKey::SubScopesTitle.key(),
+            CloudSyncKey::SubScopesDesc.key(),
+        )
+        .with_icon_path(IconName::Layers.asset_path())
+        .with_badge(scopes_badge, scopes_tone)
+        .with_keywords([
+            CloudSyncKey::SectionScopes.key(),
+            CloudSyncKey::SectionVault.key(),
+            "auto sync",
+            "credentials",
+            "vault",
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_HISTORY_TEAMS,
+            CloudSyncKey::SubHistoryTeamsTitle.key(),
+            CloudSyncKey::SubHistoryTeamsDesc.key(),
+        )
+        .with_icon_path(IconName::Users.asset_path())
+        .with_badge(history_teams_badge, history_teams_tone)
+        .with_keywords([
+            CloudSyncKey::SectionHistory.key(),
+            CloudSyncKey::SectionTeamVaults.key(),
+            "snapshot",
+            "rollback",
+            "team",
+            "audit",
+        ]),
+    ]
+}
+
+fn build_status_badges(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+) -> AnyElement {
+    let comp = &view.theme.components;
     let vault_badge = if snap.unlocked {
         Badge::new(view.msg(CloudSyncKey::StatusReady), comp)
             .tone(Tone::Success)
@@ -136,21 +265,25 @@ pub fn render_settings_tab(
         .flex_shrink_0()
         .flex()
         .items_center()
+        .flex_wrap()
         .gap(px(6.0))
         .child(vault_badge);
     if let Some((label, tone)) = secondary_badge {
         status_badges = status_badges.child(Badge::new(label, comp).tone(tone));
     }
+    status_badges.into_any_element()
+}
 
-    let last_sync_line = match &cfg.last_synced_at {
-        Some(at) => view.fmt(CloudSyncKey::meta_last_sync(
-            at.as_str(),
-            cfg.last_synced_revision,
-        )),
-        None => view.msg(CloudSyncKey::MetaNeverSynced),
-    };
-
-    // Quick action bar: Test Connection / Push Now / Pull Now / Lock Vault
+fn build_quick_action_bar(
+    id_prefix: &'static str,
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let comp = &view.theme.components;
+    let motion = view.effective_motion();
+    let busy = matches!(snap.status, SyncStatus::Busy(_));
+    let cfg = &snap.config;
     let s_test = Rc::clone(sink);
     let s_push = Rc::clone(sink);
     let s_pull = Rc::clone(sink);
@@ -163,7 +296,7 @@ pub fn render_settings_tab(
         .gap(px(6.0))
         .child(
             Button::new(
-                "cloud-sync-btn-test",
+                SharedString::from(format!("{id_prefix}-test")),
                 view.msg(CloudSyncKey::ActionTest),
                 comp,
             )
@@ -182,7 +315,7 @@ pub fn render_settings_tab(
         )
         .child(
             Button::new(
-                "cloud-sync-btn-push",
+                SharedString::from(format!("{id_prefix}-push")),
                 view.msg(CloudSyncKey::ActionPush),
                 comp,
             )
@@ -204,7 +337,7 @@ pub fn render_settings_tab(
         )
         .child(
             Button::new(
-                "cloud-sync-btn-pull",
+                SharedString::from(format!("{id_prefix}-pull")),
                 view.msg(CloudSyncKey::ActionPull),
                 comp,
             )
@@ -225,7 +358,7 @@ pub fn render_settings_tab(
     if snap.unlocked {
         action_bar = action_bar.child(
             Button::new(
-                "cloud-sync-btn-lock",
+                SharedString::from(format!("{id_prefix}-lock")),
                 view.msg(CloudSyncKey::ActionLock),
                 comp,
             )
@@ -244,37 +377,17 @@ pub fn render_settings_tab(
         );
     }
 
-    let mut root = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(ui_rem(10.5))
-                                .text_color(theme.text_muted)
-                                .child(last_sync_line),
-                        ),
-                )
-                .child(status_badges),
-        )
-        .child(action_bar);
+    action_bar.into_any_element()
+}
 
-    // Optional live feedback / conflict banner
+fn build_status_banner(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let comp = &view.theme.components;
+    let motion = view.effective_motion();
+    let busy = matches!(snap.status, SyncStatus::Busy(_));
     match &snap.status {
         SyncStatus::Conflict {
             remote_device,
@@ -380,7 +493,7 @@ pub fn render_settings_tab(
                         );
                     }),
                 );
-            root = root.child(
+            Some(
                 div()
                     .flex()
                     .flex_col()
@@ -390,32 +503,33 @@ pub fn render_settings_tab(
                             .tone(Tone::Warning)
                             .motion(motion),
                     )
-                    .child(conflict_actions),
-            );
+                    .child(conflict_actions)
+                    .into_any_element(),
+            )
         }
         SyncStatus::Error(err) => {
             let text = snap.status_notice.as_ref().map_or_else(
                 || SharedString::from(err.clone()),
                 |n| localize_notice(n, view),
             );
-            root = root.child(
+            Some(
                 Banner::new("cloud-sync-error-banner", text, comp)
                     .tone(Tone::Danger)
-                    .motion(motion),
-            );
+                    .motion(motion)
+                    .into_any_element(),
+            )
         }
         SyncStatus::Ready(msg) if !msg.is_empty() || snap.status_notice.is_some() => {
             let text = snap.status_notice.as_ref().map_or_else(
                 || SharedString::from(msg.clone()),
                 |n| localize_notice(n, view),
             );
-            if !text.is_empty() {
-                root = root.child(
-                    Banner::new("cloud-sync-ready-banner", text, comp)
-                        .tone(Tone::Accent)
-                        .motion(motion),
-                );
-            }
+            (!text.is_empty()).then(|| {
+                Banner::new("cloud-sync-ready-banner", text, comp)
+                    .tone(Tone::Accent)
+                    .motion(motion)
+                    .into_any_element()
+            })
         }
         SyncStatus::Synced { message, .. }
             if !message.is_empty() || snap.status_notice.is_some() =>
@@ -424,15 +538,200 @@ pub fn render_settings_tab(
                 || SharedString::from(message.clone()),
                 |n| localize_notice(n, view),
             );
-            if !text.is_empty() {
-                root = root.child(
-                    Banner::new("cloud-sync-synced-banner", text, comp)
-                        .tone(Tone::Success)
-                        .motion(motion),
-                );
-            }
+            (!text.is_empty()).then(|| {
+                Banner::new("cloud-sync-synced-banner", text, comp)
+                    .tone(Tone::Success)
+                    .motion(motion)
+                    .into_any_element()
+            })
         }
-        _ => {}
+        _ => None,
+    }
+}
+
+/// Renders the compact Level-1 status overview card + quick actions above the Cloud Sync sub-menu rows.
+pub fn render_settings_overview_header(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let comp = &theme.components;
+    let m = view.density();
+    let motion = view.effective_motion();
+    let cfg = &snap.config;
+
+    let last_sync_line = match &cfg.last_synced_at {
+        Some(at) => view.fmt(CloudSyncKey::meta_last_sync(
+            at.as_str(),
+            cfg.last_synced_revision,
+        )),
+        None => view.msg(CloudSyncKey::MetaNeverSynced),
+    };
+    let enabled_scopes = count_enabled_personal_scopes(cfg);
+    let team_count = cfg.team_vaults.len();
+
+    let meta_badges = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(6.0))
+        .child(
+            Badge::new(view.msg(provider_label_key(cfg.provider)), comp)
+                .tone(Tone::Accent)
+                .icon(IconName::CloudSync)
+                .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.fmt(CloudSyncKey::overview_scopes_badge(enabled_scopes, 8)),
+                comp,
+            )
+            .tone(if enabled_scopes > 0 {
+                Tone::Neutral
+            } else {
+                Tone::Warning
+            })
+            .icon(IconName::Layers)
+            .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(
+                view.fmt(CloudSyncKey::overview_teams_badge(team_count)),
+                comp,
+            )
+            .tone(Tone::Neutral)
+            .icon(IconName::Users)
+            .size(ControlSize::Xs),
+        );
+
+    let card = Card::new(comp)
+        .gap(m.card_pad.min(8.0))
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(ui_rem(8.0))
+                .child(build_status_badges(snap, view))
+                .child(
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .text_color(theme.text_muted)
+                        .child(last_sync_line),
+                ),
+        )
+        .child(meta_badges)
+        .child(build_quick_action_bar(
+            "cloud-sync-overview-btn",
+            snap,
+            view,
+            sink,
+        ));
+
+    let mut root = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(8.0))
+        .child(card);
+    if let Some(banner) = build_status_banner(snap, view, sink) {
+        root = root.child(banner);
+    }
+    root.into_any_element()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloudSyncSectionFilter {
+    All,
+    Encryption,
+    Provider,
+    Scopes,
+    HistoryTeams,
+}
+
+/// Renders a drilled-in macOS-style sub-section of Preferences -> Cloud Sync.
+pub fn render_settings_sub_section(
+    sub_section_id: &str,
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let filter = match sub_section_id {
+        SUB_ENCRYPTION => CloudSyncSectionFilter::Encryption,
+        SUB_PROVIDER => CloudSyncSectionFilter::Provider,
+        SUB_SCOPES => CloudSyncSectionFilter::Scopes,
+        SUB_HISTORY_TEAMS => CloudSyncSectionFilter::HistoryTeams,
+        _ => return None,
+    };
+    Some(render_settings_sections(filter, snap, view, sink))
+}
+
+pub fn render_settings_tab(
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    render_settings_sections(CloudSyncSectionFilter::All, snap, view, sink)
+}
+
+fn render_settings_sections(
+    filter: CloudSyncSectionFilter,
+    snap: &SettingsRenderSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let comp = &theme.components;
+    let motion = view.effective_motion();
+    let busy = matches!(snap.status, SyncStatus::Busy(_));
+    let cfg = &snap.config;
+
+    let mut root = div().w_full().flex().flex_col().gap(px(14.0));
+
+    if filter == CloudSyncSectionFilter::All {
+        let last_sync_line = match &cfg.last_synced_at {
+            Some(at) => view.fmt(CloudSyncKey::meta_last_sync(
+                at.as_str(),
+                cfg.last_synced_revision,
+            )),
+            None => view.msg(CloudSyncKey::MetaNeverSynced),
+        };
+        root = root
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(ui_rem(10.5))
+                                    .text_color(theme.text_muted)
+                                    .child(last_sync_line),
+                            ),
+                    )
+                    .child(build_status_badges(snap, view)),
+            )
+            .child(build_quick_action_bar("cloud-sync-btn", snap, view, sink));
+    }
+
+    if let Some(banner) = build_status_banner(snap, view, sink) {
+        root = root.child(banner);
     }
 
     // 2. Zero-Knowledge Encryption Section
@@ -1229,30 +1528,45 @@ pub fn render_settings_tab(
     };
     let team_section = render_team_vaults_section(&team_snap, view, theme, motion, sink);
 
-    root.child(Divider::horizontal(comp))
-        .child(enc_section)
-        .child(Divider::horizontal(comp))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(8.0))
-                .child(SectionHeader::new(
-                    view.msg(CloudSyncKey::SectionProvider),
-                    comp,
-                ))
-                .child(provider_selector)
-                .child(provider_fields),
-        )
-        .child(Divider::horizontal(comp))
-        .child(scopes_section)
-        .child(Divider::horizontal(comp))
-        .child(vault_section)
-        .child(Divider::horizontal(comp))
-        .child(history_section)
-        .child(Divider::horizontal(comp))
-        .child(team_section)
-        .into_any_element()
+    let provider_section = div()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(8.0))
+        .child(SectionHeader::new(
+            view.msg(CloudSyncKey::SectionProvider),
+            comp,
+        ))
+        .child(provider_selector)
+        .child(provider_fields);
+
+    match filter {
+        CloudSyncSectionFilter::All => root
+            .child(Divider::horizontal(comp))
+            .child(enc_section)
+            .child(Divider::horizontal(comp))
+            .child(provider_section)
+            .child(Divider::horizontal(comp))
+            .child(scopes_section)
+            .child(Divider::horizontal(comp))
+            .child(vault_section)
+            .child(Divider::horizontal(comp))
+            .child(history_section)
+            .child(Divider::horizontal(comp))
+            .child(team_section)
+            .into_any_element(),
+        CloudSyncSectionFilter::Encryption => root.child(enc_section).into_any_element(),
+        CloudSyncSectionFilter::Provider => root.child(provider_section).into_any_element(),
+        CloudSyncSectionFilter::Scopes => root
+            .child(scopes_section)
+            .child(Divider::horizontal(comp))
+            .child(vault_section)
+            .into_any_element(),
+        CloudSyncSectionFilter::HistoryTeams => root
+            .child(history_section)
+            .child(Divider::horizontal(comp))
+            .child(team_section)
+            .into_any_element(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

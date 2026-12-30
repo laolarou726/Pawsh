@@ -15,12 +15,12 @@ use gpui_kit::{
 use pawsh_core::LOCAL_TRANSPORT_ID;
 use pawsh_plugin_api::{
     CORE_CMD_SAVE_LAUNCH_CONFIG, CommandId, HostAction, LaunchConfigService, LaunchConfigSource,
-    LaunchConfigSummary, PluginActions,
+    LaunchConfigSummary, PluginActions, SettingsBadgeTone, SettingsSubSectionDescriptor,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
-    IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
-    SettingsGroup, ToggleRow, Tone, TooltipView,
+    GroupRowPosition, IconButton, SectionHeader, SegmentedControl, SegmentedItem,
+    SegmentedPillStyle, SettingRow, SettingsGroup, ToggleRow, Tone, TooltipView,
 };
 use pawsh_ui::icons::render_icon;
 use pawsh_ui::ui_rem;
@@ -30,6 +30,248 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+/// Sub-menu slug for General & Tracked Sources.
+pub const SUB_BEHAVIOR: &str = "behavior";
+/// Sub-menu slug for Saved Launch Configs & Recent History.
+pub const SUB_LISTS: &str = "lists";
+
+fn tracked_sources_count(state: &QuickLaunchState) -> usize {
+    usize::from(state.config.track_local_dirs)
+        + usize::from(state.config.track_ssh_hosts)
+        + usize::from(state.config.track_other_transports)
+}
+
+fn platform_badge(backend: PlatformMenuBackend) -> (QuickLaunchKey, Tone) {
+    match backend {
+        PlatformMenuBackend::WindowsJumpList => {
+            (QuickLaunchKey::SettingsPlatformWindows, Tone::Accent)
+        }
+        PlatformMenuBackend::MacOsDockMenu => (QuickLaunchKey::SettingsPlatformMacos, Tone::Accent),
+        PlatformMenuBackend::LinuxDesktopQuicklist => {
+            (QuickLaunchKey::SettingsPlatformLinux, Tone::Accent)
+        }
+        PlatformMenuBackend::LinuxFlatpakReadOnly => {
+            (QuickLaunchKey::SettingsPlatformLinux, Tone::Warning)
+        }
+    }
+}
+
+/// Builds macOS-style secondary sub-menu topics for the `Quick Launch` tab.
+#[must_use]
+pub fn build_sub_sections(
+    state: &QuickLaunchState,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<SettingsSubSectionDescriptor> {
+    let sources_count = tracked_sources_count(state);
+    let (behavior_badge, behavior_tone) = if state.config.enabled {
+        (
+            format!("{sources_count}/3"),
+            if sources_count > 0 {
+                SettingsBadgeTone::Success
+            } else {
+                SettingsBadgeTone::Neutral
+            },
+        )
+    } else {
+        (
+            view.msg(QuickLaunchKey::SettingsOverviewOff).to_string(),
+            SettingsBadgeTone::Neutral,
+        )
+    };
+
+    let configs_count = view
+        .services
+        .get::<Arc<dyn LaunchConfigService>>()
+        .map_or(0, |svc| svc.list_configs().len());
+    let history_count = state.history.entries.len();
+    let lists_badge = format!("{configs_count} · {history_count}");
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_BEHAVIOR,
+            QuickLaunchKey::SettingsSubBehaviorTitle.key(),
+            QuickLaunchKey::SettingsSubBehaviorDesc.key(),
+        )
+        .with_icon_path(IconName::Sliders.asset_path())
+        .with_badge(behavior_badge, behavior_tone)
+        .with_keywords([
+            QuickLaunchKey::SettingsEnabledTitle.key(),
+            QuickLaunchKey::SettingsOpenBehaviorTitle.key(),
+            QuickLaunchKey::SettingsMaxItemsTitle.key(),
+            QuickLaunchKey::SettingsTrackLocalTitle.key(),
+            QuickLaunchKey::SettingsTrackSshTitle.key(),
+            QuickLaunchKey::SettingsTrackOtherTitle.key(),
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_LISTS,
+            QuickLaunchKey::SettingsSubListsTitle.key(),
+            QuickLaunchKey::SettingsSubListsDesc.key(),
+        )
+        .with_icon_path(IconName::Layers.asset_path())
+        .with_badge(lists_badge, SettingsBadgeTone::Neutral)
+        .with_keywords([
+            QuickLaunchKey::SettingsSectionLaunchConfigs.key(),
+            QuickLaunchKey::SettingsSectionHistory.key(),
+            QuickLaunchKey::SettingsHistoryClear.key(),
+            QuickLaunchKey::SettingsSyncNow.key(),
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 status summary card above `Quick Launch` sub-menu rows.
+pub fn render_overview_header(
+    state: &QuickLaunchState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let cfg = &state.config;
+    let sources_count = tracked_sources_count(state);
+    let (platform_key, platform_tone) = platform_badge(state.backend);
+    let configs_count = view
+        .services
+        .get::<Arc<dyn LaunchConfigService>>()
+        .map_or(0, |svc| svc.list_configs().len());
+    let pinned_count = state.history.entries.iter().filter(|e| e.pinned).count();
+    let recent_count = state.history.entries.len().saturating_sub(pinned_count);
+
+    Card::new(ct)
+        .elevation(Elevation::Flat)
+        .padding(12.0)
+        .gap(8.0)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(8.0))
+                        .child(render_icon(
+                            IconName::History,
+                            15.0,
+                            if cfg.enabled {
+                                ct.accent
+                            } else {
+                                ct.text_muted
+                            },
+                        ))
+                        .child(
+                            div()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ct.text)
+                                .truncate()
+                                .child(view.msg(QuickLaunchKey::TabTitle)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(6.0))
+                        .child(
+                            Button::new(
+                                "ql-overview-sync-now",
+                                view.msg(QuickLaunchKey::SettingsSyncNow),
+                                ct,
+                            )
+                            .variant(ButtonVariant::Subtle)
+                            .size(ControlSize::Xs)
+                            .icon(IconName::RefreshCw)
+                            .disabled(!cfg.enabled)
+                            .motion(motion)
+                            .on_click(dispatch_msg(sink, QuickLaunchMessage::SyncNow)),
+                        )
+                        .child(
+                            Badge::new(
+                                view.msg(if cfg.enabled {
+                                    QuickLaunchKey::SettingsOverviewOn
+                                } else {
+                                    QuickLaunchKey::SettingsOverviewOff
+                                }),
+                                ct,
+                            )
+                            .tone(if cfg.enabled {
+                                Tone::Success
+                            } else {
+                                Tone::Neutral
+                            })
+                            .size(ControlSize::Sm),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_rem(6.0))
+                .child(
+                    Badge::new(view.msg(platform_key), ct)
+                        .tone(platform_tone)
+                        .max_width(190.0)
+                        .size(ControlSize::Xs),
+                )
+                .child(
+                    Badge::new(
+                        view.fmt(QuickLaunchKey::settings_overview_sources(
+                            sources_count,
+                            3usize,
+                        )),
+                        ct,
+                    )
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
+                )
+                .child(
+                    Badge::new(
+                        view.fmt(QuickLaunchKey::settings_overview_configs(configs_count)),
+                        ct,
+                    )
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
+                )
+                .child(
+                    Badge::new(
+                        view.fmt(QuickLaunchKey::settings_overview_pinned_recent(
+                            pinned_count,
+                            recent_count,
+                        )),
+                        ct,
+                    )
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Renders a single drilled-in `Quick Launch` sub-section in Sub-Menu mode.
+pub fn render_settings_sub_section(
+    sub_section_id: &str,
+    state: &QuickLaunchState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    match sub_section_id {
+        SUB_BEHAVIOR => render_behavior_and_sources_view(state, view, sink),
+        SUB_LISTS => render_lists_view(state, view, sink),
+        _ => render_settings_tab(state, view, sink),
+    }
+}
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -225,25 +467,87 @@ pub fn render_settings_tab(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let (general_block, behavior_block, sources_block, footer_row) =
+        build_behavior_blocks(state, view, sink);
+    let (launch_configs_block, history_block) = build_list_blocks(state, view, sink);
+
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0))
+        .child(general_block)
+        .child(behavior_block)
+        .child(sources_block)
+        .child(launch_configs_block)
+        .child(history_block)
+        .child(footer_row)
+        .into_any_element()
+}
+
+fn render_behavior_and_sources_view(
+    state: &QuickLaunchState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let (general_block, behavior_block, sources_block, footer_row) =
+        build_behavior_blocks(state, view, sink);
+
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0))
+        .child(general_block)
+        .child(behavior_block)
+        .child(sources_block)
+        .child(footer_row)
+        .into_any_element()
+}
+
+fn render_lists_view(
+    state: &QuickLaunchState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let (launch_configs_block, history_block) = build_list_blocks(state, view, sink);
+
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0))
+        .child(launch_configs_block)
+        .child(history_block)
+        .into_any_element()
+}
+
+fn wrap_section(header: SectionHeader, body: AnyElement) -> AnyElement {
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(header)
+        .child(body)
+        .into_any_element()
+}
+
+fn build_behavior_blocks(
+    state: &QuickLaunchState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> (AnyElement, AnyElement, AnyElement, AnyElement) {
     let ct = &view.theme.components;
     let motion = view.effective_motion();
     let cfg = &state.config;
     let child_disabled = !cfg.enabled;
-    let home_dir = dirs::home_dir();
 
-    // 1. Platform integration header (+ Flatpak read-only warning only)
-    let (platform_label_key, platform_tone) = match state.backend {
-        PlatformMenuBackend::WindowsJumpList => {
-            (QuickLaunchKey::SettingsPlatformWindows, Tone::Accent)
-        }
-        PlatformMenuBackend::MacOsDockMenu => (QuickLaunchKey::SettingsPlatformMacos, Tone::Accent),
-        PlatformMenuBackend::LinuxDesktopQuicklist => {
-            (QuickLaunchKey::SettingsPlatformLinux, Tone::Accent)
-        }
-        PlatformMenuBackend::LinuxFlatpakReadOnly => {
-            (QuickLaunchKey::SettingsPlatformLinux, Tone::Warning)
-        }
-    };
+    let (platform_label_key, platform_tone) = platform_badge(state.backend);
 
     let mut header_badges = div()
         .flex()
@@ -276,6 +580,7 @@ pub fn render_settings_tab(
             cfg.enabled,
             ct,
         )
+        .group_position(GroupRowPosition::Only)
         .motion(motion)
         .on_toggle(dispatch_msg(
             sink,
@@ -283,16 +588,37 @@ pub fn render_settings_tab(
         )),
     );
 
-    let flatpak_banner = (state.backend == PlatformMenuBackend::LinuxFlatpakReadOnly).then(|| {
-        Banner::new(
-            "ql-platform-banner",
-            view.msg(QuickLaunchKey::SettingsPlatformFlatpakHint),
-            ct,
-        )
-        .tone(Tone::Warning)
-        .icon(IconName::AppWindow)
-        .motion(motion)
-    });
+    let mut general_col = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(10.0))
+        .child(wrap_section(
+            general_header,
+            general_card.into_any_element(),
+        ));
+
+    if state.backend == PlatformMenuBackend::LinuxFlatpakReadOnly {
+        general_col = general_col.child(
+            Banner::new(
+                "ql-platform-banner",
+                view.msg(QuickLaunchKey::SettingsPlatformFlatpakHint),
+                ct,
+            )
+            .tone(Tone::Warning)
+            .icon(IconName::AppWindow)
+            .motion(motion),
+        );
+    }
+    if let Some(ref err_msg) = state.last_sync_error {
+        general_col = general_col.child(
+            Banner::new("ql-sync-error-banner", err_msg.clone(), ct)
+                .tone(Tone::Danger)
+                .icon(IconName::AlertTriangle)
+                .motion(motion),
+        );
+    }
 
     // 2. Launch behavior & limits
     let open_items = vec![
@@ -382,6 +708,7 @@ pub fn render_settings_tab(
                 cfg.show_quick_tasks,
                 ct,
             )
+            .group_position(GroupRowPosition::Middle)
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -396,6 +723,7 @@ pub fn render_settings_tab(
                 cfg.show_launch_configs,
                 ct,
             )
+            .group_position(GroupRowPosition::Last)
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -404,7 +732,6 @@ pub fn render_settings_tab(
             )),
         );
 
-    // 3. Tracked session sources
     let sources_card = SettingsGroup::new(ct)
         .motion(motion)
         .child(
@@ -414,6 +741,7 @@ pub fn render_settings_tab(
                 cfg.track_local_dirs,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(0, 3))
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -428,6 +756,7 @@ pub fn render_settings_tab(
                 cfg.track_ssh_hosts,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(1, 3))
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -442,6 +771,7 @@ pub fn render_settings_tab(
                 cfg.track_other_transports,
                 ct,
             )
+            .group_position(GroupRowPosition::from_index(2, 3))
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -449,6 +779,61 @@ pub fn render_settings_tab(
                 QuickLaunchMessage::SetTrackOtherTransports(!cfg.track_other_transports),
             )),
         );
+
+    let footer_row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(ui_rem(8.0))
+        .child(
+            Button::new("ql-sync-now", view.msg(QuickLaunchKey::SettingsSyncNow), ct)
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .icon(IconName::RefreshCw)
+                .disabled(child_disabled)
+                .motion(motion)
+                .on_click(dispatch_msg(sink, QuickLaunchMessage::SyncNow)),
+        )
+        .child(
+            Button::new(
+                "ql-reset-defaults",
+                view.msg(QuickLaunchKey::SettingsReset),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::RotateCcw)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, QuickLaunchMessage::ResetDefaults)),
+        )
+        .into_any_element();
+
+    (
+        general_col.into_any_element(),
+        wrap_section(
+            SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionBehavior), ct)
+                .icon(IconName::Sliders),
+            behavior_card.into_any_element(),
+        ),
+        wrap_section(
+            SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionSources), ct)
+                .icon(IconName::Layers),
+            sources_card.into_any_element(),
+        ),
+        footer_row,
+    )
+}
+
+fn build_list_blocks(
+    state: &QuickLaunchState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> (AnyElement, AnyElement) {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let home_dir = dirs::home_dir();
 
     // 4a. Saved & Project Workspace Launch Configs (from decoupled Core LaunchConfigService)
     let launch_svc = view
@@ -679,82 +1064,11 @@ pub fn render_settings_tab(
             .child(list)
     };
 
-    // 5. Footer actions
-    let footer_row = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(ui_rem(8.0))
-        .child(
-            Button::new("ql-sync-now", view.msg(QuickLaunchKey::SettingsSyncNow), ct)
-                .variant(ButtonVariant::Subtle)
-                .size(ControlSize::Sm)
-                .icon(IconName::RefreshCw)
-                .disabled(child_disabled)
-                .motion(motion)
-                .on_click(dispatch_msg(sink, QuickLaunchMessage::SyncNow)),
-        )
-        .child(
-            Button::new(
-                "ql-reset-defaults",
-                view.msg(QuickLaunchKey::SettingsReset),
-                ct,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Sm)
-            .icon(IconName::RotateCcw)
-            .motion(motion)
-            .on_click(dispatch_msg(sink, QuickLaunchMessage::ResetDefaults)),
-        );
-
-    let section = |header: SectionHeader, body: AnyElement| {
-        div()
-            .w_full()
-            .min_w(ui_rem(0.0))
-            .flex()
-            .flex_col()
-            .gap(ui_rem(6.0))
-            .child(header)
-            .child(body)
-    };
-
-    let mut root = div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(14.0))
-        .child(section(general_header, general_card.into_any_element()));
-    if let Some(banner) = flatpak_banner {
-        root = root.child(banner);
-    }
-
-    if let Some(ref err_msg) = state.last_sync_error {
-        root = root.child(
-            Banner::new("ql-sync-error-banner", err_msg.clone(), ct)
-                .tone(Tone::Danger)
-                .icon(IconName::AlertTriangle)
-                .motion(motion),
-        );
-    }
-
-    root.child(section(
-        SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionBehavior), ct)
-            .icon(IconName::Sliders),
-        behavior_card.into_any_element(),
-    ))
-    .child(section(
-        SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionSources), ct)
-            .icon(IconName::Layers),
-        sources_card.into_any_element(),
-    ))
-    .child(section(
-        launch_configs_header,
-        launch_configs_card.into_any_element(),
-    ))
-    .child(section(history_header, history_card.into_any_element()))
-    .child(footer_row)
-    .into_any_element()
+    (
+        wrap_section(
+            launch_configs_header,
+            launch_configs_card.into_any_element(),
+        ),
+        wrap_section(history_header, history_card.into_any_element()),
+    )
 }

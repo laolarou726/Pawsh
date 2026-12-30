@@ -42,6 +42,7 @@ use pawsh_config::{
     KeybindingConflict, KeybindingsConfig, LogConfig, SettingsLayoutMode, UiSettings,
     UpdateSettings, WindowSettings, WorkspaceSettings,
 };
+use pawsh_plugin_api::SettingsSubSectionDescriptor;
 use pawsh_term::LocalProfileCatalog;
 use pawsh_ui::{UiExtensionRegistry, WorkspaceRenderView};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -306,7 +307,7 @@ pub struct CoreSettingsSearchUiState {
     pub(crate) terminal_category: Rc<Cell<TerminalSettingsCategory>>,
     pub(crate) workspace_category: Rc<Cell<WorkspaceSettingsCategory>>,
     pub(crate) about_category: Rc<Cell<AboutSettingsCategory>>,
-    pub(crate) active_sub_section: Rc<Cell<Option<SettingsSubSection>>>,
+    pub(crate) active_sub_section: Rc<RefCell<Option<SettingsSubSection>>>,
     pub(crate) collapsed_nav_groups: Rc<RefCell<FxHashSet<u8>>>,
     plugin_config_revision: u64,
     cache: RefCell<SettingsSearchCache>,
@@ -316,7 +317,7 @@ pub struct CoreSettingsSearchUiState {
 /// handlers in `core_settings::mod` and `core_settings::sub_menu` update state consistently.
 #[derive(Clone)]
 pub(crate) struct SettingsNavCells {
-    pub(crate) active_sub_section: Rc<Cell<Option<SettingsSubSection>>>,
+    pub(crate) active_sub_section: Rc<RefCell<Option<SettingsSubSection>>>,
     pub(crate) terminal_category: Rc<Cell<TerminalSettingsCategory>>,
     pub(crate) workspace_category: Rc<Cell<WorkspaceSettingsCategory>>,
     pub(crate) about_category: Rc<Cell<AboutSettingsCategory>>,
@@ -327,19 +328,19 @@ impl SettingsNavCells {
     /// Drills into `sub` in Sub-menu mode, synchronizing the underlying category cell and
     /// resetting content scroll to the top.
     pub(crate) fn enter_sub_section(&self, sub: SettingsSubSection) {
-        self.active_sub_section.set(Some(sub));
-        match sub {
-            SettingsSubSection::Terminal(cat) => self.terminal_category.set(cat),
-            SettingsSubSection::Workspace(cat) => self.workspace_category.set(cat),
-            SettingsSubSection::About(cat) => self.about_category.set(cat),
-            SettingsSubSection::Plugins(_) => {}
+        match &sub {
+            SettingsSubSection::Terminal(cat) => self.terminal_category.set(*cat),
+            SettingsSubSection::Workspace(cat) => self.workspace_category.set(*cat),
+            SettingsSubSection::About(cat) => self.about_category.set(*cat),
+            SettingsSubSection::Plugins(_) | SettingsSubSection::Plugin { .. } => {}
         }
+        *self.active_sub_section.borrow_mut() = Some(sub);
         self.content_scroll.set_offset(point(px(0.0), px(0.0)));
     }
 
     /// Returns from a drilled-in sub-section back to the category's sub-menu overview.
     pub(crate) fn exit_sub_section(&self) {
-        self.active_sub_section.set(None);
+        *self.active_sub_section.borrow_mut() = None;
         self.content_scroll.set_offset(point(px(0.0), px(0.0)));
     }
 }
@@ -362,7 +363,7 @@ impl Default for CoreSettingsSearchUiState {
             terminal_category: Rc::new(Cell::new(TerminalSettingsCategory::All)),
             workspace_category: Rc::new(Cell::new(WorkspaceSettingsCategory::All)),
             about_category: Rc::new(Cell::new(AboutSettingsCategory::All)),
-            active_sub_section: Rc::new(Cell::new(None)),
+            active_sub_section: Rc::new(RefCell::new(None)),
             collapsed_nav_groups: Rc::new(RefCell::new(FxHashSet::default())),
             plugin_config_revision: 0,
             cache: RefCell::new(SettingsSearchCache::default()),
@@ -394,7 +395,8 @@ impl CoreSettingsSearchUiState {
     #[must_use]
     pub fn active_sub_section_for_tab(&self, tab_id: &str) -> Option<SettingsSubSection> {
         self.active_sub_section
-            .get()
+            .borrow()
+            .clone()
             .filter(|sub| sub.matches_tab(tab_id))
     }
 
@@ -460,7 +462,7 @@ impl CoreSettingsSearchUiState {
                 }
             }
             SettingsLayoutMode::Flat => {
-                self.active_sub_section.set(None);
+                *self.active_sub_section.borrow_mut() = None;
                 if self.highlighted_target.is_none() {
                     self.terminal_category.set(TerminalSettingsCategory::All);
                     self.workspace_category.set(WorkspaceSettingsCategory::All);
@@ -480,7 +482,26 @@ impl CoreSettingsSearchUiState {
         has_sub_query: bool,
         layout_mode: SettingsLayoutMode,
     ) {
-        let matched_sub = SettingsSubSection::for_search_target(tab_id, anchor_id, has_sub_query);
+        self.route_search_target_with_plugins(tab_id, anchor_id, has_sub_query, layout_mode, &[]);
+    }
+
+    /// Variant of [`Self::route_search_target`] that also routes plugin `anchor_id` hits matching
+    /// a registered plugin [`SettingsSubSectionDescriptor`] straight into
+    /// [`SettingsSubSection::Plugin`].
+    pub fn route_search_target_with_plugins(
+        &mut self,
+        tab_id: &str,
+        anchor_id: Option<&str>,
+        has_sub_query: bool,
+        layout_mode: SettingsLayoutMode,
+        plugin_sub_sections: &[SettingsSubSectionDescriptor],
+    ) {
+        let matched_sub = SettingsSubSection::for_search_target_with_plugins(
+            tab_id,
+            anchor_id,
+            has_sub_query,
+            plugin_sub_sections,
+        );
         if layout_mode.is_sub_menu() {
             if let Some(sub) = matched_sub {
                 self.enter_sub_section(sub);
@@ -488,7 +509,7 @@ impl CoreSettingsSearchUiState {
                 self.exit_sub_section();
             }
         } else {
-            self.active_sub_section.set(None);
+            *self.active_sub_section.borrow_mut() = None;
             if let Some(anchor) = anchor_id {
                 match tab_id {
                     crate::core_settings::TAB_TERMINAL
@@ -555,7 +576,7 @@ impl CoreSettingsSearchUiState {
         self.terminal_category.set(TerminalSettingsCategory::All);
         self.workspace_category.set(WorkspaceSettingsCategory::All);
         self.about_category.set(AboutSettingsCategory::All);
-        self.active_sub_section.set(None);
+        *self.active_sub_section.borrow_mut() = None;
     }
 
     /// Returns `true` when the trimmed search query is non-empty.

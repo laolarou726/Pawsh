@@ -257,6 +257,18 @@ impl Render for PawshWorkbench {
             &self.services.ui_extensions,
         )
         .to_string();
+        let active_settings_sub_section = self
+            .state
+            .settings_search_ui
+            .active_sub_section_for_tab(&active_settings_tab)
+            .map(|sub| sub.slug().to_string());
+        let settings_highlight_anchor = self
+            .state
+            .settings_search_ui
+            .highlighted_target
+            .as_ref()
+            .filter(|h| h.tab_id == active_settings_tab)
+            .map(|h| h.anchor_id.clone());
 
         if settings_phase.is_mounted() {
             if self.overlays.settings_page_transition.current().as_str()
@@ -297,6 +309,9 @@ impl Render for PawshWorkbench {
             active_popover: self.state.active_popover.as_ref(),
             settings_open: self.state.settings_open,
             active_settings_tab: Some(active_settings_tab.as_str()),
+            active_settings_sub_section: active_settings_sub_section.as_deref(),
+            settings_highlight_anchor: settings_highlight_anchor.as_deref(),
+            mcp_server_enabled: self.state.workspace_ui.mcp_server_enabled,
             reduce_motion,
             commands: self.services.plugin_host.commands(),
             quick_connect: self.services.plugin_host.quick_connect_providers(),

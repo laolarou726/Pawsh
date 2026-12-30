@@ -283,3 +283,114 @@ impl PawshPlugin for NotificationsPlugin {
         }
     }
 }
+
+#[cfg(test)]
+mod sub_menu_tests {
+    use super::*;
+    use crate::state::NotificationInputField;
+    use gpui_kit::{px, size};
+    use pawsh_core::{I18nRegistry, TabId, ThemeTone, WindowId};
+    use pawsh_plugin_api::{ActiveSessionsDisplay, CommandRegistry, ServiceRegistry};
+    use pawsh_ssh::credentials::InMemoryCredentialStore;
+    use pawsh_ui::{
+        ChromeLayoutState, MotionPolicy, ResolvedTheme, TerminalSettings, WorkspaceRenderView,
+        host_action_sink,
+    };
+
+    #[test]
+    fn notifications_sub_menus_overview_search_anchors_and_focus_gating() {
+        let vault =
+            NotificationsCredentialVault::with_store(Arc::new(InMemoryCredentialStore::new()));
+        let (_, mut ui) = create_plugin_pair_with_vault(vault);
+        ui.runtime().state.write().activate_with(None);
+
+        let theme = Arc::new(ResolvedTheme::core_default());
+        let motion = MotionPolicy::instant();
+        let i18n = I18nRegistry::new().snapshot();
+        let term_cfg = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let sink = host_action_sink(|_, _, _| {});
+
+        let mut view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_cfg,
+            active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1100.0), px(760.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_NOTIFICATIONS),
+            active_settings_sub_section: None,
+            settings_highlight_anchor: None,
+            mcp_server_enabled: false,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert!(
+            ui.settings_tab_description(TAB_NOTIFICATIONS, &view)
+                .is_some()
+        );
+        let subs = ui.settings_sub_sections(TAB_NOTIFICATIONS, &view);
+        let ids: Vec<&str> = subs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["triggers", "monitoring", "push", "history"]);
+
+        assert!(
+            ui.render_settings_overview_header(TAB_NOTIFICATIONS, &view, &sink)
+                .is_some()
+        );
+        for id in &ids {
+            assert!(
+                ui.render_settings_sub_section(TAB_NOTIFICATIONS, id, &view, &sink)
+                    .is_some()
+            );
+        }
+        assert!(
+            ui.render_settings_sub_section(TAB_NOTIFICATIONS, "unknown", &view, &sink)
+                .is_none()
+        );
+        assert!(
+            ui.render_settings_tab(TAB_NOTIFICATIONS, &view, &sink)
+                .is_some()
+        );
+
+        for item in ui.settings_search_items(&view) {
+            let anchor = item
+                .anchor_id
+                .as_deref()
+                .expect("notifications search item must specify anchor");
+            assert!(ids.contains(&anchor), "unknown anchor `{anchor}`");
+        }
+
+        ui.inputs.focused = Some(NotificationInputField::NtfyTopic);
+        view.active_settings_sub_section = Some("push");
+        assert!(ui.wants_input(&view));
+        view.active_settings_sub_section = Some("triggers");
+        assert!(!ui.wants_input(&view));
+
+        ui.clear_settings_input_focus();
+        assert_eq!(ui.inputs.focused, None);
+        view.active_settings_sub_section = None;
+        assert!(!ui.wants_input(&view));
+    }
+}

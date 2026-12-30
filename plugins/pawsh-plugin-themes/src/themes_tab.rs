@@ -11,18 +11,24 @@ use gpui_kit::{
     AnyElement, FontWeight, IntoElement, ListSizingBehavior, ParentElement, Styled, div,
 };
 use pawsh_core::{CoreKey, I18nSnapshot, RgbColor, ThemePalette, ThemeTone};
+use pawsh_plugin_api::{SettingsBadgeTone, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, EmptyState, SectionHeader,
-    SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, SettingsGroup, StatusDot,
-    SwatchPill, TextInput, ToggleRow, VirtualList,
+    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, Elevation, EmptyState,
+    GroupRowPosition, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
+    SelectableCard, SettingsGroup, StatusDot, SwatchPill, TextInput, ToggleRow, VirtualList,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, I18nUiExt, IconName, MotionPolicy, ResolvedTheme, Tone,
-    WorkspaceRenderView, rgb_to_hsla, swatch_dot_border,
+    WorkspaceRenderView, render_icon, rgb_to_hsla, swatch_dot_border,
 };
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// Sub-menu slug for Theme Gallery & System Sync.
+pub const SUB_GALLERY: &str = "gallery";
+/// Sub-menu slug for Active Theme Management & Community Import.
+pub const SUB_MANAGE: &str = "manage";
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -121,6 +127,7 @@ pub(crate) fn render_system_accent_card(
                 enabled,
                 ct,
             )
+            .group_position(GroupRowPosition::First)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -160,6 +167,250 @@ pub fn render_toast_banner(
     )
 }
 
+/// Builds macOS-style secondary sub-menu topics for the `Themes` tab.
+#[must_use]
+pub fn build_sub_sections(
+    shared: &ThemesSharedState,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<SettingsSubSectionDescriptor> {
+    let i18n = view.i18n.as_ref();
+    let registry = &shared.registry;
+    let all_themes = registry.list();
+    let builtin_count = all_themes.iter().filter(|t| t.builtin).count();
+    let custom_count = all_themes.len().saturating_sub(builtin_count);
+    let active_theme_id = shared.effective_theme_id_for_tone(view.system_tone);
+    let active_name = registry
+        .get(active_theme_id)
+        .map_or_else(|| view.theme.palette.name.clone(), |t| t.name.clone());
+
+    vec![
+        SettingsSubSectionDescriptor::new(
+            SUB_GALLERY,
+            ThemesKey::SubGalleryTitle.key(),
+            ThemesKey::SubGalleryDesc.key(),
+        )
+        .with_icon_path(IconName::Palette.asset_path())
+        .with_badge(active_name, SettingsBadgeTone::Accent)
+        .with_keywords([
+            ThemesKey::FollowSystemTitle.key(),
+            ThemesKey::SystemAccentTitle.key(),
+            ThemesKey::AutoHighContrastTitle.key(),
+            ThemesKey::FilterDark.key(),
+            ThemesKey::FilterLight.key(),
+            ThemesKey::FilterCustom.key(),
+        ]),
+        SettingsSubSectionDescriptor::new(
+            SUB_MANAGE,
+            ThemesKey::SubManageTitle.key(),
+            ThemesKey::SubManageDesc.key(),
+        )
+        .with_icon_path(IconName::FileInput.asset_path())
+        .with_badge(
+            i18n.fmt(ThemesKey::overview_totals(builtin_count, custom_count)),
+            SettingsBadgeTone::Neutral,
+        )
+        .with_keywords([
+            ThemesKey::SectionActiveTheme.key(),
+            ThemesKey::SectionCommunityImport.key(),
+            ThemesKey::BtnDuplicate.key(),
+            ThemesKey::BtnCopyToml.key(),
+            ThemesKey::BtnCopyJson.key(),
+            ThemesKey::ImportBtnFile.key(),
+            ".itermcolors",
+        ]),
+    ]
+}
+
+/// Renders the compact Level-1 status summary card above `Themes` sub-menu rows.
+pub fn render_themes_overview_header(
+    ui: &ThemesUiState,
+    shared: &ThemesSharedState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let i18n = view.i18n.as_ref();
+    let registry = &shared.registry;
+    let all_themes = registry.list();
+    let builtin_count = all_themes.iter().filter(|t| t.builtin).count();
+    let custom_count = all_themes.len().saturating_sub(builtin_count);
+    let active_theme_id = shared.effective_theme_id_for_tone(view.system_tone);
+    let active_palette = registry.get(active_theme_id).unwrap_or(&theme.palette);
+
+    let (tone_label, tone_badge) = if !active_palette.builtin {
+        (i18n.msg_shared(ThemesKey::BadgeCustom), Tone::Accent)
+    } else if active_palette.is_light {
+        (i18n.msg_shared(ThemesKey::ToneLight), Tone::Neutral)
+    } else {
+        (i18n.msg_shared(ThemesKey::ToneDark), Tone::Neutral)
+    };
+
+    let follow_label = i18n.msg_shared(if shared.follow_system {
+        ThemesKey::OverviewFollowSystemOn
+    } else {
+        ThemesKey::OverviewFollowSystemOff
+    });
+    let follow_tone = if shared.follow_system {
+        Tone::Accent
+    } else {
+        Tone::Neutral
+    };
+
+    let detected_accent = view.system_accent.or(shared.system_accent);
+    let (accent_label, accent_tone) = if shared.use_system_accent {
+        if let Some(rgb) = detected_accent {
+            let hex = rgb.to_hex();
+            (
+                i18n.fmt_shared(ThemesKey::overview_accent_on_hex(hex.as_str())),
+                Tone::Accent,
+            )
+        } else {
+            (i18n.msg_shared(ThemesKey::OverviewAccentOn), Tone::Accent)
+        }
+    } else {
+        (i18n.msg_shared(ThemesKey::OverviewAccentOff), Tone::Neutral)
+    };
+
+    let c = &active_palette.colors;
+    let swatches = [
+        c.term_bg,
+        c.surface,
+        c.accent,
+        active_palette.ansi.red,
+        active_palette.ansi.green,
+        active_palette.ansi.yellow,
+        active_palette.ansi.magenta,
+    ];
+    let mut swatch_bar = div()
+        .w_full()
+        .h(ui_rem(8.0))
+        .rounded(ui_rem(ct.radius_xs))
+        .overflow_hidden()
+        .border_1()
+        .border_color(ct.border_overlay)
+        .flex();
+    for sw in swatches {
+        swatch_bar = swatch_bar.child(div().flex_1().h_full().bg(rgb_to_hsla(sw, 1.0)));
+    }
+
+    let card = Card::new(ct)
+        .elevation(Elevation::Flat)
+        .padding(12.0)
+        .gap(8.0)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(8.0))
+                        .child(render_icon(IconName::Palette, 15.0, ct.accent))
+                        .child(
+                            div()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ct.text)
+                                .truncate()
+                                .child(active_palette.name.clone()),
+                        ),
+                )
+                .child(
+                    Badge::new(tone_label, ct)
+                        .tone(tone_badge)
+                        .size(ControlSize::Sm),
+                ),
+        )
+        .child(swatch_bar)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_rem(6.0))
+                .child(
+                    Badge::new(follow_label, ct)
+                        .tone(follow_tone)
+                        .size(ControlSize::Xs),
+                )
+                .child(
+                    Badge::new(accent_label, ct)
+                        .tone(accent_tone)
+                        .size(ControlSize::Xs),
+                )
+                .child(
+                    Badge::new(
+                        i18n.fmt_shared(ThemesKey::overview_totals(builtin_count, custom_count)),
+                        ct,
+                    )
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
+                ),
+        );
+
+    let mut root = div().w_full().flex().flex_col().gap(ui_rem(8.0));
+    if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), i18n, theme, motion, sink)
+    {
+        root = root.child(banner);
+    }
+    root.child(card).into_any_element()
+}
+
+/// Renders a single drilled-in sub-section of the `Themes` tab in Sub-Menu mode.
+pub fn render_themes_sub_section(
+    sub_section_id: &str,
+    ui: &ThemesUiState,
+    shared: &ThemesSharedState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let i18n = view.i18n.as_ref();
+
+    let mut root = div().w_full().flex().flex_col().gap(ui_rem(12.0));
+    if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), i18n, theme, motion, sink)
+    {
+        root = root.child(banner);
+    }
+
+    match sub_section_id {
+        SUB_GALLERY => {
+            let all_themes = shared.registry.list();
+            let follow_system_section =
+                render_follow_system_section(shared, &all_themes, view, motion, sink);
+            let (filter_control, grid) =
+                render_gallery_controls(ui, shared, &all_themes, view, sink);
+            root.child(follow_system_section)
+                .child(Divider::horizontal(ct))
+                .child(filter_control)
+                .child(grid)
+                .into_any_element()
+        }
+        SUB_MANAGE => {
+            let active_actions = render_active_theme_actions_section(shared, view, sink);
+            let community_import = render_community_import_section(ui, i18n, theme, motion, sink);
+            root.child(active_actions)
+                .child(Divider::horizontal(ct))
+                .child(community_import)
+                .into_any_element()
+        }
+        _ => render_themes_tab(ui, shared, view, sink),
+    }
+}
+
 /// Renders the `Themes` Preferences tab contributed by `pawsh.themes`.
 pub fn render_themes_tab(
     ui: &ThemesUiState,
@@ -171,20 +422,49 @@ pub fn render_themes_tab(
     let ct = &theme.components;
     let motion = view.effective_motion();
     let i18n = view.i18n.as_ref();
-    let registry = &shared.registry;
+    let all_themes = shared.registry.list();
+
+    let follow_system_section =
+        render_follow_system_section(shared, &all_themes, view, motion, sink);
+    let (filter_control, grid) = render_gallery_controls(ui, shared, &all_themes, view, sink);
+    let active_actions = render_active_theme_actions_section(shared, view, sink);
+    let community_import_section = render_community_import_section(ui, i18n, theme, motion, sink);
+
+    let mut root = div().w_full().flex().flex_col().gap(ui_rem(12.0));
+    if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), i18n, theme, motion, sink)
+    {
+        root = root.child(banner);
+    }
+
+    root.child(follow_system_section)
+        .child(Divider::horizontal(ct))
+        .child(filter_control)
+        .child(grid)
+        .child(Divider::horizontal(ct))
+        .child(active_actions)
+        .child(Divider::horizontal(ct))
+        .child(community_import_section)
+        .into_any_element()
+}
+
+fn render_gallery_controls(
+    ui: &ThemesUiState,
+    shared: &ThemesSharedState,
+    all_themes: &[&ThemePalette],
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> (AnyElement, AnyElement) {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let i18n = view.i18n.as_ref();
     let active_theme_id = shared.effective_theme_id_for_tone(view.system_tone);
-    let all_themes = registry.list();
     let filtered: Vec<&ThemePalette> = all_themes
         .iter()
         .copied()
         .filter(|t| ui.theme_filter.matches(t))
         .collect();
 
-    // Follow System Appearance section
-    let follow_system_section =
-        render_follow_system_section(shared, &all_themes, view, motion, sink);
-
-    // Animated segmented category filter bar (`All`, `Dark`, `Light`, `Custom`)
     let mut active_filter_idx = 0usize;
     let filter_items: Vec<SegmentedItem> = ThemeFilter::ALL
         .iter()
@@ -216,9 +496,9 @@ pub fn render_themes_tab(
     )
     .size(ControlSize::Sm)
     .pill_style(SegmentedPillStyle::Elevated)
-    .motion(motion);
+    .motion(motion)
+    .into_any_element();
 
-    // Virtualized 2-column theme selector grid (equal-height CardRow + SelectableCard with 7-swatch strip)
     let grid: AnyElement = if filtered.is_empty() {
         let empty_dup_id = active_theme_id.to_string();
         Card::new(ct)
@@ -243,9 +523,6 @@ pub fn render_themes_tab(
         let theme_arc = Arc::clone(view.theme);
         let sink_rc = Rc::clone(sink);
 
-        // Wrap the `ListSizingBehavior::Infer` + `max_h(...)` VirtualList in a non-scrolling
-        // flex item so Taffy inside the outer Preferences scroll container never inflates
-        // phantom blank height below the capped theme gallery.
         div()
             .w_full()
             .min_w(ui_rem(0.0))
@@ -285,7 +562,21 @@ pub fn render_themes_tab(
             .into_any_element()
     };
 
-    // Inline management actions: Duplicate, Reset/Delete, Copy TOML, Copy JSON, Paste (TOML/JSON)
+    (filter_control, grid)
+}
+
+fn render_active_theme_actions_section(
+    shared: &ThemesSharedState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let i18n = view.i18n.as_ref();
+    let registry = &shared.registry;
+    let active_theme_id = shared.effective_theme_id_for_tone(view.system_tone);
+
     let active_id_dup = active_theme_id.to_string();
     let active_id_reset = active_theme_id.to_string();
     let is_custom_active = !ThemeRegistry::is_builtin_id(active_theme_id);
@@ -386,30 +677,13 @@ pub fn render_themes_tab(
             .badge(Badge::new(i18n.msg_shared(ThemesKey::BadgeModified), ct).tone(Tone::Warning));
     }
 
-    let mut root = div().w_full().flex().flex_col().gap(ui_rem(12.0));
-    if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), i18n, theme, motion, sink)
-    {
-        root = root.child(banner);
-    }
-
-    let community_import_section = render_community_import_section(ui, i18n, theme, motion, sink);
-
-    root.child(follow_system_section)
-        .child(Divider::horizontal(ct))
-        .child(filter_control)
-        .child(grid)
-        .child(Divider::horizontal(ct))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(8.0))
-                .child(active_header)
-                .child(actions_row),
-        )
-        .child(Divider::horizontal(ct))
-        .child(community_import_section)
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(8.0))
+        .child(active_header)
+        .child(actions_row)
         .into_any_element()
 }
 
@@ -622,6 +896,11 @@ fn render_follow_system_section(
             shared.follow_system,
             ct,
         )
+        .group_position(if shared.follow_system {
+            GroupRowPosition::First
+        } else {
+            GroupRowPosition::Only
+        })
         .motion(motion)
         .on_toggle(dispatch_msg(
             sink,
@@ -833,6 +1112,7 @@ fn render_auto_high_contrast_card(
                 shared.auto_high_contrast,
                 ct,
             )
+            .group_position(GroupRowPosition::First)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,

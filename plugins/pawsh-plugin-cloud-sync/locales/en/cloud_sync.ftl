@@ -1,6 +1,18 @@
 # Fluent translation catalog `CloudSyncKey` (`cloud_sync.*`) — English (`en`)
 cloud_sync-tab-label = Cloud Sync
+cloud_sync-tab-description = End-to-end encrypted configuration sync, credential vault, revision history, and shared team vaults.
 cloud_sync-settings-title = Cloud Sync
+cloud_sync-submenu-encryption-title = Encryption & Vault Key
+cloud_sync-submenu-encryption-desc = Master sync passphrase, cipher suite, Argon2 KDF strength, and local credential persistence.
+cloud_sync-submenu-provider-title = Sync Provider
+cloud_sync-submenu-provider-desc = Configure GitHub Gist, WebDAV, S3-compatible storage, or local sync folder.
+cloud_sync-submenu-scopes-title = Sync Scopes & Credential Vault
+cloud_sync-submenu-scopes-desc = Choose synced data scopes, auto-sync cadence, and opt-in encrypted credential vault items.
+cloud_sync-submenu-history_teams-title = Revisions & Team Vaults
+cloud_sync-submenu-history_teams-desc = Encrypted snapshot history, safe rollback, and shared role-based team vaults.
+cloud_sync-overview-scopes_badge = { $enabled }/{ $total } scopes
+cloud_sync-overview-teams_badge = { $count } team vaults
+cloud_sync-overview-history_teams_badge = { $snapshots } snaps · { $teams } teams
 cloud_sync-status-locked = Vault Locked
 cloud_sync-status-ready = Vault Unlocked
 cloud_sync-status-testing = Testing connection…

@@ -20,8 +20,8 @@ use gpui_kit::{
     StyledText, Window, div,
 };
 use pawsh_components::{
-    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, ProgressBar, SectionHeader,
-    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, ToggleRow, Tone,
+    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, GroupRowPosition, ProgressBar,
+    SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, ToggleRow, Tone,
 };
 use pawsh_config::{UpdateChannel, UpdateSettings};
 use pawsh_core::{CoreKey, I18nSnapshot};
@@ -178,6 +178,7 @@ pub fn render_about_tab(
         on_action,
         &noop_bundle_cb,
         AboutSettingsCategory::All,
+        true,
         None,
         None,
         None,
@@ -203,6 +204,7 @@ pub(crate) fn render_about_tab_with_highlight(
     on_action: &CoreUpdateCallback,
     on_bundle_action: &CoreSettingsBundleCallback,
     category: AboutSettingsCategory,
+    include_hero: bool,
     highlight_target: Option<&SettingsHighlightTarget>,
     content_scroll: Option<&ScrollHandle>,
     viewport_bounds: Option<&Rc<Cell<Option<Bounds<Pixels>>>>>,
@@ -234,7 +236,7 @@ pub(crate) fn render_about_tab_with_highlight(
     };
 
     let mut sections: Vec<AnyElement> = Vec::with_capacity(6);
-    if show("hero") {
+    if include_hero && show("hero") {
         sections.push(wrap(
             "hero",
             render_hero_card(snapshot, settings, i18n, theme, motion, on_action),
@@ -300,7 +302,7 @@ pub(crate) fn render_about_tab_with_highlight(
     col.into_any_element()
 }
 
-fn render_hero_card(
+pub(crate) fn render_hero_card(
     snapshot: &UpdateSnapshot,
     settings: &UpdateSettings,
     i18n: &I18nSnapshot,
@@ -356,7 +358,12 @@ fn render_hero_card(
                 ),
         );
 
-    // 2. Version pill + platform caption (+ Check for Updates action when auto-updater is enabled)
+    // 2. Version pill + release date + platform caption (+ Check for Updates action when auto-updater is enabled)
+    let version_badge_label = if let Some(date) = current_release_date() {
+        format!("v{} · {date}", snapshot.current_version)
+    } else {
+        format!("v{}", snapshot.current_version)
+    };
     let version_info = div()
         .flex_1()
         .min_w(ui_rem(0.0))
@@ -365,7 +372,7 @@ fn render_hero_card(
         .items_center()
         .gap(ui_rem(8.0))
         .child(
-            Badge::new(format!("v{}", snapshot.current_version), comp)
+            Badge::new(version_badge_label, comp)
                 .tone(Tone::Accent)
                 .size(ControlSize::Sm),
         )
@@ -1467,6 +1474,7 @@ fn render_preferences_section(
                 settings.auto_check,
                 comp,
             )
+            .group_position(GroupRowPosition::First)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 cb_toggle(CoreUpdateAction::SetAutoCheck(next_auto), window, cx);
@@ -1655,7 +1663,133 @@ fn render_build_info_section(
         .into_any_element()
 }
 
-fn render_links_row(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI compact build summary for About Level 1 threads snapshot, update settings, plugin counts, theme, motion, and callback"
+)]
+pub(crate) fn render_about_overview_build_summary(
+    snapshot: &UpdateSnapshot,
+    settings: &UpdateSettings,
+    active_plugins: usize,
+    total_plugins: usize,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreUpdateCallback,
+) -> AnyElement {
+    let comp = &theme.components;
+    let install_label = i18n.tr(snapshot.install_kind.label_i18n_key());
+    let plugins_value = if total_plugins == 0 {
+        i18n.msg_shared(AppSettingsKey::AboutPluginsPureCore)
+    } else {
+        i18n.fmt_shared(AppSettingsKey::about_plugins_active(
+            active_plugins,
+            total_plugins,
+        ))
+    };
+    let channel_name = match settings.channel {
+        UpdateChannel::Stable => i18n.msg(AppSettingsKey::UpdatesChannelStable),
+        UpdateChannel::Prerelease => i18n.msg(AppSettingsKey::UpdatesChannelPrerelease),
+    };
+    let channel_value = if settings.auto_check {
+        i18n.fmt_shared(AppSettingsKey::about_channel_auto(channel_name.as_ref()))
+    } else {
+        i18n.fmt_shared(AppSettingsKey::about_channel_manual(channel_name.as_ref()))
+    };
+    let diagnostic_summary = format!(
+        "Pawsh v{} ({}, {}, {})",
+        snapshot.current_version, snapshot.platform.target, install_label, plugins_value
+    );
+    let cb_copy = on_action.clone();
+
+    let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::AboutInfoSection), comp)
+        .icon(IconName::Info)
+        .trailing_element(
+            Button::new(
+                "about-overview-copy-info-btn",
+                i18n.msg_shared(AppSettingsKey::AboutCopyInfo),
+                comp,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .icon(IconName::Copy)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                cb_copy(
+                    CoreUpdateAction::CopyCommand(diagnostic_summary.clone()),
+                    window,
+                    cx,
+                );
+            }),
+        );
+
+    let cells: [(SharedString, SharedString); 4] = [
+        (
+            i18n.msg_shared(AppSettingsKey::AboutTarget),
+            SharedString::new_static(snapshot.platform.target),
+        ),
+        (
+            i18n.msg_shared(AppSettingsKey::AboutChannelLabel),
+            channel_value,
+        ),
+        (i18n.msg_shared(AppSettingsKey::AboutPlugins), plugins_value),
+        (
+            i18n.msg_shared(AppSettingsKey::AboutLicense),
+            i18n.msg_shared(AppSettingsKey::AboutLicenseValue),
+        ),
+    ];
+
+    let mut row_top = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_wrap()
+        .gap(ui_rem(8.0));
+    for (label, value) in cells {
+        row_top = row_top.child(
+            div()
+                .flex_1()
+                .min_w(ui_rem(140.0))
+                .px(ui_rem(10.0))
+                .py(ui_rem(8.0))
+                .rounded(ui_rem(comp.radius_sm))
+                .bg(comp.control_bg)
+                .border_1()
+                .border_color(comp.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(ui_rem(2.0))
+                .child(
+                    div()
+                        .text_size(ui_rem(10.5))
+                        .text_color(theme.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(ui_rem(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(value),
+                ),
+        );
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(8.0))
+        .child(header)
+        .child(row_top)
+        .into_any_element()
+}
+
+pub(crate) fn render_links_row(
     snapshot: &UpdateSnapshot,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,

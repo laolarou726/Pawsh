@@ -136,7 +136,8 @@ pub use extension::{
     ActiveCursorContext, ActiveSessionSummary, DispatchPluginCommand, DockableSidePanelDescriptor,
     DockedSidePanel, HostActionSink, ModifierCancelReason, PaneOverlayContext, SessionSummary,
     SidebarRenderOutput, SystemAppearance, TabSummary, UiExtensionRegistry, UiPlugin,
-    WorkspaceRenderView, host_action_sink, spawn_notify_refresh_task, spawn_notify_window_refresh,
+    WorkspaceRenderView, host_action_sink, settings_badge_tone_to_tone, spawn_notify_refresh_task,
+    spawn_notify_window_refresh,
 };
 pub use i18n::{I18nUiExt, LocalizedTextExt, looks_like_i18n_key};
 pub use icons::{
@@ -184,6 +185,7 @@ pub use pawsh_config::{
     ActiveSessionsDisplay, QuakeLayoutPreset, QuakeLayoutSettings, QuakeStatusBarMode,
     QuakeTabBarMode, SidePanelDock, TerminalSettings, UiDensity,
 };
+pub use pawsh_plugin_api::{SettingsBadgeTone, SettingsSubSectionDescriptor};
 pub use system_accent::{
     MACOS_DEFAULT_ACCENT, SystemAccentWatcher, cached_system_accent, detect_system_accent,
     detect_system_accent_cached, parse_gnome_accent_name, parse_kde_globals_accent,

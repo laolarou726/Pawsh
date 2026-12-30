@@ -49,6 +49,19 @@ ssh-settings-sync_push_all = 推送全部主机
 ssh-settings-sync_status_disabled = 只读
 ssh-settings-sync_status_error = 同步错误
 ssh-settings-sync_counts = 已监控 { $files } 个文件 · { $synced } 个已同步主机 · { $imported } 个仅导入
+ssh-settings-tab_desc = 配置系统凭据保险库、SSH 代理、~/.ssh/config 双向同步、自动重连与实时延迟检测。
+ssh-sub-credentials_title = 凭据与代理
+ssh-sub-credentials_desc = 管理系统钥匙串存储策略、身份验证提示与已发现的 SSH 代理。
+ssh-sub-config_sync_title = SSH 配置同步
+ssh-sub-config_sync_desc = 与 ~/.ssh/config 及 Include 文件进行双向同步和自动变更监控。
+ssh-sub-connection_title = 重连与延迟
+ssh-sub-connection_desc = 配置断线自动重连策略及终端实时 RTT 延迟探测。
+ssh-settings-agents_count = { $count } 个可用代理
+ssh-settings-hosts_count = { $count } 台主机
+ssh-settings-overview_reconnect_on = 自动重连开
+ssh-settings-overview_reconnect_off = 自动重连关
+ssh-settings-overview_latency_on = 延迟 { $secs }s
+ssh-settings-overview_latency_off = 延迟检测关
 
 # Sidebar & tooltips
 ssh-sidebar-filter_placeholder = 筛选主机…

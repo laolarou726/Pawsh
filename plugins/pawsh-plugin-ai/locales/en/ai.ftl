@@ -1,6 +1,21 @@
 # Fluent translation catalog `AiKey` (`ai.*`) — English (`en`)
 ai-tab-label = AI Assistant
+ai-tab-description = BYOK model providers, OS Keychain credentials, secret redaction, Agent Mode, and MCP.
 ai-settings-title = AI Assistant
+ai-submenu-provider-title = Provider & Credentials
+ai-submenu-provider-desc = Active model provider, endpoint URL, model picker, and OS Keychain API key.
+ai-submenu-limits_pricing-title = Limits, Sampling & Pricing
+ai-submenu-limits_pricing-desc = Max output tokens, temperature, automatic retries, and USD token pricing table.
+ai-submenu-safety-title = Context, Safety & Redaction
+ai-submenu-safety-desc = Context sharing, biometric verification, HTTP rules, and secret redaction regexes.
+ai-submenu-agent_mcp-title = Agent Mode & MCP
+ai-submenu-agent_mcp-desc = Approval-gated agent limits, Pawsh MCP server bridge, and external MCP tool servers.
+ai-overview-agent_limits = Agent: { $steps } steps / { $secs }s
+ai-overview-mcp_clients = Outbound MCP: { $enabled }/{ $total }
+ai-overview-pawsh_mcp_on = Pawsh MCP: On
+ai-overview-pawsh_mcp_off = Pawsh MCP: Off
+ai-overview-limits_badge = { $tokens } tok
+ai-overview-safety_badge = { $count } custom rules
 ai-hint-openai_compat_url = e.g. https://api.deepseek.com/v1, https://openrouter.ai/api/v1
 ai-section-provider = Provider
 ai-section-credentials = Credentials

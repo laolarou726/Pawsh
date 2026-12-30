@@ -496,6 +496,22 @@ impl AiUiPlugin {
             && view.active_popover.is_none()
     }
 
+    fn focused_settings_field_is_active(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if !Self::is_settings_active(view) {
+            return false;
+        }
+        let Some(focus) = self.coordinator.ui.read().inputs.focused else {
+            return false;
+        };
+        let Some(field_sub) = focus.settings_sub_section() else {
+            return false;
+        };
+        match view.active_settings_sub_section {
+            Some(active_sub) => active_sub == field_sub,
+            None => true,
+        }
+    }
+
     fn is_drawer_input_active(&self, view: &WorkspaceRenderView<'_>) -> bool {
         if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
             return false;
@@ -528,10 +544,10 @@ impl AiUiPlugin {
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
         let overlay_open = Self::is_overlay_open(view);
-        let settings_open = Self::is_settings_active(view);
+        let settings_input_active = self.focused_settings_field_is_active(view);
         let drawer_active = self.is_drawer_input_active(view);
         let drawer_streaming = self.is_drawer_streaming(view);
-        if !overlay_open && !settings_open && !drawer_active && !drawer_streaming {
+        if !overlay_open && !settings_input_active && !drawer_active && !drawer_streaming {
             return None;
         }
         if (overlay_open || drawer_active || drawer_streaming)
@@ -548,7 +564,9 @@ impl AiUiPlugin {
         if overlay_open {
             return Some(self.process_message(AiMessage::CloseOverlay));
         }
-        if (settings_open || drawer_active) && self.coordinator.ui.read().inputs.focused.is_some() {
+        if (settings_input_active || drawer_active)
+            && self.coordinator.ui.read().inputs.focused.is_some()
+        {
             // Blur input so typing immediately returns to the terminal (or lets the next
             // Escape close Preferences cleanly without blocking vim/shell users).
             self.coordinator.ui.write().inputs.focused = None;
@@ -1060,7 +1078,7 @@ impl UiPlugin for AiUiPlugin {
         if Self::is_overlay_open(view) {
             return true;
         }
-        if Self::is_settings_active(view) && self.coordinator.ui.read().inputs.focused.is_some() {
+        if self.focused_settings_field_is_active(view) {
             return true;
         }
         self.is_drawer_input_active(view) || self.is_drawer_streaming(view)
@@ -1068,8 +1086,7 @@ impl UiPlugin for AiUiPlugin {
 
     fn blocks_terminal_ime(&self, view: &WorkspaceRenderView<'_>) -> bool {
         Self::is_overlay_open(view)
-            || (Self::is_settings_active(view)
-                && self.coordinator.ui.read().inputs.focused.is_some())
+            || self.focused_settings_field_is_active(view)
             || self.is_drawer_input_active(view)
     }
 
@@ -1173,10 +1190,10 @@ impl UiPlugin for AiUiPlugin {
         cx: &mut App,
     ) -> Option<Vec<HostAction>> {
         let overlay_open = Self::is_overlay_open(view);
-        let settings_open = Self::is_settings_active(view);
+        let settings_input_active = self.focused_settings_field_is_active(view);
         let drawer_active = self.is_drawer_input_active(view);
         let drawer_streaming = self.is_drawer_streaming(view);
-        if !overlay_open && !settings_open && !drawer_active && !drawer_streaming {
+        if !overlay_open && !settings_input_active && !drawer_active && !drawer_streaming {
             return None;
         }
         if overlay_open || drawer_active || drawer_streaming {
@@ -1261,7 +1278,7 @@ impl UiPlugin for AiUiPlugin {
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
         if !Self::is_overlay_open(view)
-            && !Self::is_settings_active(view)
+            && !self.focused_settings_field_is_active(view)
             && !self.is_drawer_input_active(view)
         {
             return None;
@@ -1291,7 +1308,7 @@ impl UiPlugin for AiUiPlugin {
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
         if !Self::is_overlay_open(view)
-            && !Self::is_settings_active(view)
+            && !self.focused_settings_field_is_active(view)
             && !self.is_drawer_input_active(view)
         {
             return None;
@@ -1434,6 +1451,75 @@ impl UiPlugin for AiUiPlugin {
             icon_path: Some(IconName::Sparkles.asset_path().to_string()),
             priority: 70,
         }]
+    }
+
+    fn settings_tab_description(
+        &self,
+        tab_id: &str,
+        _view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        (tab_id == TAB_AI).then(|| i18n::AiKey::TabDescription.key().to_string())
+    }
+
+    fn settings_sub_sections(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Vec<pawsh_plugin_api::SettingsSubSectionDescriptor> {
+        if tab_id != TAB_AI {
+            return Vec::new();
+        }
+        let cfg = self.coordinator.config.read().clone();
+        let snap = settings_tab::AiSettingsSnapshot::capture(&cfg, &self.coordinator.ui.read());
+        settings_tab::build_settings_sub_sections(&snap, view)
+    }
+
+    fn render_settings_overview_header(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_AI {
+            return None;
+        }
+        self.attach_sink(sink);
+        self.coordinator.sync_services(view.services);
+        self.capture_session_context(view);
+        let cfg = self.coordinator.config.read().clone();
+        let snap = settings_tab::AiSettingsSnapshot::capture(&cfg, &self.coordinator.ui.read());
+        Some(settings_tab::render_settings_overview_header(
+            &snap, view, sink,
+        ))
+    }
+
+    fn render_settings_sub_section(
+        &self,
+        tab_id: &str,
+        sub_section_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_AI {
+            return None;
+        }
+        self.attach_sink(sink);
+        self.coordinator.sync_services(view.services);
+        self.capture_session_context(view);
+        let cfg = self.coordinator.config.read().clone();
+        let snap = settings_tab::AiSettingsSnapshot::capture(&cfg, &self.coordinator.ui.read());
+        settings_tab::render_settings_sub_section(sub_section_id, &snap, view, sink)
+    }
+
+    fn clear_settings_input_focus(&mut self) {
+        let mut ui = self.coordinator.ui.write();
+        if ui
+            .inputs
+            .focused
+            .is_some_and(AiInputFocus::is_settings_field)
+        {
+            ui.inputs.focused = None;
+        }
     }
 
     fn render_settings_tab(

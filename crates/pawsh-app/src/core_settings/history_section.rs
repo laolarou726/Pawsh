@@ -15,8 +15,8 @@ use crate::core_settings::terminal_tab::{
 use crate::i18n::AppSettingsKey;
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_components::{
-    Badge, Button, ButtonVariant, Chip, ControlSize, IconButton, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
+    Badge, Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, IconButton, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
 };
 use pawsh_config::{CtrlRMode, HistorySettings};
 use pawsh_core::I18nSnapshot;
@@ -240,6 +240,7 @@ pub(crate) fn render_history_section(
                 comp,
             )
             .subtitle(i18n.msg_shared(AppSettingsKey::HistoryEnabledSubtitle))
+            .group_position(GroupRowPosition::First)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -257,6 +258,7 @@ pub(crate) fn render_history_section(
                 comp,
             )
             .subtitle(i18n.msg_shared(AppSettingsKey::HistoryGhostTextSubtitle))
+            .group_position(GroupRowPosition::Middle)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -284,6 +286,7 @@ pub(crate) fn render_history_section(
                 comp,
             )
             .subtitle(i18n.msg_shared(AppSettingsKey::HistoryIgnoreSpaceSubtitle))
+            .group_position(GroupRowPosition::Middle)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
