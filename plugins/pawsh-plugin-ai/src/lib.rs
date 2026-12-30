@@ -46,6 +46,7 @@ pub mod streaming;
 #[cfg(test)]
 mod streaming_hardening_tests;
 pub mod streaming_parsers;
+pub mod suggestions;
 #[cfg(test)]
 mod tests;
 pub mod thinking;
@@ -139,6 +140,10 @@ pub use streaming::{
     StreamEvent, StreamExecOptions, StreamLimits, StreamTimeouts, StreamUsage, StreamingHandle,
     execute_chat_stream, execute_chat_stream_with_options, execute_multi_turn_chat_stream,
     execute_multi_turn_chat_stream_with_options,
+};
+pub use suggestions::{
+    PromptSuggestion, SUGGESTION_COUNT, agent_suggestions, chat_suggestions, generate_suggestions,
+    should_show_agent_suggestions, should_show_chat_suggestions, should_show_generate_suggestions,
 };
 pub use thinking::{ThinkStreamParser, ThinkingSplit, split_reasoning_blocks};
 
@@ -920,6 +925,13 @@ impl AiUiPlugin {
             AiMessage::SubmitGenerate => self.coordinator.submit_generate_async(),
             AiMessage::SubmitExplainFailed => self.coordinator.submit_explain_failed_async(),
             AiMessage::SubmitSummarize => self.coordinator.submit_summarize_async(),
+            AiMessage::RunSuggestedPrompt {
+                mode,
+                prompt,
+                attach_chip,
+            } => self
+                .coordinator
+                .run_suggested_prompt_async(mode, &prompt, attach_chip),
             AiMessage::StopStreaming => {
                 let _ = self.coordinator.cancel_active_stream(true);
                 self.coordinator.commit_stopped_chat_stream_if_any();

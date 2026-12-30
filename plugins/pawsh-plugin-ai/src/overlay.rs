@@ -32,6 +32,9 @@ use crate::state::{
     FailedCommandRecord,
 };
 use crate::streaming::{AiStreamPhase, AiStreamViewState};
+use crate::suggestions::{
+    generate_suggestions, render_prompt_suggestions, should_show_generate_suggestions,
+};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
@@ -167,6 +170,7 @@ impl AiOverlaySnapshot {
             })
             .sum();
         let agent_snap = AiAgentSnapshot {
+            busy: ui.busy,
             goal_text: ui.inputs.agent_goal.text().to_string(),
             goal_cursor: ui.inputs.agent_goal.cursor(),
             goal_anchor: ui.inputs.agent_goal.selection_anchor(),
@@ -661,6 +665,17 @@ fn render_ai_panel_body(
                     proposal,
                     snap.elevated_confirmed,
                     snap.run_confirmation_armed,
+                    view,
+                    ct,
+                    motion,
+                    sink,
+                ));
+            } else if should_show_generate_suggestions(snap, show_live_stream) {
+                let items = generate_suggestions(view.i18n.as_ref());
+                body = body.child(render_prompt_suggestions(
+                    "ai-generate-suggest",
+                    AiOverlayMode::GenerateCommand,
+                    &items,
                     view,
                     ct,
                     motion,

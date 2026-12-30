@@ -29,8 +29,11 @@ use crate::overlay_stream::{
 use crate::providers::ChatRole;
 use crate::safety::ElevatedWarningBanner;
 use crate::service::RedactedAiPayload;
-use crate::state::{AiInputFocus, AiMessage};
+use crate::state::{AiInputFocus, AiMessage, AiOverlayMode};
 use crate::streaming::{AiStreamPhase, AiStreamViewState};
+use crate::suggestions::{
+    chat_suggestions, render_prompt_suggestions, should_show_chat_suggestions,
+};
 use gpui_kit::{
     AnyElement, FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment,
     ListSizingBehavior, ParentElement, SharedString, Styled, div,
@@ -654,11 +657,23 @@ fn render_conversation_timeline(
         .map_or(&[], |c| c.messages.as_slice());
     let active_conv_id = snap.active_conversation.as_ref().map(|c| c.id.as_str());
     let is_streaming_chat = snap.busy
-        && snap.stream.mode == Some(crate::state::AiOverlayMode::Chat)
+        && snap.stream.mode == Some(AiOverlayMode::Chat)
         && snap.streaming_conversation_id.is_some()
         && snap.streaming_conversation_id.as_deref() == active_conv_id;
 
     if messages.is_empty() && !is_streaming_chat {
+        if should_show_chat_suggestions(snap, is_streaming_chat) {
+            let items = chat_suggestions(view.i18n.as_ref(), &snap.context_snapshot);
+            return render_prompt_suggestions(
+                "ai-chat-suggest",
+                AiOverlayMode::Chat,
+                &items,
+                view,
+                ct,
+                motion,
+                sink,
+            );
+        }
         return div().into_any_element();
     }
 

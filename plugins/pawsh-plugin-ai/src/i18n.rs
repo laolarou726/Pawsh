@@ -234,6 +234,32 @@ pawsh_core::define_catalog! {
         MarkdownCodeCopied => "markdown.code.copied",
         MarkdownCodeInserted => "markdown.code.inserted",
         MarkdownCodeElevatedRequired => "markdown.code.elevated_required" (fn markdown_code_elevated_required(tier)),
+
+        // Clickable empty-state prompt suggestions
+        SuggestionsHeading => "suggest.heading",
+        SuggestionsTooltipRun => "suggest.tooltip.run",
+        SuggestGeneratePortTitle => "suggest.generate.port.title",
+        SuggestGeneratePortPrompt => "suggest.generate.port.prompt",
+        SuggestGenerateFilesTitle => "suggest.generate.files.title",
+        SuggestGenerateFilesPrompt => "suggest.generate.files.prompt",
+        SuggestGenerateGitTitle => "suggest.generate.git.title",
+        SuggestGenerateGitPrompt => "suggest.generate.git.prompt",
+        SuggestChatPortTitle => "suggest.chat.port.title",
+        SuggestChatPortPrompt => "suggest.chat.port.prompt",
+        SuggestChatErrorTitle => "suggest.chat.error.title",
+        SuggestChatErrorPrompt => "suggest.chat.error.prompt",
+        SuggestChatSshTitle => "suggest.chat.ssh.title",
+        SuggestChatSshPrompt => "suggest.chat.ssh.prompt",
+        SuggestChatGitTitle => "suggest.chat.git.title",
+        SuggestChatGitPrompt => "suggest.chat.git.prompt",
+        SuggestChatLogsTitle => "suggest.chat.logs.title",
+        SuggestChatLogsPrompt => "suggest.chat.logs.prompt",
+        SuggestAgentProjectTitle => "suggest.agent.project.title",
+        SuggestAgentProjectPrompt => "suggest.agent.project.prompt",
+        SuggestAgentGitTitle => "suggest.agent.git.title",
+        SuggestAgentGitPrompt => "suggest.agent.git.prompt",
+        SuggestAgentSystemTitle => "suggest.agent.system.title",
+        SuggestAgentSystemPrompt => "suggest.agent.system.prompt",
     }
 }
 

@@ -14,8 +14,11 @@ use crate::agent::state_machine::{
 use crate::i18n::AiKey;
 use crate::overlay_stream::{render_reasoning_disclosure, render_streaming_response_card};
 use crate::safety::{CommandHazardLevel, ElevatedWarningBanner};
-use crate::state::{AiInputFocus, AiMessage};
+use crate::state::{AiInputFocus, AiMessage, AiOverlayMode};
 use crate::streaming::{AiStreamPhase, AiStreamViewState};
+use crate::suggestions::{
+    agent_suggestions, render_prompt_suggestions, should_show_agent_suggestions,
+};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div,
@@ -37,6 +40,7 @@ const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Snapshot of Agent Mode, MCP summary, and recent audit entries captured outside locks.
 pub struct AiAgentSnapshot {
+    pub busy: bool,
     pub goal_text: String,
     pub goal_cursor: usize,
     pub goal_anchor: Option<usize>,
@@ -232,6 +236,19 @@ pub fn render_agent_section(
         .gap(ui_rem(10.0))
         .child(goal_row)
         .child(status_strip);
+
+    if should_show_agent_suggestions(snap) {
+        let items = agent_suggestions(view.i18n.as_ref());
+        col = col.child(render_prompt_suggestions(
+            "ai-agent-suggest",
+            AiOverlayMode::Agent,
+            &items,
+            view,
+            ct,
+            motion,
+            sink,
+        ));
+    }
 
     if !snap.run.plan.is_empty() {
         col = col.child(render_plan_card(&snap.run.plan, view, m, ct, motion));

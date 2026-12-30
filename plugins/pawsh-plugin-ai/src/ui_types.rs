@@ -178,6 +178,11 @@ pub enum AiMessage {
     SubmitGenerate,
     SubmitExplainFailed,
     SubmitSummarize,
+    RunSuggestedPrompt {
+        mode: AiOverlayMode,
+        prompt: String,
+        attach_chip: Option<ContextChipKind>,
+    },
     StopStreaming,
     ToggleReasoningExpanded,
     ToggleElevatedConfirmed,
