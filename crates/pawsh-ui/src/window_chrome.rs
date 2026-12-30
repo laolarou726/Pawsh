@@ -472,7 +472,12 @@ pub fn pawsh_window_options_with_bounds(
         is_resizable: true,
         is_movable: true,
         is_minimizable: true,
-        app_owns_titlebar_drag: false,
+        // All Pawsh windows render custom transparent titlebars and explicitly initiate drags
+        // via `handle_titlebar_drag_mouse_down` (`Window::start_window_move()`). Keep this `true`
+        // so AppKit does not claim the native top titlebar band overlapping tabs as a system
+        // window-move region (while `is_movable: true` keeps `performWindowDragWithEvent:` and
+        // Window-menu tiling items enabled).
+        app_owns_titlebar_drag: true,
         app_id: Some("pawsh".to_string()),
         focus: true,
         show: true,
@@ -766,12 +771,15 @@ pub fn apply_surface_backdrop_with_tier(
 
 /// Handles left mouse-down on non-interactive titlebar drag regions across platforms.
 ///
+/// Child controls that call `window.prevent_default()` will not initiate a window move or
+/// double-click action even if they do not stop propagation.
+///
 /// Callers must NOT call `cx.stop_propagation()` on titlebar drag regions: on Windows,
 /// native dragging and double-click maximize are performed by `DefWindowProcW` handling
 /// `WM_NCLBUTTONDOWN` / `WM_NCLBUTTONDBLCLK` on `HTCAPTION`, which `gpui_platform_windows`
 /// skips whenever a GPUI mouse-down listener stops propagation.
 pub fn handle_titlebar_drag_mouse_down(event: &MouseDownEvent, window: &mut Window) {
-    if event.button != MouseButton::Left {
+    if event.button != MouseButton::Left || window.default_prevented() {
         return;
     }
     #[cfg(target_os = "windows")]
@@ -1320,7 +1328,13 @@ mod tests {
         assert!(opts.is_resizable);
         assert!(opts.is_movable);
         assert!(opts.is_minimizable);
-        assert!(!opts.app_owns_titlebar_drag);
+        assert!(opts.app_owns_titlebar_drag);
+        let bounds_opts = pawsh_window_options_with_bounds(
+            WindowBounds::Maximized(bounds),
+            None,
+            WindowBackgroundAppearance::Opaque,
+        );
+        assert!(bounds_opts.app_owns_titlebar_drag);
         let tb = opts.titlebar.expect("titlebar options must be present");
         assert!(tb.appears_transparent);
         let pos = tb

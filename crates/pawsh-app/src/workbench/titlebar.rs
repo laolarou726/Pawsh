@@ -442,6 +442,9 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
             .border_color(theme.subtle_border)
             .bg(theme.control_bg)
             .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(with_hover_motion(
                 "titlebar-new-tab-hover",
                 true,

@@ -6559,3 +6559,295 @@ fn cross_window_split_target_rejects_plugin_view_source_and_fallback_preserves_s
     let _ = win_b.update(cx, |wb, _, _| wb.sessions.manager.close_all());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[gpui_kit::test]
+fn titlebar_tab_drag_does_not_trigger_window_move(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{
+        Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    };
+
+    let oobe_opts = cx.update(|cx| crate::oobe::oobe_window_options(cx));
+    assert!(
+        oobe_opts.app_owns_titlebar_drag,
+        "OOBE window must own titlebar drag so AppKit does not intercept top-bar interactions"
+    );
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let mut tabs = Vec::new();
+    let mut win_id = WindowId::new();
+
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, specs, _closed) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 2, window, cx);
+        win_id = wb.state.window_id;
+        tabs = specs;
+        wb
+    });
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .expect("draw workbench window");
+
+    let (tab0, _, _) = tabs[0];
+    let (tab1, _, _) = tabs[1];
+    let slots = hub.window_tab_slots(win_id);
+    assert_eq!(slots.len(), 2, "expected 2 measured Core tab slots");
+    let slot0 = slots
+        .iter()
+        .find(|s| s.tab_id == tab0)
+        .copied()
+        .expect("tab0 slot");
+    let slot1 = slots
+        .iter()
+        .find(|s| s.tab_id == tab1)
+        .copied()
+        .expect("tab1 slot");
+
+    let start = point(
+        px(f32::midpoint(slot0.left, slot0.right)),
+        px(f32::midpoint(slot0.top, slot0.bottom)),
+    );
+    let drag_begin = point(start.x + px(8.0), start.y);
+    let drop_right_of_tab1 = point(
+        px(slot1.left + (slot1.right - slot1.left) * 0.75),
+        px(f32::midpoint(slot1.top, slot1.bottom)),
+    );
+
+    let dispatch = |cx: &mut gpui_kit::TestAppContext, ev: PlatformInput| {
+        cx.update_window(win.into(), |_, window, cx| {
+            window.dispatch_event(ev, cx);
+        })
+        .expect("dispatch mouse event");
+    };
+
+    // On macOS/Linux, TestWindow::start_window_move panics with "not implemented", so completing
+    // this drag proves tab pills never leak mouse-down to pawsh-titlebar's window move handler.
+    dispatch(
+        cx,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: start,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+    );
+    dispatch(
+        cx,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: drag_begin,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }),
+    );
+    assert!(
+        cx.update(|cx| cx.has_active_drag()),
+        "dragging Core tab pill past threshold must activate GPUI drag"
+    );
+
+    dispatch(
+        cx,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: drop_right_of_tab1,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }),
+    );
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .expect("redraw after drag move");
+    win.update(cx, |wb, _, _| {
+        assert!(matches!(
+            wb.layout.active_tab_drag.as_ref().map(|d| &d.payload),
+            Some(TabDragPayload::Tab { tab_id, .. }) if *tab_id == tab0
+        ));
+    })
+    .expect("active tab drag payload");
+
+    dispatch(
+        cx,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: drop_right_of_tab1,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+    );
+    cx.run_until_parked();
+
+    win.update(cx, |wb, _, _| {
+        let order: Vec<TabId> = wb.state.tabs.iter().map(|t| t.id).collect();
+        assert_eq!(
+            order,
+            vec![tab1, tab0],
+            "dropping tab0 past tab1 midpoint must reorder"
+        );
+        wb.sessions.manager.close_all();
+    })
+    .expect("verify reordered Core tabs");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "plugin-tabs")]
+#[gpui_kit::test]
+fn titlebar_plugin_tabs_drag_does_not_trigger_window_move(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{
+        Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    };
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let mut tabs = Vec::new();
+    let mut win_id = WindowId::new();
+
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (mut wb, specs, _closed) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 2, window, cx);
+        let (tabs_domain, tabs_ui) = pawsh_plugin_tabs::create_plugin();
+        wb.services
+            .plugin_host
+            .register(tabs_domain)
+            .expect("register pawsh.tabs domain");
+        wb.services.ui_extensions.register(tabs_ui);
+        let tabs_id = PluginId::new("pawsh.tabs");
+        wb.services
+            .plugin_host
+            .activate_plugin(&tabs_id, &wb.state.config.plugins, &dir)
+            .expect("activate pawsh.tabs domain");
+        let _ = wb
+            .services
+            .ui_extensions
+            .activate(&tabs_id, None, &dir, window, cx);
+        win_id = wb.state.window_id;
+        tabs = specs;
+        wb
+    });
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .expect("draw workbench with pawsh.tabs");
+
+    let (tab0, _, _) = tabs[0];
+    let (tab1, _, _) = tabs[1];
+    let slots = hub.window_tab_slots(win_id);
+    assert_eq!(slots.len(), 2, "expected 2 measured pawsh.tabs slots");
+    let slot0 = slots
+        .iter()
+        .find(|s| s.tab_id == tab0)
+        .copied()
+        .expect("tab0 slot");
+    let slot1 = slots
+        .iter()
+        .find(|s| s.tab_id == tab1)
+        .copied()
+        .expect("tab1 slot");
+
+    let start = point(
+        px(f32::midpoint(slot0.left, slot0.right)),
+        px(f32::midpoint(slot0.top, slot0.bottom)),
+    );
+    let drag_begin = point(start.x + px(8.0), start.y);
+    let drop_right_of_tab1 = point(
+        px(slot1.left + (slot1.right - slot1.left) * 0.75),
+        px(f32::midpoint(slot1.top, slot1.bottom)),
+    );
+
+    let dispatch = |cx: &mut gpui_kit::TestAppContext, ev: PlatformInput| {
+        cx.update_window(win.into(), |_, window, cx| {
+            window.dispatch_event(ev, cx);
+        })
+        .expect("dispatch mouse event");
+    };
+
+    dispatch(
+        cx,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: start,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+    );
+    dispatch(
+        cx,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: drag_begin,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }),
+    );
+    assert!(
+        cx.update(|cx| cx.has_active_drag()),
+        "dragging pawsh.tabs pill past threshold must activate GPUI drag"
+    );
+
+    dispatch(
+        cx,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: drop_right_of_tab1,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }),
+    );
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .expect("redraw after plugin tab drag move");
+
+    dispatch(
+        cx,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: drop_right_of_tab1,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+    );
+    cx.run_until_parked();
+
+    win.update(cx, |wb, _, _| {
+        let order: Vec<TabId> = wb.state.tabs.iter().map(|t| t.id).collect();
+        assert_eq!(
+            order,
+            vec![tab1, tab0],
+            "dropping pawsh.tabs pill past tab1 midpoint must reorder"
+        );
+        wb.sessions.manager.close_all();
+    })
+    .expect("verify reordered pawsh.tabs tabs");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(target_os = "windows"))]
+#[gpui_kit::test]
+#[should_panic(expected = "not implemented")]
+fn titlebar_empty_drag_spacer_still_starts_window_move(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, PlatformInput};
+
+    let policy = MotionPolicy::instant();
+    let win = cx.open_window(size(px(960.0), px(120.0)), move |_, _| {
+        AppChromeHarnessView {
+            policy,
+            theme: ResolvedTheme::core_default(),
+            ui_ext: UiExtensionRegistry::new(),
+            settings_motion: PresenceController::for_overlay(false, &policy),
+            settings_pages: PageTransitionController::new("general".to_string()),
+            popover_slot: PresenceSlot::new(&policy),
+            notice_slot: PresenceSlot::new(&policy),
+            active_tab: "general".to_string(),
+        }
+    });
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .expect("draw titlebar harness");
+
+    // In a 960px window with one tab pill, x=550, y=19 lies squarely inside `titlebar-drag-spacer`.
+    cx.update_window(win.into(), |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(550.0), px(19.0)),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+    })
+    .expect("dispatch mouse down on empty titlebar spacer");
+}
