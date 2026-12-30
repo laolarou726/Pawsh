@@ -998,6 +998,14 @@ impl PawshWorkbench {
         if self.state.plugins_ui.clear_input_focus() {
             changed = true;
         }
+        if self.state.keybindings_ui.search_focused {
+            self.state.keybindings_ui.search_focused = false;
+            self.state.keybindings_ui.search_input.collapse_selection();
+            changed = true;
+        }
+        if self.state.workspace_ui.clear_input_focus() {
+            changed = true;
+        }
         for tab in &mut self.state.tabs {
             if !tab.is_plugin_view() && tab.layout.session_for_pane(pane_id).is_some() {
                 if self.state.active_tab != tab.id {

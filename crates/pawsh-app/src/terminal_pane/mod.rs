@@ -536,6 +536,20 @@ impl TerminalPaneView {
         self.current_metrics()
     }
 
+    /// Returns `true` when this terminal pane is currently the active focused pane.
+    #[inline]
+    #[must_use]
+    pub fn is_focused(&self) -> bool {
+        self.is_focused
+    }
+
+    /// Returns `true` when this terminal pane is currently visible in the active tab.
+    #[inline]
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.is_visible
+    }
+
     #[inline]
     pub fn is_file_drag_over(&self) -> bool {
         self.is_file_drag_over

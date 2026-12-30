@@ -19,21 +19,288 @@ use crate::tokens::{
 };
 use gpui_kit::{
     AnyElement, App, Bounds, ClipboardItem, ContentMask, CursorStyle, DispatchPhase, Element,
-    ElementId, FocusHandle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior,
+    ElementId, FocusHandle, FontWeight, Global, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, InteractiveElement, IntoElement, Keystroke, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, ShapedLine,
-    SharedString, Style, Styled, Task, TextAlign, TextRun, Window, div, fill, point, px, relative,
-    size,
+    SharedString, Style, Styled, Task, TextAlign, TextRun, Window, WindowId, div, fill, point, px,
+    relative, size,
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset,
     cursor_breathing_opacity, lerp_hsla, with_hover_motion, with_motion_value,
 };
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct WindowImeCaretState {
+    active_rect: Option<Bounds<Pixels>>,
+    last_notified_rect: Option<Bounds<Pixels>>,
+    in_frame: bool,
+    capture_enabled: bool,
+    frame_rect: Option<Bounds<Pixels>>,
+    frame_focus_seq: u64,
+}
+
+#[derive(Default)]
+struct FocusedTextInputImeRegistry {
+    next_focus_seq: u64,
+    windows: HashMap<WindowId, WindowImeCaretState>,
+}
+
+impl Global for FocusedTextInputImeRegistry {}
+
+/// Allocates a monotonically increasing focus sequence token so when multiple focused inputs
+/// coexist on the same z-layer (e.g. two docked panels), the most recently focused/clicked input
+/// consistently owns IME positioning regardless of left-to-right paint order.
+#[must_use]
+pub fn next_text_input_focus_seq(cx: &mut App) -> u64 {
+    let reg = cx.default_global::<FocusedTextInputImeRegistry>();
+    reg.next_focus_seq = reg.next_focus_seq.saturating_add(1).max(1);
+    reg.next_focus_seq
+}
+
+/// Clamps an IME caret rectangle against an ancestor clipping viewport (e.g. a scroll container's
+/// `window.content_mask().bounds`) so scrolled-out inputs never push IME candidate windows off
+/// screen or across unrelated regions.
+#[must_use]
+pub fn clamp_ime_rect_to_clip(rect: Bounds<Pixels>, clip: Bounds<Pixels>) -> Bounds<Pixels> {
+    let clip_w = f32::from(clip.size.width);
+    let clip_h = f32::from(clip.size.height);
+    let clip_x = f32::from(clip.origin.x);
+    let clip_y = f32::from(clip.origin.y);
+    if !clip_w.is_finite()
+        || !clip_h.is_finite()
+        || !clip_x.is_finite()
+        || !clip_y.is_finite()
+        || clip_w <= 0.0
+        || clip_h <= 0.0
+    {
+        return rect;
+    }
+    let w = f32::from(rect.size.width).min(clip_w).max(1.0);
+    let h = f32::from(rect.size.height).min(clip_h).max(1.0);
+    let max_x = (clip_x + clip_w - w).max(clip_x);
+    let max_y = (clip_y + clip_h - h).max(clip_y);
+    let x = f32::from(rect.origin.x).clamp(clip_x, max_x);
+    let y = f32::from(rect.origin.y).clamp(clip_y, max_y);
+    Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+}
+
+/// Computes the exact window-space IME caret rectangle for a focused single-line text input,
+/// accounting for element window origin (including container padding and leading icons),
+/// horizontal scroll offset, active selection start, and scaled line height.
+#[must_use]
+pub fn compute_text_input_ime_caret_bounds(
+    bounds: Bounds<Pixels>,
+    anchor_x: f32,
+    scroll_x: f32,
+    line_height: Pixels,
+    caret_width: f32,
+) -> Option<Bounds<Pixels>> {
+    let bounds_w = f32::from(bounds.size.width);
+    let bounds_h = f32::from(bounds.size.height);
+    if !bounds_w.is_finite() || !bounds_h.is_finite() || bounds_w <= 0.0 || bounds_h <= 0.0 {
+        return None;
+    }
+    let origin_x = f32::from(bounds.origin.x);
+    let origin_y = f32::from(bounds.origin.y);
+    if !origin_x.is_finite() || !origin_y.is_finite() {
+        return None;
+    }
+    let right_x = origin_x + bounds_w;
+    let caret_w = caret_width.clamp(1.0, bounds_w);
+    let max_caret_x = (right_x - caret_w).max(origin_x);
+    let raw_x = origin_x + anchor_x - scroll_x;
+    let caret_x = if raw_x.is_finite() {
+        raw_x.clamp(origin_x, max_caret_x)
+    } else {
+        origin_x
+    };
+    let line_h = f32::from(line_height).clamp(1.0, bounds_h);
+    let caret_y = origin_y + ((bounds_h - line_h) * 0.5).max(0.0);
+    Some(Bounds::new(
+        point(px(caret_x), px(caret_y)),
+        size(px(caret_w), px(line_h)),
+    ))
+}
+
+/// Computes a window-space IME caret rectangle for a custom multiline text box (e.g. a padded
+/// monospace paste area), anchoring on the active line and column clamped inside the inner padded
+/// content bounds.
+#[must_use]
+pub fn compute_multiline_ime_caret_bounds(
+    bounds: Bounds<Pixels>,
+    text: &str,
+    cursor_byte: usize,
+    pad_px: f32,
+    line_height: f32,
+    char_advance_px: f32,
+) -> Option<Bounds<Pixels>> {
+    let bounds_w = f32::from(bounds.size.width);
+    let bounds_h = f32::from(bounds.size.height);
+    if !bounds_w.is_finite() || !bounds_h.is_finite() || bounds_w <= 0.0 || bounds_h <= 0.0 {
+        return None;
+    }
+    let origin_x = f32::from(bounds.origin.x);
+    let origin_y = f32::from(bounds.origin.y);
+    if !origin_x.is_finite() || !origin_y.is_finite() {
+        return None;
+    }
+    let pad = pad_px.max(0.0);
+    let inner_x = origin_x + pad;
+    let inner_y = origin_y + pad;
+    let inner_w = (bounds_w - pad * 2.0).max(2.0);
+    let inner_h = (bounds_h - pad * 2.0).max(1.0);
+    let line_h = line_height.clamp(1.0, inner_h);
+    let clamped_byte = clamp_char_boundary(text, cursor_byte);
+    let prefix = &text[..clamped_byte];
+    let line_idx = prefix.bytes().filter(|&b| b == b'\n').count();
+    let line_tail = prefix.rsplit('\n').next().unwrap_or("");
+    let col_units: usize = line_tail
+        .chars()
+        .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+        .sum();
+    let advance = char_advance_px.max(1.0);
+    let caret_w = 2.0_f32.min(inner_w);
+    let raw_x = inner_x + col_units as f32 * advance;
+    let raw_y = inner_y + line_idx as f32 * line_h;
+    let max_x = (inner_x + inner_w - caret_w).max(inner_x);
+    let max_y = (inner_y + inner_h - line_h).max(inner_y);
+    Some(Bounds::new(
+        point(
+            px(raw_x.clamp(inner_x, max_x)),
+            px(raw_y.clamp(inner_y, max_y)),
+        ),
+        size(px(caret_w), px(line_h)),
+    ))
+}
+
+/// Begins a root-window IME caret collection pass at the start of `prepaint`.
+///
+/// Pair with [`finish_window_ime_caret_frame`] at the end of root `prepaint` so closing or
+/// blurring a textbox immediately clears its anchor on the very next frame.
+pub fn begin_window_ime_caret_frame(window: &Window, cx: &mut App) {
+    let wid = window.window_handle().window_id();
+    let reg = cx.default_global::<FocusedTextInputImeRegistry>();
+    let state = reg.windows.entry(wid).or_default();
+    state.in_frame = true;
+    state.capture_enabled = true;
+    state.frame_rect = None;
+    state.frame_focus_seq = 0;
+}
+
+/// Clears any focused textbox caret rect collected from lower z-layers during the current frame.
+///
+/// Call immediately before prepainting an active covering modal, settings sheet, popover, or
+/// overlay so background workspace inputs can never hijack IME while occluded.
+pub fn clear_window_ime_caret_in_frame(window: &Window, cx: &mut App) {
+    let wid = window.window_handle().window_id();
+    let reg = cx.default_global::<FocusedTextInputImeRegistry>();
+    let state = reg.windows.entry(wid).or_default();
+    state.capture_enabled = true;
+    state.frame_rect = None;
+    state.frame_focus_seq = 0;
+}
+
+/// Enables or pauses IME caret collection during the current frame (used to suppress inputs
+/// inside fading-out/exiting modal layers).
+pub fn set_window_ime_caret_capture_enabled(enabled: bool, window: &Window, cx: &mut App) {
+    let wid = window.window_handle().window_id();
+    let reg = cx.default_global::<FocusedTextInputImeRegistry>();
+    let state = reg.windows.entry(wid).or_default();
+    state.capture_enabled = enabled;
+}
+
+/// Records the window-space IME caret rectangle of a currently focused text input during `prepaint`.
+pub fn report_focused_text_input_ime_rect(
+    rect: Bounds<Pixels>,
+    focus_seq: u64,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let w = f32::from(rect.size.width);
+    let h = f32::from(rect.size.height);
+    let x = f32::from(rect.origin.x);
+    let y = f32::from(rect.origin.y);
+    if !w.is_finite() || !h.is_finite() || !x.is_finite() || !y.is_finite() || w <= 0.0 || h <= 0.0
+    {
+        return;
+    }
+    let clamped = clamp_ime_rect_to_clip(rect, window.content_mask().bounds);
+    let wid = window.window_handle().window_id();
+    let should_invalidate = {
+        let reg = cx.default_global::<FocusedTextInputImeRegistry>();
+        let state = reg.windows.entry(wid).or_default();
+        if state.in_frame {
+            if !state.capture_enabled {
+                return;
+            }
+            if state.frame_rect.is_none() || focus_seq >= state.frame_focus_seq {
+                state.frame_rect = Some(clamped);
+                state.frame_focus_seq = focus_seq;
+            }
+            false
+        } else {
+            state.active_rect = Some(clamped);
+            let changed = state.last_notified_rect != Some(clamped);
+            if changed {
+                state.last_notified_rect = Some(clamped);
+            }
+            changed
+        }
+    };
+    if should_invalidate {
+        window.invalidate_character_coordinates();
+    }
+}
+
+/// Commits the current frame's collected focused textbox IME caret rectangle and notifies GPUI
+/// via `window.invalidate_character_coordinates()` whenever the active rect changed (including
+/// gaining focus, moving the caret, scrolling, or returning focus to the terminal).
+pub fn finish_window_ime_caret_frame(window: &mut Window, cx: &mut App) {
+    let wid = window.window_handle().window_id();
+    let should_invalidate = {
+        let reg = cx.default_global::<FocusedTextInputImeRegistry>();
+        let state = reg.windows.entry(wid).or_default();
+        state.in_frame = false;
+        state.capture_enabled = true;
+        let next = state.frame_rect.take();
+        state.frame_focus_seq = 0;
+        state.active_rect = next;
+        let changed = state.last_notified_rect != next;
+        if changed {
+            state.last_notified_rect = next;
+        }
+        changed
+    };
+    if should_invalidate {
+        window.invalidate_character_coordinates();
+    }
+}
+
+/// Returns the active focused text input's window-space IME caret rectangle for `window`, if any.
+#[must_use]
+pub fn focused_text_input_ime_rect(window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+    let wid = window.window_handle().window_id();
+    cx.try_global::<FocusedTextInputImeRegistry>()
+        .and_then(|reg| reg.windows.get(&wid))
+        .and_then(|state| state.active_rect)
+}
+
+/// Removes tracked IME caret state for `window` (for cleanup or test isolation).
+pub fn clear_window_ime_caret_state(window: &Window, cx: &mut App) {
+    let wid = window.window_handle().window_id();
+    if cx.has_global::<FocusedTextInputImeRegistry>() {
+        cx.global_mut::<FocusedTextInputImeRegistry>()
+            .windows
+            .remove(&wid);
+    }
+}
 
 /// Callback invoked when mouse interaction changes a text input's `(selection_anchor, cursor)`
 /// UTF-8 byte offsets in the source string.
@@ -814,6 +1081,8 @@ struct TextDisplayState {
     local_selection: Rc<Cell<(Option<usize>, usize)>>,
     last_text_len: usize,
     last_cursor: usize,
+    was_focused: bool,
+    focus_seq: Rc<Cell<u64>>,
     caret_started_at: Instant,
     caret_wake: Option<(Instant, Task<()>)>,
 }
@@ -848,6 +1117,7 @@ struct TextDisplayLayout {
     scroll_x: Rc<Cell<f32>>,
     last_emitted: Rc<Cell<Option<(Option<usize>, usize)>>>,
     local_selection: Rc<Cell<(Option<usize>, usize)>>,
+    focus_seq: Rc<Cell<u64>>,
 }
 
 struct TextDisplayPrepaint {
@@ -890,6 +1160,7 @@ impl Element for TextInputDisplayElement {
             scroll_x,
             last_emitted,
             local_selection,
+            focus_seq,
         ) = window.with_element_state(global_id, |prev: Option<TextDisplayState>, window| {
             let now = cx.background_executor().now();
             let mut state = prev.unwrap_or_else(|| TextDisplayState {
@@ -901,9 +1172,16 @@ impl Element for TextInputDisplayElement {
                 local_selection: Rc::new(Cell::new((None, text_len))),
                 last_text_len: text_len,
                 last_cursor: text_len,
+                was_focused: false,
+                focus_seq: Rc::new(Cell::new(0)),
                 caret_started_at: now,
                 caret_wake: None,
             });
+
+            if focused && (!state.was_focused || state.focus_seq.get() == 0) {
+                state.focus_seq.set(next_text_input_focus_seq(cx));
+            }
+            state.was_focused = focused;
 
             if disabled {
                 state.dragging.set(false);
@@ -974,6 +1252,7 @@ impl Element for TextInputDisplayElement {
                 Rc::clone(&state.scroll_x),
                 Rc::clone(&state.last_emitted),
                 Rc::clone(&state.local_selection),
+                Rc::clone(&state.focus_seq),
             );
             (out, state)
         });
@@ -1060,6 +1339,7 @@ impl Element for TextInputDisplayElement {
                 scroll_x,
                 last_emitted,
                 local_selection,
+                focus_seq,
             },
         )
     }
@@ -1071,7 +1351,7 @@ impl Element for TextInputDisplayElement {
         bounds: Bounds<Pixels>,
         state: &mut Self::RequestLayoutState,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Self::PrepaintState {
         let viewport_w = f32::from(bounds.size.width).max(1.0);
         let line_w = state
@@ -1092,6 +1372,24 @@ impl Element for TextInputDisplayElement {
                 sx = cursor_x.max(0.0);
             } else if cursor_x > sx + viewport_w - right_margin {
                 sx = (cursor_x - viewport_w + right_margin).clamp(0.0, max_scroll);
+            }
+            let anchor_byte = state
+                .selection_range
+                .as_ref()
+                .map_or(state.cursor_byte, |r| r.start);
+            let anchor_x = state
+                .shaped_text
+                .as_ref()
+                .map_or(0.0, |line| f32::from(line.x_for_index(anchor_byte)));
+            let caret_w = state.ui_scale.to_px_f32(1.5).max(1.5);
+            if let Some(ime_rect) = compute_text_input_ime_caret_bounds(
+                bounds,
+                anchor_x,
+                sx,
+                state.line_height,
+                caret_w,
+            ) {
+                report_focused_text_input_ime_rect(ime_rect, state.focus_seq.get(), window, cx);
             }
         } else if line_w <= viewport_w {
             sx = 0.0;
@@ -1226,6 +1524,7 @@ impl Element for TextInputDisplayElement {
         let down_scroll = Rc::clone(&state.scroll_x);
         let down_last = Rc::clone(&state.last_emitted);
         let down_local = Rc::clone(&state.local_selection);
+        let down_focus_seq = Rc::clone(&state.focus_seq);
         let down_on_focus = self.on_focus.clone();
         let down_on_select = self.on_selection_change.clone();
         let was_focused = self.focused;
@@ -1238,6 +1537,7 @@ impl Element for TextInputDisplayElement {
                 return;
             }
             cx.stop_propagation();
+            down_focus_seq.set(next_text_input_focus_seq(cx));
 
             let local_x = f32::from(event.position.x - bounds.origin.x) + down_scroll.get();
             let clicked_idx = down_shaped.as_ref().map_or(0, |line| {
@@ -2559,5 +2859,463 @@ mod tests {
             matches!(dbl_sel.as_deref(), Some("hello" | "pawsh" | "world")),
             "double-click should select a word, got {dbl_sel:?}"
         );
+    }
+
+    #[test]
+    fn compute_text_input_ime_caret_bounds_tracks_origin_scroll_selection_and_clamping() {
+        let box_bounds = Bounds::new(point(px(120.0), px(240.0)), size(px(200.0), px(32.0)));
+
+        // Empty input at origin: vertically centered for 18px line inside 32px box.
+        let empty = compute_text_input_ime_caret_bounds(box_bounds, 0.0, 0.0, px(18.0), 2.0)
+            .expect("valid bounds");
+        assert!((f32::from(empty.origin.x) - 120.0).abs() < 0.01);
+        assert!((f32::from(empty.origin.y) - 247.0).abs() < 0.01);
+        assert!((f32::from(empty.size.width) - 2.0).abs() < 0.01);
+        assert!((f32::from(empty.size.height) - 18.0).abs() < 0.01);
+
+        // Non-empty text with horizontal scroll offset subtracts scroll_x accurately.
+        let scrolled = compute_text_input_ime_caret_bounds(box_bounds, 260.0, 140.0, px(18.0), 2.0)
+            .expect("valid scrolled bounds");
+        assert!((f32::from(scrolled.origin.x) - 240.0).abs() < 0.01);
+
+        // Caret beyond right edge clamps strictly within [origin_x, right_x - caret_w].
+        let right_clamped =
+            compute_text_input_ime_caret_bounds(box_bounds, 500.0, 0.0, px(18.0), 2.0)
+                .expect("clamped right");
+        assert!((f32::from(right_clamped.origin.x) - 318.0).abs() < 0.01);
+
+        // Selection start scrolled off to the left clamps to origin_x (never negative/outside).
+        let left_clamped =
+            compute_text_input_ime_caret_bounds(box_bounds, 0.0, 180.0, px(18.0), 2.0)
+                .expect("clamped left");
+        assert!((f32::from(left_clamped.origin.x) - 120.0).abs() < 0.01);
+
+        // Degenerate bounds return None.
+        assert!(
+            compute_text_input_ime_caret_bounds(
+                Bounds::new(point(px(0.0), px(0.0)), size(px(0.0), px(32.0))),
+                0.0,
+                0.0,
+                px(18.0),
+                2.0,
+            )
+            .is_none()
+        );
+        assert!(
+            compute_text_input_ime_caret_bounds(
+                Bounds::new(point(px(f32::NAN), px(0.0)), size(px(100.0), px(32.0))),
+                0.0,
+                0.0,
+                px(18.0),
+                2.0,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn compute_multiline_ime_caret_bounds_tracks_line_column_padding_and_clamping() {
+        let box_bounds = Bounds::new(point(px(80.0), px(150.0)), size(px(300.0), px(100.0)));
+
+        // Empty buffer anchors at top-left inner padding.
+        let empty = compute_multiline_ime_caret_bounds(box_bounds, "", 0, 8.0, 16.0, 7.0)
+            .expect("empty multiline");
+        assert!((f32::from(empty.origin.x) - 88.0).abs() < 0.01);
+        assert!((f32::from(empty.origin.y) - 158.0).abs() < 0.01);
+
+        // Second line with ASCII + wide CJK chars ("abc" + "你" = 5 columns on line index 1).
+        let text = "first line\nabc你";
+        let rect = compute_multiline_ime_caret_bounds(box_bounds, text, text.len(), 8.0, 16.0, 7.0)
+            .expect("second line");
+        assert!((f32::from(rect.origin.x) - (88.0 + 5.0 * 7.0)).abs() < 0.01);
+        assert!((f32::from(rect.origin.y) - (158.0 + 16.0)).abs() < 0.01);
+
+        // Many lines clamp vertically inside inner padded height.
+        let tall = "\n\n\n\n\n\n\n\n\n\nend";
+        let clamped =
+            compute_multiline_ime_caret_bounds(box_bounds, tall, tall.len(), 8.0, 16.0, 7.0)
+                .expect("clamped tall");
+        assert!(f32::from(clamped.origin.y) <= 150.0 + 100.0 - 8.0 - 16.0 + 0.01);
+    }
+
+    #[test]
+    fn clamp_ime_rect_to_clip_clamps_scrolled_out_inputs_to_visible_container() {
+        let clip = Bounds::new(point(px(200.0), px(100.0)), size(px(500.0), px(400.0)));
+        let inside = Bounds::new(point(px(320.0), px(250.0)), size(px(2.0), px(18.0)));
+        assert_eq!(clamp_ime_rect_to_clip(inside, clip), inside);
+
+        let scrolled_below = Bounds::new(point(px(320.0), px(580.0)), size(px(2.0), px(18.0)));
+        let clamped_below = clamp_ime_rect_to_clip(scrolled_below, clip);
+        assert!((f32::from(clamped_below.origin.y) - 482.0).abs() < 0.01);
+
+        let scrolled_above = Bounds::new(point(px(320.0), px(40.0)), size(px(2.0), px(18.0)));
+        let clamped_above = clamp_ime_rect_to_clip(scrolled_above, clip);
+        assert!((f32::from(clamped_above.origin.y) - 100.0).abs() < 0.01);
+    }
+
+    struct ImeTrackingHarness {
+        first_text: String,
+        first_focused: bool,
+        first_disabled: bool,
+        second_text: String,
+        second_focused: bool,
+        modal_open: bool,
+        modal_exiting: bool,
+        modal_input_focused: bool,
+        modal_text: String,
+        secret_focused: bool,
+        secret_text: String,
+    }
+
+    impl Render for ImeTrackingHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = ComponentTheme::dark_default();
+            let frame_start = gpui_kit::canvas(
+                |_, window, cx| begin_window_ime_caret_frame(window, cx),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .w(px(0.0))
+            .h(px(0.0));
+            let frame_end = gpui_kit::canvas(
+                |_, window, cx| finish_window_ime_caret_frame(window, cx),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .w(px(0.0))
+            .h(px(0.0));
+
+            let mut root = div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(24.0))
+                .p(px(20.0))
+                .child(frame_start)
+                .child(
+                    div().w(px(240.0)).ml(px(40.0)).child(
+                        TextInput::new("ime-first-input", self.first_text.clone(), &theme)
+                            .focused(self.first_focused)
+                            .disabled(self.first_disabled)
+                            .motion(MotionPolicy::instant()),
+                    ),
+                )
+                .child(
+                    div().w(px(240.0)).ml(px(260.0)).child(
+                        TextInput::new("ime-second-input", self.second_text.clone(), &theme)
+                            .focused(self.second_focused)
+                            .motion(MotionPolicy::instant()),
+                    ),
+                )
+                .child(
+                    div().w(px(240.0)).ml(px(120.0)).child(
+                        SecretInput::new(
+                            "ime-secret-input",
+                            self.secret_text.clone(),
+                            false,
+                            IconSource::from("icons/eye.svg"),
+                            IconSource::from("icons/eye-off.svg"),
+                            &theme,
+                        )
+                        .focused(self.secret_focused)
+                        .motion(MotionPolicy::instant()),
+                    ),
+                );
+
+            if self.modal_open {
+                let modal_box = div()
+                    .absolute()
+                    .left(px(180.0))
+                    .top(px(300.0))
+                    .w(px(220.0))
+                    .child(
+                        TextInput::new("ime-modal-input", self.modal_text.clone(), &theme)
+                            .focused(self.modal_input_focused)
+                            .motion(MotionPolicy::instant()),
+                    );
+                if self.modal_exiting {
+                    root = root
+                        .child(
+                            gpui_kit::canvas(
+                                |_, window, cx| {
+                                    set_window_ime_caret_capture_enabled(false, window, cx);
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .w(px(0.0))
+                            .h(px(0.0)),
+                        )
+                        .child(modal_box)
+                        .child(
+                            gpui_kit::canvas(
+                                |_, window, cx| {
+                                    set_window_ime_caret_capture_enabled(true, window, cx);
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .w(px(0.0))
+                            .h(px(0.0)),
+                        );
+                } else {
+                    root = root
+                        .child(
+                            gpui_kit::canvas(
+                                |_, window, cx| clear_window_ime_caret_in_frame(window, cx),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .w(px(0.0))
+                            .h(px(0.0)),
+                        )
+                        .child(modal_box);
+                }
+            }
+
+            root.child(frame_end)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn text_input_ime_caret_tracks_focus_text_advance_layers_and_windows(cx: &mut TestAppContext) {
+        let window_a = cx.open_window(size(px(700.0), px(500.0)), |_, _| ImeTrackingHarness {
+            first_text: String::new(),
+            first_focused: false,
+            first_disabled: false,
+            second_text: String::new(),
+            second_focused: false,
+            modal_open: false,
+            modal_exiting: false,
+            modal_input_focused: false,
+            modal_text: String::new(),
+            secret_focused: false,
+            secret_text: "secret".to_string(),
+        });
+        cx.run_until_parked();
+        cx.update_window(window_a.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // 1. No focused input -> None.
+        let rect_none = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap();
+        assert_eq!(rect_none, None);
+
+        // 2. Focus first input (at ml=40 + p=20 => x >= 60) -> exact caret rect recorded.
+        window_a
+            .update(cx, |v, _, cx| {
+                v.first_focused = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window_a.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let rect_empty = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap()
+            .expect("focused input must publish IME caret rect");
+        assert!(f32::from(rect_empty.origin.x) >= 60.0 && f32::from(rect_empty.origin.x) < 120.0);
+        assert!(f32::from(rect_empty.size.height) > 0.0);
+
+        // 3. Typing text advances caret X to the right.
+        window_a
+            .update(cx, |v, _, cx| {
+                v.first_text = "hello 世界".to_string();
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window_a.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let rect_typed = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap()
+            .expect("typed input must publish IME caret rect");
+        assert!(
+            rect_typed.origin.x > rect_empty.origin.x,
+            "caret X must advance right after typing: empty={:?} typed={:?}",
+            rect_empty.origin.x,
+            rect_typed.origin.x
+        );
+
+        // 4. Disabled input never publishes an IME caret rect even if focused=true.
+        window_a
+            .update(cx, |v, _, cx| {
+                v.first_disabled = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window_a.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let rect_disabled = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap();
+        assert_eq!(rect_disabled, None);
+
+        // 5. Most recently focused input wins even when painted earlier than another focused input.
+        window_a
+            .update(cx, |v, _, cx| {
+                v.first_disabled = false;
+                v.first_focused = false;
+                v.second_focused = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window_a.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let rect_second = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap()
+            .expect("second focused input");
+        assert!(
+            f32::from(rect_second.origin.x) >= 280.0,
+            "second input at ml=260+p=20 must have x >= 280, got {:?}",
+            rect_second.origin.x
+        );
+
+        // Now re-focus first while second still has focused=true: first gets higher focus_seq and wins!
+        window_a
+            .update(cx, |v, _, cx| {
+                v.first_focused = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window_a.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let rect_first_wins = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap()
+            .expect("first input should win by focus_seq");
+        assert!(
+            f32::from(rect_first_wins.origin.x) < 260.0,
+            "most recently focused earlier input must win over stale later input, got {:?}",
+            rect_first_wins.origin.x
+        );
+
+        // 6. Active covering modal with NO focused input clears covered background inputs via barrier.
+        window_a
+            .update(cx, |v, _, cx| {
+                v.modal_open = true;
+                v.modal_exiting = false;
+                v.modal_input_focused = false;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window_a.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let rect_modal_empty = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap();
+        assert_eq!(
+            rect_modal_empty, None,
+            "covering modal without focused textbox must suppress occluded background textboxes"
+        );
+
+        // 7. Focusing the modal textbox reports the modal textbox's exact Y (~300px).
+        window_a
+            .update(cx, |v, _, cx| {
+                v.modal_input_focused = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window_a.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let rect_modal = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap()
+            .expect("focused modal input must publish rect");
+        assert!(
+            f32::from(rect_modal.origin.y) >= 295.0,
+            "modal input rect should be at modal Y (~300), got {:?}",
+            rect_modal.origin.y
+        );
+
+        // 8. Exiting/fading-out modal does NOT overwrite active workspace textbox.
+        window_a
+            .update(cx, |v, _, cx| {
+                v.modal_exiting = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window_a.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let rect_while_exiting = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap()
+            .expect("workspace input should win while modal is exiting");
+        assert!(
+            f32::from(rect_while_exiting.origin.y) < 120.0,
+            "exiting modal input must not steal IME from workspace input, got {:?}",
+            rect_while_exiting.origin.y
+        );
+
+        // 9. Masked SecretInput reports valid caret rect inside its own bounds.
+        window_a
+            .update(cx, |v, _, cx| {
+                v.modal_open = false;
+                v.first_focused = false;
+                v.second_focused = false;
+                v.secret_focused = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window_a.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let rect_secret = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap()
+            .expect("focused SecretInput must publish IME caret rect");
+        assert!(f32::from(rect_secret.origin.x) > 140.0);
+
+        // 10. Multi-window isolation: a second window with no focused input stays None while window_a keeps its rect.
+        let window_b = cx.open_window(size(px(500.0), px(400.0)), |_, _| ImeTrackingHarness {
+            first_text: String::new(),
+            first_focused: false,
+            first_disabled: false,
+            second_text: String::new(),
+            second_focused: false,
+            modal_open: false,
+            modal_exiting: false,
+            modal_input_focused: false,
+            modal_text: String::new(),
+            secret_focused: false,
+            secret_text: String::new(),
+        });
+        cx.run_until_parked();
+        cx.update_window(window_b.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let rect_b = cx
+            .update_window(window_b.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap();
+        let rect_a_still = cx
+            .update_window(window_a.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap();
+        assert_eq!(rect_b, None);
+        assert_eq!(rect_a_still, Some(rect_secret));
     }
 }

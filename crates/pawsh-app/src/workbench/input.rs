@@ -2560,6 +2560,69 @@ impl PawshWorkbench {
             _ => false,
         }
     }
+    /// Returns `true` when the active terminal pane itself owns keyboard/IME input focus
+    /// (i.e. no core modal, settings dialog, overlay, popover, or external plugin form input
+    /// is blocking or intercepting input).
+    pub(crate) fn terminal_owns_ime_focus(&self) -> bool {
+        !self.state.settings_open
+            && self.state.active_overlay.is_none()
+            && self.state.active_popover.is_none()
+            && self.overlays.profile_editor.is_none()
+            && self.overlays.history_overlay.is_none()
+            && !self.overlays.clear_history_confirm_open
+            && !self.overlays.settings_bundle_ui.has_blocking_modal()
+            && !self.overlays.close_confirm_open
+            && self.overlays.command_guard_pending.is_none()
+            && self.overlays.mcp_approval_pending.is_none()
+            && self.sessions.active_transfer.is_none()
+            && !self.has_blocking_launch_modal()
+            && self.state.plugins_ui.browser.pending_approval.is_none()
+            && self
+                .overlays
+                .external_drawer
+                .as_ref()
+                .is_none_or(|drawer| drawer.focused_field.is_none())
+    }
+
+    /// Resolves the window-space IME caret/composition anchor rectangle for the currently focused
+    /// input surface:
+    /// 1. Any focused text input painted on the active top-most layer (`TextInput`, `SearchInput`,
+    ///    `SecretInput`, or multiline custom editor) across settings, modals, overlays, popovers,
+    ///    sidebars, drawers, search bars, and plugin views.
+    /// 2. The active focused terminal pane's cursor rectangle — ONLY when no textbox, modal,
+    ///    settings drawer, overlay, popover, or in-pane non-typing mode owns focus.
+    /// 3. `None` when neither a textbox nor an active terminal cursor owns IME focus.
+    pub(crate) fn resolve_ime_anchor_bounds(
+        &self,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> Option<Bounds<Pixels>> {
+        if let Some(rect) = pawsh_components::focused_text_input_ime_rect(window, cx)
+            && rect.size.height > px(0.0)
+            && rect.size.width > px(0.0)
+        {
+            return Some(rect);
+        }
+        if self.terminal_owns_ime_focus()
+            && let Some((pane_id, _)) = self.state.active_pane_and_session()
+            && !self.sessions.desktop_pane_views.contains_key(&pane_id)
+            && let Some(pane) = self.sessions.pane_views.get(&pane_id)
+        {
+            let pane_ref = pane.read(cx);
+            if pane_ref.is_focused()
+                && pane_ref.is_visible()
+                && !pane_ref.has_pending_paste()
+                && !pane_ref.is_hints_mode()
+                && !pane_ref.is_vi_mode()
+            {
+                let rect = pane_ref.cursor_rect();
+                if rect.size.height > px(0.0) && rect.size.width > px(0.0) {
+                    return Some(rect);
+                }
+            }
+        }
+        None
+    }
 }
 
 impl EntityInputHandler for PawshWorkbench {
@@ -2660,18 +2723,11 @@ impl EntityInputHandler for PawshWorkbench {
         &mut self,
         _range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        if !self.state.settings_open
-            && self.state.active_overlay.is_none()
-            && let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.sessions.pane_views.get(&pane_id)
-        {
-            let rect = pane.read(cx).cursor_rect();
-            if rect.size.height > px(0.0) {
-                return Some(rect);
-            }
+        if let Some(rect) = self.resolve_ime_anchor_bounds(window, cx) {
+            return Some(rect);
         }
         Some(fallback_ime_bounds(element_bounds))
     }
@@ -4090,5 +4146,254 @@ mod tests {
         assert!(!snap.local_showing_drives);
 
         shared.deactivate();
+    }
+
+    #[gpui_kit::test]
+    fn ime_bounds_anchors_to_focused_textbox_and_never_leaks_to_terminal(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::workbench::external_ui::{
+            ActiveExternalDrawerState, ExternalFormFieldKindUi, ExternalFormFieldUi,
+            ExternalPanelNodeUi, ExternalPanelUi,
+        };
+        use gpui_kit::AppContext as _;
+
+        let window = cx.open_window(size(px(1100.0), px(720.0)), |window, cx| {
+            let (mut wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
+            wb.chrome.motion = pawsh_motion::MotionPolicy::instant();
+            wb.layout.focus_handle.focus(window, cx);
+            wb
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let elem_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1100.0), px(720.0)));
+        let fallback = fallback_ime_bounds(elem_bounds);
+
+        // 1. With terminal pane focused and no textbox/modal open, bounds_for_range anchors to
+        //    the active terminal pane's cursor rect.
+        let term_rect = window
+            .update(cx, |wb, window, cx| {
+                let (pane_id, _) = wb.state.active_pane_and_session().expect("active pane");
+                let expected = wb
+                    .sessions
+                    .pane_views
+                    .get(&pane_id)
+                    .expect("pane view")
+                    .read(cx)
+                    .cursor_rect();
+                assert!(f32::from(expected.size.height) > 0.0);
+                let actual = wb
+                    .bounds_for_range(0..0, elem_bounds, window, cx)
+                    .expect("terminal IME bounds");
+                assert_eq!(actual, expected);
+                expected
+            })
+            .unwrap();
+
+        // 2. Opening Settings -> Terminal and focusing custom font TextInput anchors IME to the
+        //    rendered Settings textbox caret (distinct from both fallback and terminal cursor),
+        //    and committing CJK text advances caret X to the right.
+        window
+            .update(cx, |wb, _, cx| {
+                wb.set_settings_open(true, cx);
+                wb.state.active_settings_tab = TAB_TERMINAL.to_string();
+                wb.state.terminal_ui.font_input_focused = true;
+                wb.state.terminal_ui.font_input.clear();
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let settings_empty_rect = window
+            .update(cx, |wb, window, cx| {
+                let rect = wb
+                    .bounds_for_range(0..0, elem_bounds, window, cx)
+                    .expect("settings input IME bounds");
+                assert_ne!(
+                    rect, fallback,
+                    "Settings textbox must report real caret bounds instead of top-center fallback"
+                );
+                assert_ne!(
+                    rect, term_rect,
+                    "Settings textbox must never leak to session terminal cursor rect"
+                );
+                wb.replace_text_in_range(None, "中文字体", window, cx);
+                rect
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        window
+            .update(cx, |wb, window, cx| {
+                let after = wb
+                    .bounds_for_range(0..0, elem_bounds, window, cx)
+                    .expect("settings input IME bounds after typing");
+                assert!(
+                    after.origin.x > settings_empty_rect.origin.x,
+                    "IME caret X must advance after CJK commit: before={:?} after={:?}",
+                    settings_empty_rect.origin.x,
+                    after.origin.x
+                );
+                assert_ne!(after, term_rect);
+                // Closing Settings clears focus and returns IME to terminal on next draw.
+                wb.set_settings_open(false, cx);
+                wb.state.terminal_ui.clear_input_focus();
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // 3. Focused right-docked drawer textbox alongside a live terminal pane (`!settings_open`
+        //    and `active_overlay.is_none()`) MUST anchor IME to the right drawer textbox — NEVER
+        //    to the session terminal section!
+        window
+            .update(cx, |wb, _, cx| {
+                let mut drawer = ActiveExternalDrawerState::open(ExternalPanelUi {
+                    plugin_id: "test.ime.drawer".to_string(),
+                    id: "panel".to_string(),
+                    title: "IME Panel".to_string(),
+                    subtitle: None,
+                    children: vec![ExternalPanelNodeUi::Form {
+                        id: "f".to_string(),
+                        submit_label: "Go".to_string(),
+                        command: "cmd".to_string(),
+                        fields: vec![ExternalFormFieldUi {
+                            name: "query".to_string(),
+                            label: "Query".to_string(),
+                            placeholder: Some("Type...".to_string()),
+                            value: String::new(),
+                            kind: ExternalFormFieldKindUi::Text,
+                            options: Vec::new(),
+                        }],
+                    }],
+                });
+                drawer.focused_field = drawer.text_fields.keys().next().cloned();
+                assert!(drawer.focused_field.is_some());
+                wb.overlays.external_drawer = Some(drawer);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let drawer_rect = window
+            .update(cx, |wb, window, cx| {
+                let rect = wb
+                    .bounds_for_range(0..0, elem_bounds, window, cx)
+                    .expect("drawer textbox IME bounds");
+                assert_ne!(
+                    rect, term_rect,
+                    "docked right drawer textbox must NEVER anchor IME in the session terminal section"
+                );
+                assert_ne!(rect, fallback);
+                assert!(
+                    f32::from(rect.origin.x) > 650.0,
+                    "right-docked drawer textbox caret should be in right drawer (x > 650), got {:?}",
+                    rect.origin.x
+                );
+                rect
+            })
+            .unwrap();
+
+        // 4. Opening a blocking modal (Close Confirm) over the focused right drawer MUST NOT leak
+        //    either to the occluded drawer textbox OR to the session terminal cursor!
+        window
+            .update(cx, |wb, _, cx| {
+                wb.overlays.close_confirm_open = true;
+                let now = cx.background_executor().now();
+                wb.overlays.close_confirm_motion.set_open_at(true, now);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        window
+            .update(cx, |wb, window, cx| {
+                let modal_rect = wb
+                    .bounds_for_range(0..0, elem_bounds, window, cx)
+                    .expect("modal fallback bounds");
+                assert_ne!(
+                    modal_rect, drawer_rect,
+                    "blocking modal must suppress occluded background drawer textbox IME anchor"
+                );
+                assert_ne!(
+                    modal_rect, term_rect,
+                    "blocking modal must never fall through to session terminal cursor"
+                );
+                assert_eq!(modal_rect, fallback);
+                wb.cancel_close_confirm(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // 5. Ctrl+R History Search modal (which sets `overlays.history_overlay` while
+        //    `!settings_open && active_overlay.is_none()`) anchors IME to its SearchInput, NEVER
+        //    to the session terminal cursor!
+        window
+            .update(cx, |wb, window, cx| {
+                wb.open_history_search_overlay(window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        window
+            .update(cx, |wb, window, cx| {
+                let hist_rect = wb
+                    .bounds_for_range(0..0, elem_bounds, window, cx)
+                    .expect("history search IME bounds");
+                assert_ne!(
+                    hist_rect, term_rect,
+                    "history overlay search input must never anchor IME in session terminal"
+                );
+                assert_ne!(
+                    hist_rect, drawer_rect,
+                    "history overlay must supersede occluded right drawer input"
+                );
+                assert_ne!(hist_rect, fallback);
+                wb.close_history_search_overlay(cx);
+                wb.overlays.external_drawer = None;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // 6. Clicking back into the terminal pane restores IME anchoring to the terminal cursor.
+        window
+            .update(cx, |wb, window, cx| {
+                let (pane_id, _) = wb.state.active_pane_and_session().expect("active pane");
+                wb.focus_pane_by_id(pane_id, window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        window
+            .update(cx, |wb, window, cx| {
+                let restored = wb
+                    .bounds_for_range(0..0, elem_bounds, window, cx)
+                    .expect("restored terminal IME bounds");
+                assert_eq!(restored, term_rect);
+            })
+            .unwrap();
     }
 }

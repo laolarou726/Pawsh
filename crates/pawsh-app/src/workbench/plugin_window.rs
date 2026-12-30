@@ -306,9 +306,15 @@ impl EntityInputHandler for PluginWindowView {
         &mut self,
         _range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if let Some(rect) = pawsh_components::focused_text_input_ime_rect(window, cx)
+            && rect.size.height > px(0.0)
+            && rect.size.width > px(0.0)
+        {
+            return Some(rect);
+        }
         Some(fallback_ime_bounds(element_bounds))
     }
 
@@ -464,10 +470,19 @@ impl Render for PluginWindowView {
             .child(body)
             .motion_enter("plugin-window-reveal", &policy, TransitionPreset::Fade);
 
+        let ime_frame_start = canvas(
+            |_, window, cx| pawsh_components::begin_window_ime_caret_frame(window, cx),
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .w(px(0.0))
+        .h(px(0.0));
         let ime_entity = cx.entity();
         let ime_focus = self.focus_handle.clone();
         let ime_bridge = canvas(
-            |_, _, _| {},
+            |_, window, cx| {
+                pawsh_components::finish_window_ime_caret_frame(window, cx);
+            },
             move |bounds, (), window, cx| {
                 window.handle_input(&ime_focus, ElementInputHandler::new(bounds, ime_entity), cx);
             },
@@ -475,7 +490,14 @@ impl Render for PluginWindowView {
         .absolute()
         .inset_0();
         let preedit_overlay = (!self.ime_marked_text.is_empty()).then(|| {
-            render_ime_preedit_overlay(&self.ime_marked_text, None, window.viewport_size(), &theme)
+            let anchor = pawsh_components::focused_text_input_ime_rect(window, cx)
+                .filter(|r| r.size.height > px(0.0) && r.size.width > px(0.0));
+            render_ime_preedit_overlay(
+                &self.ime_marked_text,
+                anchor,
+                window.viewport_size(),
+                &theme,
+            )
         });
 
         div()
@@ -495,6 +517,7 @@ impl Render for PluginWindowView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::act_copy))
             .on_action(cx.listener(Self::act_paste))
+            .child(ime_frame_start)
             .child(titlebar)
             .child(
                 div()
@@ -609,4 +632,135 @@ fn render_standalone_titlebar(
         );
 
     bar.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{AppContext as _, point, size};
+    use pawsh_components::{ControlSize, TextInput};
+    use pawsh_plugin_api::PluginCapabilities;
+    use pawsh_ui::{HostActionSink, UiPlugin, WorkspaceRenderView};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct StandaloneImeTestPlugin {
+        input_focused: Arc<AtomicBool>,
+    }
+
+    impl UiPlugin for StandaloneImeTestPlugin {
+        fn id(&self) -> PluginId {
+            PluginId::from("pawsh.test.standalone_ime")
+        }
+
+        fn capabilities(&self) -> PluginCapabilities {
+            PluginCapabilities::WORKSPACE_VIEW
+        }
+
+        fn render_workspace_view(
+            &self,
+            _view_id: &str,
+            _bound_session: Option<SessionId>,
+            view: &WorkspaceRenderView<'_>,
+            _sink: &HostActionSink,
+        ) -> Option<AnyElement> {
+            let focused = self.input_focused.load(Ordering::Acquire);
+            Some(
+                div()
+                    .size_full()
+                    .pt(px(180.0))
+                    .pl(px(140.0))
+                    .child(
+                        div().w(px(260.0)).child(
+                            TextInput::new("standalone-ime-input", "hello", &view.theme.components)
+                                .focused(focused)
+                                .size(ControlSize::Sm)
+                                .motion(MotionPolicy::instant()),
+                        ),
+                    )
+                    .into_any_element(),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn plugin_window_bounds_for_range_prefers_focused_textbox_over_fallback(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let input_focused = Arc::new(AtomicBool::new(false));
+        let focused_for_plugin = Arc::clone(&input_focused);
+        let owner_win = cx.open_window(size(px(800.0), px(600.0)), move |window, cx| {
+            let (mut wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
+            let plugin = StandaloneImeTestPlugin {
+                input_focused: focused_for_plugin,
+            };
+            let pid = plugin.id();
+            wb.services.ui_extensions.register(Box::new(plugin));
+            let _ =
+                wb.services
+                    .ui_extensions
+                    .activate(&pid, None, &std::env::temp_dir(), window, cx);
+            wb
+        });
+        let owner_weak = owner_win.update(cx, |_, _, cx| cx.weak_entity()).unwrap();
+
+        let plugin_win = cx.open_window(size(px(720.0), px(520.0)), move |window, cx| {
+            PluginWindowView::new(
+                owner_weak,
+                PluginId::from("pawsh.test.standalone_ime"),
+                "main".to_string(),
+                "Standalone Test".to_string(),
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.update_window(plugin_win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let elem_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(720.0), px(520.0)));
+        let fallback = fallback_ime_bounds(elem_bounds);
+
+        // 1. Without any focused textbox, standalone plugin window returns fallback bounds.
+        plugin_win
+            .update(cx, |view, window, cx| {
+                assert_eq!(
+                    view.bounds_for_range(0..0, elem_bounds, window, cx),
+                    Some(fallback)
+                );
+            })
+            .unwrap();
+
+        // 2. When the plugin view's TextInput is focused and painted, PluginWindowView::bounds_for_range
+        //    returns its real window-space caret bounds (at pl=140, pt=180+titlebar), NEVER fallback.
+        input_focused.store(true, Ordering::Release);
+        plugin_win
+            .update(cx, |_, _, cx| {
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(plugin_win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        plugin_win
+            .update(cx, |view, window, cx| {
+                let rect = view
+                    .bounds_for_range(0..0, elem_bounds, window, cx)
+                    .expect("focused standalone textbox IME rect");
+                assert_ne!(rect, fallback);
+                assert!(
+                    f32::from(rect.origin.x) >= 140.0,
+                    "expected caret X >= 140 inside standalone plugin textbox, got {:?}",
+                    rect.origin.x
+                );
+                assert!(
+                    f32::from(rect.origin.y) >= 180.0,
+                    "expected caret Y >= 180 inside standalone plugin textbox, got {:?}",
+                    rect.origin.y
+                );
+            })
+            .unwrap();
+    }
 }

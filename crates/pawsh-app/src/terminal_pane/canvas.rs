@@ -776,7 +776,7 @@ impl Element for TerminalCanvas {
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Self::PrepaintState {
         let t_start = perf_log_enabled().then(Instant::now);
 
@@ -995,11 +995,14 @@ impl Element for TerminalCanvas {
             // `invalidate_character_coordinates()` on non-IME cursor movement eliminates per-key
             // Win32 IMM/TSF IPC and redundant GPUI next-frame wakes during 30-60 Hz `j`/`k` scroll.
             #[cfg(not(target_os = "windows"))]
-            if self.focused && next_rect != prev_rect {
+            if self.focused
+                && next_rect != prev_rect
+                && pawsh_components::focused_text_input_ime_rect(window, cx).is_none()
+            {
                 window.invalidate_character_coordinates();
             }
             #[cfg(target_os = "windows")]
-            let _ = prev_rect;
+            let _ = (prev_rect, cx);
         }
 
         let (cursor_quad, mut cursor_glyph) = if let Some((vi_col, vi_row)) = self.vi_cursor {

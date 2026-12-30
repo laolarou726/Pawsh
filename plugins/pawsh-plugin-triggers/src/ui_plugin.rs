@@ -84,6 +84,24 @@ impl TriggersUiPlugin {
         guard.active && guard.captured_output.panel_open && guard.captured_output.search_focused
     }
 
+    /// Handles subscribed host lifecycle events without requiring GPUI window access.
+    pub(crate) fn process_host_event(&self, event: &HostEvent) -> Vec<HostAction> {
+        if matches!(
+            event,
+            HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_)
+        ) {
+            let mut guard = self.shared.write();
+            if guard.captured_output.search_focused {
+                guard.captured_output.search_focused = false;
+                return vec![HostAction::NotifyPluginUi];
+            }
+        }
+        if matches!(event, HostEvent::LocaleChanged(_)) {
+            return vec![HostAction::NotifyPluginUi];
+        }
+        Vec::new()
+    }
+
     fn ensure_refresh_task(&mut self, window: &mut Window, cx: &mut App) {
         if self.refresh_task.is_some() || cx.is_test() {
             return;
@@ -891,6 +909,8 @@ impl UiPlugin for TriggersUiPlugin {
 
     fn subscribed_events(&self) -> HookFlags {
         HookFlags::ON_LOCALE_CHANGED
+            | HookFlags::ON_ACTIVE_PANE_CHANGED
+            | HookFlags::ON_ACTIVE_TAB_CHANGED
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
@@ -909,10 +929,7 @@ impl UiPlugin for TriggersUiPlugin {
         if !self.shared.read().pending_webhooks.is_empty() {
             self.spawn_async_webhooks();
         }
-        if matches!(event, HostEvent::LocaleChanged(_)) {
-            return vec![HostAction::NotifyPluginUi];
-        }
-        Vec::new()
+        self.process_host_event(event)
     }
 
     fn handle_command(

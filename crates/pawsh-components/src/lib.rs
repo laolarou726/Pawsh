@@ -54,7 +54,11 @@ pub use gpui_kit::component::tab::{Tab as KitTab, TabBar as KitTabBar};
 pub use icon::{Icon, IconSource, render_svg_icon, render_svg_icon_hoverable};
 pub use input::{
     SearchInput, SecretInput, TextEditOutcome, TextEditState, TextInput, TextSelectionHandler,
-    word_range_at,
+    begin_window_ime_caret_frame, clamp_ime_rect_to_clip, clear_window_ime_caret_in_frame,
+    clear_window_ime_caret_state, compute_multiline_ime_caret_bounds,
+    compute_text_input_ime_caret_bounds, finish_window_ime_caret_frame,
+    focused_text_input_ime_rect, next_text_input_focus_seq, report_focused_text_input_ime_rect,
+    set_window_ime_caret_capture_enabled, word_range_at,
 };
 pub use kit_theme::{
     apply_component_theme_to_kit, ensure_kit_theme_initialized, sync_kit_motion,

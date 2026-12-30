@@ -37,9 +37,10 @@ use crate::core_settings::{
 use crate::desktop_pane::toolbar::{DesktopToolbarProps, render_live_settings_drawer};
 use crate::i18n::{AppSettingsKey, WorkbenchKey};
 use gpui_kit::{
-    AnimationExt, AnyElement, Context, DispatchPhase, ElementId, ElementInputHandler, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseUpEvent, ParentElement, Render, Styled, Window, canvas, div, point, px, size,
+    AnimationExt, AnyElement, Context, DispatchPhase, Div, ElementId, ElementInputHandler,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseUpEvent, ParentElement, Render, Stateful, Styled, Window, canvas, div,
+    point, px, size,
 };
 use pawsh_components::{Card, EmptyState, Toast, Tone};
 use pawsh_config::KeybindingConflict;
@@ -55,6 +56,55 @@ use pawsh_ui::{
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+
+fn ime_frame_start_probe() -> AnyElement {
+    canvas(
+        |_, window, cx| pawsh_components::begin_window_ime_caret_frame(window, cx),
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .w(px(0.0))
+    .h(px(0.0))
+    .into_any_element()
+}
+
+fn ime_layer_barrier_probe() -> AnyElement {
+    canvas(
+        |_, window, cx| pawsh_components::clear_window_ime_caret_in_frame(window, cx),
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .w(px(0.0))
+    .h(px(0.0))
+    .into_any_element()
+}
+
+fn ime_capture_toggle_probe(enabled: bool) -> AnyElement {
+    canvas(
+        move |_, window, cx| {
+            pawsh_components::set_window_ime_caret_capture_enabled(enabled, window, cx);
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .w(px(0.0))
+    .h(px(0.0))
+    .into_any_element()
+}
+
+fn append_modal_layer_with_ime_scope(
+    root: Stateful<Div>,
+    modal: AnyElement,
+    is_exiting: bool,
+) -> Stateful<Div> {
+    if is_exiting {
+        root.child(ime_capture_toggle_probe(false))
+            .child(modal)
+            .child(ime_capture_toggle_probe(true))
+    } else {
+        root.child(ime_layer_barrier_probe()).child(modal)
+    }
+}
 
 impl Focusable for PawshWorkbench {
     fn focus_handle(&self, _cx: &gpui_kit::App) -> FocusHandle {
@@ -1483,6 +1533,7 @@ impl Render for PawshWorkbench {
             .on_action(cx.listener(Self::act_copy_last_command))
             .on_action(cx.listener(Self::act_rerun_last_command))
             .on_action(cx.listener(Self::act_dispatch_plugin_command))
+            .child(ime_frame_start_probe())
             .child(drag_release_bridge);
 
         if chrome_layout.swap_bars {
@@ -1623,19 +1674,19 @@ impl Render for PawshWorkbench {
         }
 
         if let Some(modal) = settings_modal {
-            root = root.child(modal);
+            root = append_modal_layer_with_ime_scope(root, modal, !self.state.settings_open);
         }
 
         if let Some(modal) = settings_import_preview_modal {
-            root = root.child(modal);
+            root = append_modal_layer_with_ime_scope(root, modal, false);
         }
 
         if let Some(modal) = settings_reset_confirm_modal {
-            root = root.child(modal);
+            root = append_modal_layer_with_ime_scope(root, modal, false);
         }
 
         if let Some(modal) = profile_editor_modal {
-            root = root.child(modal);
+            root = append_modal_layer_with_ime_scope(root, modal, false);
         }
 
         if let Some(pop) = popover_el {
@@ -1660,7 +1711,11 @@ impl Render for PawshWorkbench {
                     })
                     .on_scroll(|_, _, cx| cx.stop_propagation());
             }
-            root = root.child(pop_layer);
+            root = append_modal_layer_with_ime_scope(
+                root,
+                pop_layer.into_any_element(),
+                popover_exiting,
+            );
         }
 
         if let Some(modal) = overlay_el {
@@ -1672,68 +1727,67 @@ impl Render for PawshWorkbench {
             if !overlay_exiting {
                 overlay_layer = overlay_layer.occlude().cursor_default();
             }
-            root = root.child(overlay_layer);
+            root = append_modal_layer_with_ime_scope(
+                root,
+                overlay_layer.into_any_element(),
+                overlay_exiting,
+            );
         }
 
         if let Some(modal) = close_confirm_modal {
-            root = root.child(modal);
+            root =
+                append_modal_layer_with_ime_scope(root, modal, !self.overlays.close_confirm_open);
         }
 
         if let Some(modal) = command_guard_modal {
-            root = root.child(modal);
+            root = append_modal_layer_with_ime_scope(root, modal, command_guard_phase.is_exiting());
         }
 
         if let Some(modal) = mcp_approval_modal {
-            root = root.child(modal);
+            root = append_modal_layer_with_ime_scope(root, modal, mcp_approval_phase.is_exiting());
         }
 
         if let Some(modal) = plugin_permission_modal {
-            root = root.child(modal);
+            root = append_modal_layer_with_ime_scope(
+                root,
+                modal,
+                plugin_permission_phase.is_exiting(),
+            );
         }
 
         if let Some(modal) = transfer_progress_modal {
-            root = root.child(modal);
+            root =
+                append_modal_layer_with_ime_scope(root, modal, transfer_modal_phase.is_exiting());
         }
 
         if let Some(modal) = history_search_modal {
-            root = root.child(modal);
+            root =
+                append_modal_layer_with_ime_scope(root, modal, history_overlay_phase.is_exiting());
         }
 
         if let Some(modal) = clear_history_modal {
-            root = root.child(modal);
+            root = append_modal_layer_with_ime_scope(
+                root,
+                modal,
+                !self.overlays.clear_history_confirm_open,
+            );
         }
 
         if let Some(modal) = manage_launch_configs_modal {
-            root = root.child(modal);
+            root = append_modal_layer_with_ime_scope(root, modal, manage_launch_phase.is_exiting());
         }
 
         if let Some(modal) = save_launch_config_modal {
-            root = root.child(modal);
+            root = append_modal_layer_with_ime_scope(root, modal, save_launch_phase.is_exiting());
         }
 
         if let Some(modal) = workspace_trust_modal {
-            root = root.child(modal);
+            root =
+                append_modal_layer_with_ime_scope(root, modal, workspace_trust_phase.is_exiting());
         }
 
         if !self.layout.ime_marked_text.is_empty() {
-            let anchor = (!self.state.settings_open
-                && self.state.active_overlay.is_none()
-                && self.overlays.history_overlay.is_none()
-                && !self.overlays.clear_history_confirm_open
-                && !self.overlays.settings_bundle_ui.has_blocking_modal()
-                && !self.overlays.close_confirm_open
-                && self.overlays.command_guard_pending.is_none()
-                && self.overlays.mcp_approval_pending.is_none()
-                && self.sessions.active_transfer.is_none()
-                && !self.has_blocking_launch_modal())
-            .then(|| {
-                self.state
-                    .active_pane_and_session()
-                    .and_then(|(pane_id, _)| self.sessions.pane_views.get(&pane_id))
-                    .map(|pane| pane.read(cx).cursor_rect())
-            })
-            .flatten()
-            .filter(|r| r.size.height > px(0.0));
+            let anchor = self.resolve_ime_anchor_bounds(window, cx);
             root = root.child(input::render_ime_preedit_overlay(
                 &self.layout.ime_marked_text,
                 anchor,
@@ -1745,7 +1799,9 @@ impl Render for PawshWorkbench {
         let ime_entity = cx.entity();
         let ime_focus = self.layout.focus_handle.clone();
         let ime_bridge = canvas(
-            |_, _, _| {},
+            |_, window, cx| {
+                pawsh_components::finish_window_ime_caret_frame(window, cx);
+            },
             move |bounds, (), window, cx| {
                 window.handle_input(&ime_focus, ElementInputHandler::new(bounds, ime_entity), cx);
             },

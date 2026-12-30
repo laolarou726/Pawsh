@@ -14,7 +14,7 @@ use crate::plugin::SshSharedState;
 use crate::state::{SshInputFocus, SshUiMessage, SshUiState};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, canvas, div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{
@@ -997,6 +997,32 @@ fn render_paste_input(
         }
     };
 
+    let paste_ime_probe = is_focused.then(|| {
+        let (_, cursor_byte) = ui_state.input_selection(focus);
+        let text_for_ime = text.clone();
+        let font_px = view.scale().to_px_f32(11.0);
+        let line_h = (font_px * 1.35).ceil();
+        let char_adv = (font_px * 0.6).max(4.0);
+        canvas(
+            move |bounds, window, cx| {
+                let seq = pawsh_ui::next_text_input_focus_seq(cx);
+                if let Some(rect) = pawsh_ui::compute_multiline_ime_caret_bounds(
+                    bounds,
+                    &text_for_ime,
+                    cursor_byte,
+                    8.0,
+                    line_h,
+                    char_adv,
+                ) {
+                    pawsh_ui::report_focused_text_input_ime_rect(rect, seq, window, cx);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    });
+
     div()
         .w_full()
         .min_w_0()
@@ -1089,6 +1115,7 @@ fn render_paste_input(
         .child(
             div()
                 .id("ssh-import-paste-box")
+                .relative()
                 .w_full()
                 .min_h(ui_rem(96.0))
                 .max_h(ui_rem(156.0))
@@ -1118,6 +1145,7 @@ fn render_paste_input(
                     );
                 })
                 .child(preview_display)
+                .children(paste_ime_probe)
                 .smooth_scroll(),
         )
         .into_any_element()

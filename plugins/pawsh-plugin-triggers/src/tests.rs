@@ -828,3 +828,33 @@ fn set_field_text_updates_script_program_and_persists_rule() {
         other => panic!("expected RunScript action, got {other:?}"),
     }
 }
+
+#[test]
+fn active_pane_and_tab_changes_blur_captured_output_search_focus() {
+    use pawsh_ui::UiPlugin as _;
+
+    let shared = Arc::new(TriggersSharedState::default());
+    let ui = TriggersUiPlugin::with_shared(Arc::clone(&shared));
+    assert!(
+        ui.subscribed_events()
+            .contains(HookFlags::ON_ACTIVE_PANE_CHANGED | HookFlags::ON_ACTIVE_TAB_CHANGED)
+    );
+
+    shared.write().captured_output.search_focused = true;
+    let actions = ui.process_host_event(&HostEvent::ActivePaneChanged(pawsh_core::PaneId::new()));
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, HostAction::NotifyPluginUi))
+    );
+    assert!(!shared.read().captured_output.search_focused);
+
+    shared.write().captured_output.search_focused = true;
+    let actions = ui.process_host_event(&HostEvent::ActiveTabChanged(pawsh_core::TabId::new()));
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, HostAction::NotifyPluginUi))
+    );
+    assert!(!shared.read().captured_output.search_focused);
+}

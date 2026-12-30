@@ -943,6 +943,12 @@ impl ContainersUiPlugin {
                     _ => {}
                 }
             }
+            HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_)
+                if self.ui_state.search_focused =>
+            {
+                self.ui_state.search_focused = false;
+                return (vec![HostAction::NotifyPluginUi], None);
+            }
             _ => {}
         }
         (Vec::new(), None)
@@ -1609,6 +1615,8 @@ impl UiPlugin for ContainersUiPlugin {
             | HookFlags::ON_SESSION_CLOSED
             | HookFlags::ON_STATE_CHANGED
             | HookFlags::ON_TAB_LIFECYCLE
+            | HookFlags::ON_ACTIVE_PANE_CHANGED
+            | HookFlags::ON_ACTIVE_TAB_CHANGED
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
@@ -2203,6 +2211,8 @@ mod tests {
                 | HookFlags::ON_SESSION_CLOSED
                 | HookFlags::ON_STATE_CHANGED
                 | HookFlags::ON_TAB_LIFECYCLE
+                | HookFlags::ON_ACTIVE_PANE_CHANGED
+                | HookFlags::ON_ACTIVE_TAB_CHANGED
         );
     }
 
@@ -2948,6 +2958,30 @@ mod tests {
                 .as_ref()
                 .and_then(|m| m.validation_error.as_deref()),
             Some("请输入有效的 Pod 端口（1–65535）。")
+        );
+    }
+
+    #[test]
+    fn active_pane_and_tab_changes_blur_sidebar_search_focus() {
+        let shared = Arc::new(RwLock::new(ContainersSharedState::default()));
+        let mut ui = ContainersUiPlugin::new(shared);
+        ui.ui_state.search_focused = true;
+
+        let (actions, _) = ui.process_host_event(&HostEvent::ActivePaneChanged(PaneId::new()));
+        assert!(!ui.ui_state.search_focused);
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+
+        ui.ui_state.search_focused = true;
+        let (actions, _) = ui.process_host_event(&HostEvent::ActiveTabChanged(TabId::new()));
+        assert!(!ui.ui_state.search_focused);
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
         );
     }
 }
