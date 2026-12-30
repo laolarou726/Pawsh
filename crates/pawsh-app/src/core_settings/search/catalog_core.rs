@@ -86,6 +86,31 @@ pub(super) fn append_core_and_plugin_records(
             "界面风格",
         ],
     );
+    push_ws(
+        out,
+        "ui_scale",
+        AppSettingsKey::WorkspaceSectionUiScale,
+        AppSettingsKey::WorkspaceSettingsLayoutTitle,
+        Some(AppSettingsKey::WorkspaceSettingsLayoutDesc),
+        &[
+            AppSettingsKey::PrefsLayoutModeFlat.key(),
+            AppSettingsKey::PrefsLayoutModeSubMenu.key(),
+            "flat",
+            "sub-menu",
+            "submenu",
+            "settings layout",
+            "macos",
+            "system preferences",
+            "system settings",
+            "navigation",
+            "drill-down",
+            "平铺",
+            "子菜单",
+            "二级菜单",
+            "设置布局",
+            "导航",
+        ],
+    );
     let mut tb_keywords: Vec<&str> = vec![
         AppSettingsKey::WorkspaceTitlebarButtonsLeftTitle.key(),
         AppSettingsKey::WorkspaceTitlebarButtonsRightTitle.key(),

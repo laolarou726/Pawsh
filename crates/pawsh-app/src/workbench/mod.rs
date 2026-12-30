@@ -1234,6 +1234,7 @@ impl PawshWorkbench {
                 .settings_search_ui
                 .pending_anchor_scroll
                 .set(false);
+            self.state.settings_search_ui.exit_sub_section();
         } else {
             self.close_profile_appearance_editor(cx);
             self.state.settings_search_ui.reset_on_close();

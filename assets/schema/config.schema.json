@@ -905,6 +905,21 @@
         }
       ]
     },
+    "SettingsLayoutMode": {
+      "description": "Navigation layout style for the Preferences / Settings modal (`Flat` vs `SubMenu`).",
+      "oneOf": [
+        {
+          "const": "flat",
+          "description": "Traditional flat scrollable layout displaying all sections of a category together (default).",
+          "type": "string"
+        },
+        {
+          "const": "sub_menu",
+          "description": "macOS System Settings-style secondary sub-menu drill-down for multi-section categories.",
+          "type": "string"
+        }
+      ]
+    },
     "ShellIntegrationMode": {
       "description": "Controls how Pawsh injects OSC 133 semantic prompt marks, OSC 7 CWD reporting,\nand OSC 1337 user-variable helpers into local interactive shells.",
       "oneOf": [
@@ -1203,6 +1218,11 @@
             "boolean",
             "null"
           ]
+        },
+        "settings_layout_mode": {
+          "$ref": "#/$defs/SettingsLayoutMode",
+          "default": "flat",
+          "description": "Preferences modal navigation layout (`flat` scrollable sections vs `sub_menu` drill-down)."
         },
         "ui_density": {
           "$ref": "#/$defs/UiDensity",
@@ -1533,6 +1553,7 @@
         "locale": null,
         "oobe_completed": false,
         "reduce_motion": null,
+        "settings_layout_mode": "flat",
         "ui_density": "comfortable",
         "ui_scale": 1.0,
         "window_close_behavior": "confirm_when_active"

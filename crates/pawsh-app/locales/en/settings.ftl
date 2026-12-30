@@ -22,6 +22,25 @@ core-prefs-group-remote = REMOTE & SECURITY
 core-prefs-group-extensions = EXTENSIONS
 core-prefs-nav-expand_group = Expand group
 core-prefs-nav-collapse_group = Collapse group
+core-prefs-layout-label = Layout
+core-prefs-layout-flat = Flat
+core-prefs-layout-sub_menu = Sub-menu
+core-prefs-layout-flat_tip = Show all sections of a category stacked in one scrollable page
+core-prefs-layout-sub_menu_tip = Browse categories via a macOS-style secondary sub-menu before drilling into a topic
+core-prefs-submenu-back_tip = Back to { $category }
+core-prefs-submenu-hint = Choose a topic above to configure its settings, or switch to Flat view in the header to see all sections together.
+core-prefs-submenu-sections_count =
+    { $count ->
+        [one] { $count } section
+       *[other] { $count } sections
+    }
+core-prefs-submenu-status_on = On
+core-prefs-submenu-status_off = Off
+core-prefs-submenu-installed_count =
+    { $count ->
+        [one] { $count } installed
+       *[other] { $count } installed
+    }
 core-tab-about = About
 core-tab-keybindings = Keybindings
 core-tab-workspace = Workspace & Window
@@ -34,20 +53,34 @@ core-tab-desc-about = Version info, updates, release notes, and settings backup 
 # In-page sub-category filters for multi-section built-in tabs
 core-term-cat-all = All
 core-term-cat-general = General & Shell
+core-term-cat-general_desc = Interface language, default shell profile, starting folder, and shell integration
 core-term-cat-display = Fonts & Cursor
+core-term-cat-display_desc = Font fallback chain, size, line height, OpenType ligatures, cursor, and output timestamps
 core-term-cat-input = Input & Bell
+core-term-cat-input_desc = Keyboard, mouse & clipboard actions, multi-line paste safety, and visual or audio bell
 core-term-cat-history = History & Emulation
+core-term-cat-history_desc = Scrollback buffer size, command history & ghost text, TERM emulation, and contrast
 core-term-cat-system = System & Logs
+core-term-cat-system_desc = Close confirmation, session title, file logging directory, setup wizard, and backup shortcut
 core-ws-cat-all = All
 core-ws-cat-interface = Interface & Chrome
+core-ws-cat-interface_desc = Overall UI scaling, interface density, preferences layout, titlebar buttons, and panel docks
 core-ws-cat-window = Window & Sessions
+core-ws-cat-window_desc = Session & scrollback restore, startup window size, tab location, always-on-top, and tray
 core-ws-cat-quake = Quake Visor
+core-ws-cat-quake_desc = Quake drop-down visor edge, dimensions, monitor target, blur auto-hide, and layout presets
 core-ws-cat-integrations = Integrations
+core-ws-cat-integrations_desc = Local Pawsh MCP server bridge for external AI clients and agents
 core-ws-quake-disabled_hint = Enable Quake Drop-Down above to configure visor options.
+core-plugins-sub-builtin_desc = Enable, disable, and filter Pawsh's built-in modules for appearance, workflow, and remote transports
+core-plugins-sub-external_desc = Install, update, and manage external WASM & Lua extensions, catalogs, and capabilities
 core-about-cat-all = All
 core-about-cat-updates = Updates & Notes
+core-about-cat-updates_desc = Current version, GitHub Releases updates, What's New release notes, and check schedule
 core-about-cat-backup = Backup & Reset
+core-about-cat-backup_desc = Export or import portable settings bundles (.zip) with diff preview, or reset all settings
 core-about-cat-info = Build & Links
+core-about-cat-info_desc = Build target, distribution format, active plugin summary, MIT license, and project links
 
 # Generic settings action
 core-action-apply = Apply
@@ -421,6 +454,8 @@ core-workspace-ui_density-title = Interface Density
 core-workspace-ui_density-desc = Choose Comfortable for generous spacing or Compact for tighter bars, controls, and dialogs
 core-workspace-ui_density-comfortable = Comfortable
 core-workspace-ui_density-compact = Compact
+core-workspace-settings_layout-title = Preferences Navigation Layout
+core-workspace-settings_layout-desc = Choose Flat to scroll all sections in a category, or Sub-menu for macOS System Settings-style drill-down navigation
 core-workspace-section-titlebar_buttons = TITLEBAR BUTTONS
 core-workspace-titlebar_buttons-search_title = Titlebar Buttons
 core-workspace-titlebar_buttons-left_title = Left Area

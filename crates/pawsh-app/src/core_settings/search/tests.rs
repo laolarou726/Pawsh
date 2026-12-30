@@ -1068,3 +1068,100 @@ fn virtualized_search_pane_handles_many_results_and_keyboard_scroll(
     })
     .unwrap();
 }
+
+#[test]
+fn search_finds_settings_layout_mode_bilingually_and_routes_to_interface_subsection() {
+    let i18n_en = test_snapshot_for_locale(Locale::En);
+    let theme = Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_default(),
+        &SurfaceStyle::core_opaque(),
+    ));
+    let motion = MotionPolicy::instant();
+    let term = TerminalSettings::default();
+    let commands = CommandRegistry::new();
+    let services = ServiceRegistry::new();
+    let ui_ext = UiExtensionRegistry::new();
+    let view = WorkspaceRenderView {
+        window_id: WindowId::new(),
+        theme: &theme,
+        motion: &motion,
+        i18n: &i18n_en,
+        system_tone: ThemeTone::Dark,
+        system_accent: None,
+        terminal_settings: &term,
+        active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+        chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+        tabs: &[],
+        active_tab: TabId::new(),
+        active_pane: None,
+        active_session: None,
+        active_cursor: None,
+        active_env_style: None,
+        all_sessions: &[],
+        zoomed_pane: None,
+        font_zoom_percent: None,
+        window_focused: true,
+        viewport_size: size(px(1200.0), px(800.0)),
+        active_overlay: None,
+        active_popover: None,
+        settings_open: true,
+        active_settings_tab: Some(TAB_TERMINAL),
+        reduce_motion: false,
+        commands: &commands,
+        quick_connect: &[],
+        plugin_descriptors: &[],
+        services: &services,
+    };
+
+    let kb_cfg = KeybindingsConfig::default();
+    let ws_cfg = WorkspaceSettings::default();
+    let win_cfg = WindowSettings::default();
+    let ui_cfg = UiSettings::default();
+    let log_cfg = LogConfig::default();
+    let profiles = LocalProfileCatalog::default();
+    let upd_snap = make_update_snap();
+    let upd_cfg = UpdateSettings::default();
+    let ctx = make_search_context(
+        &view,
+        &ui_ext,
+        &kb_cfg,
+        &[],
+        &ws_cfg,
+        &win_cfg,
+        &ui_cfg,
+        &log_cfg,
+        Path::new("."),
+        &profiles,
+        &upd_snap,
+        &upd_cfg,
+    );
+
+    let mut search_ui = CoreSettingsSearchUiState::default();
+    for query in ["sub-menu", "二级菜单", "navigation layout"] {
+        search_ui.search_input.set_text(query);
+        let res = search_ui.evaluate(&ctx);
+        let hit = res
+            .displayed
+            .iter()
+            .find(|m| m.tab_id == TAB_WORKSPACE && m.anchor_id.as_deref() == Some("ui_scale"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected Workspace ui_scale match for query `{query}`, got {:?}",
+                    res.displayed
+                )
+            });
+        let target = hit.jump_target();
+        search_ui.route_search_target(
+            &target.tab_id,
+            target.anchor_id.as_deref(),
+            target.prefill_sub_query.is_some(),
+            SettingsLayoutMode::SubMenu,
+        );
+        assert_eq!(
+            search_ui.active_sub_section_for_tab(TAB_WORKSPACE),
+            Some(SettingsSubSection::Workspace(
+                WorkspaceSettingsCategory::Interface
+            ))
+        );
+    }
+}

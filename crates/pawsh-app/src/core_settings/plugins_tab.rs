@@ -331,24 +331,58 @@ pub fn render_plugins_tab(
     sink: &HostActionSink,
     on_action: &CorePluginsCallback,
 ) -> AnyElement {
-    let comp = &theme.components;
-    let mode_switch = render_plugins_mode_switch(
-        ui_state.browser.mode,
-        ui_state.browser.installed.len(),
+    render_plugins_tab_with_options(
+        ui_state,
+        descriptors,
         i18n,
-        comp,
-        *motion,
+        theme,
+        motion,
+        sink,
         on_action,
-    );
+        true,
+        None,
+    )
+}
 
-    if ui_state.browser.mode == PluginsManagerTabMode::External {
+/// Variant of [`render_plugins_tab`] allowing [`crate::core_settings::SettingsLayoutMode::SubMenu`]
+/// drill-down to hide the redundant top Built-in / External mode toggle when already inside a
+/// specific sub-section.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI plugins tab threads independent state, descriptors, theme, callbacks, and layout options"
+)]
+pub(crate) fn render_plugins_tab_with_options(
+    ui_state: &CorePluginsUiState,
+    descriptors: &[PluginDescriptor],
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    sink: &HostActionSink,
+    on_action: &CorePluginsCallback,
+    show_mode_switch: bool,
+    forced_mode: Option<PluginsManagerTabMode>,
+) -> AnyElement {
+    let comp = &theme.components;
+    let effective_mode = forced_mode.unwrap_or(ui_state.browser.mode);
+    let mode_switch = show_mode_switch.then(|| {
+        render_plugins_mode_switch(
+            effective_mode,
+            ui_state.browser.installed.len(),
+            i18n,
+            comp,
+            *motion,
+            on_action,
+        )
+    });
+
+    if effective_mode == PluginsManagerTabMode::External {
         return div()
             .size_full()
             .min_h(px(0.0))
             .flex()
             .flex_col()
             .gap(ui_rem(10.0))
-            .child(div().w_full().flex_shrink_0().child(mode_switch))
+            .children(mode_switch.map(|sw| div().w_full().flex_shrink_0().child(sw)))
             .child(
                 div()
                     .flex_1()
@@ -381,7 +415,7 @@ pub fn render_plugins_tab(
             .flex()
             .flex_col()
             .gap(ui_rem(10.0))
-            .child(mode_switch)
+            .children(mode_switch)
             .child(
                 Card::new(comp).padding(14.0).motion(*motion).child(
                     EmptyState::new(i18n.msg_shared(AppSettingsKey::PluginsPureCoreTitle), comp)
@@ -523,7 +557,7 @@ pub fn render_plugins_tab(
                 .flex()
                 .flex_col()
                 .gap(ui_rem(10.0))
-                .child(mode_switch)
+                .children(mode_switch)
                 .child(
                     SectionHeader::new(i18n.msg_shared(AppSettingsKey::PluginsSection), comp)
                         .icon(IconName::Puzzle)

@@ -89,7 +89,10 @@ pub use terminal::{
     ShellIntegrationMode, TerminalSettings, default_font_fallbacks, default_font_family,
     default_minimum_contrast, default_term, default_word_separators,
 };
-pub use ui::{ActiveSessionsDisplay, SidePanelDock, UiDensity, UiSettings, WindowCloseBehavior};
+pub use ui::{
+    ActiveSessionsDisplay, SettingsLayoutMode, SidePanelDock, UiDensity, UiSettings,
+    WindowCloseBehavior,
+};
 pub use unknown_keys::{
     ConfigLoadReport, MAX_REPORTED_UNKNOWN_KEYS, UnknownKeysReport, detect_unknown_keys,
     detect_unknown_keys_in_toml_str,

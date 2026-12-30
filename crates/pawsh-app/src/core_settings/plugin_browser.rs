@@ -36,7 +36,7 @@ pub const DEFAULT_PLUGIN_INDEX_URL: &str =
     "https://raw.githubusercontent.com/laolarou726/Pawsh/main/plugins-index.json";
 
 /// Top-level mode switch inside Preferences -> Plugins.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PluginsManagerTabMode {
     #[default]
     Builtin,

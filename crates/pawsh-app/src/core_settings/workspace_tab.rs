@@ -16,8 +16,8 @@ use pawsh_components::{
 };
 use pawsh_config::{
     ActiveSessionsDisplay, AudioBellMode, QuakeEdge, QuakeLayoutPreset, QuakeMonitor,
-    QuakeStatusBarMode, QuakeTabBarMode, SidePanelDock, UiDensity, WindowSettings,
-    WindowStartupSizeMode, WorkspaceSettings,
+    QuakeStatusBarMode, QuakeTabBarMode, SettingsLayoutMode, SidePanelDock, UiDensity,
+    WindowSettings, WindowStartupSizeMode, WorkspaceSettings,
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
@@ -224,6 +224,7 @@ pub enum CoreWorkspaceAction {
     SetUiScale(f32),
     ResetUiScale,
     SetUiDensity(UiDensity),
+    SetSettingsLayoutMode(SettingsLayoutMode),
     SetTitlebarButtonVisible {
         button_id: String,
         visible: bool,
@@ -333,6 +334,7 @@ pub fn render_workspace_tab(
         active_sessions_display,
         ui_scale,
         ui_density,
+        SettingsLayoutMode::default(),
         titlebar_buttons,
         hidden_titlebar_buttons,
         &[],
@@ -382,6 +384,7 @@ pub fn render_workspace_tab_with_docks(props: &WorkspaceTabDockRenderProps<'_>) 
         props.active_sessions_display,
         props.ui_scale,
         props.ui_density,
+        SettingsLayoutMode::default(),
         props.titlebar_buttons,
         props.hidden_titlebar_buttons,
         props.dockable_panels,
@@ -413,6 +416,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
     active_sessions_display: ActiveSessionsDisplay,
     ui_scale: f32,
     ui_density: UiDensity,
+    settings_layout_mode: SettingsLayoutMode,
     titlebar_buttons: &[TitlebarButtonDescriptor],
     hidden_titlebar_buttons: &[String],
     dockable_panels: &[DockableSidePanelDescriptor],
@@ -562,6 +566,37 @@ pub(crate) fn render_workspace_tab_with_highlight(
     .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceUiDensityDesc))
     .control(ui_density_seg)
     .motion(*motion);
+    let settings_layout_cb = Rc::clone(on_action);
+    let settings_layout_seg = SegmentedControl::new(
+        "ws-settings-layout-seg",
+        vec![
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::PrefsLayoutModeFlat))
+                .icon(IconName::Layers),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::PrefsLayoutModeSubMenu))
+                .icon(IconName::ListTree),
+        ],
+        settings_layout_mode.to_index(),
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .compact()
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        settings_layout_cb(
+            CoreWorkspaceAction::SetSettingsLayoutMode(SettingsLayoutMode::from_index(idx)),
+            window,
+            cx,
+        );
+    });
+    let settings_layout_row = SettingRow::new(
+        "ws-settings-layout-row",
+        i18n.msg_shared(AppSettingsKey::WorkspaceSettingsLayoutTitle),
+        ct,
+    )
+    .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceSettingsLayoutDesc))
+    .control(settings_layout_seg)
+    .motion(*motion);
     let ui_scale_group = SettingsGroup::new(ct)
         .motion(*motion)
         .child(
@@ -583,7 +618,8 @@ pub(crate) fn render_workspace_tab_with_highlight(
             )
             .motion(*motion),
         )
-        .child(ui_density_row);
+        .child(ui_density_row)
+        .child(settings_layout_row);
 
     // 0.5 Titlebar Buttons visibility section
     let left_tb_buttons: Vec<&TitlebarButtonDescriptor> = titlebar_buttons

@@ -942,6 +942,49 @@ impl PawshWorkbench {
             return;
         }
 
+        // 2.4 Native Back shortcut (Cmd+[ on macOS, Alt+Left on all platforms) returns from a
+        //     drilled-in Sub-menu topic back to its category overview.
+        if self.state.settings_open
+            && self.state.active_overlay.is_none()
+            && self.state.config.ui.settings_layout_mode.is_sub_menu()
+            && !(self.state.settings_search_ui.has_active_query()
+                && self.state.settings_search_ui.showing_results)
+        {
+            let is_alt_left = ks.modifiers.alt
+                && !ks.modifiers.control
+                && !ks.modifiers.platform
+                && !ks.modifiers.shift
+                && ks.key == "left";
+            let is_cmd_bracket = cfg!(target_os = "macos")
+                && ks.modifiers.platform
+                && !ks.modifiers.control
+                && !ks.modifiers.alt
+                && !ks.modifiers.shift
+                && ks.key == "[";
+            if is_alt_left || is_cmd_bracket {
+                let effective = resolve_active_settings_tab(
+                    &self.state.active_settings_tab,
+                    &self.services.ui_extensions,
+                );
+                if self
+                    .state
+                    .settings_search_ui
+                    .active_sub_section_for_tab(effective)
+                    .is_some()
+                {
+                    self.state.settings_search_ui.exit_sub_section();
+                    self.state.settings_search_ui.highlighted_target = None;
+                    self.state
+                        .settings_search_ui
+                        .pending_anchor_scroll
+                        .set(false);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
         // 2.5 Modal focus-trap Tab / Shift+Tab / Arrow / Enter / Space traversal for Preferences
         //     and Plugin Z5 overlays.
         if (self.state.active_overlay.is_some() || self.state.settings_open)

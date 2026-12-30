@@ -899,6 +899,13 @@ impl PawshWorkbench {
             }
             CoreSettingsSearchAction::ActivateResult(target) => {
                 self.open_settings_tab_preserving_search(target.tab_id.clone(), cx);
+                let layout_mode = self.state.config.ui.settings_layout_mode;
+                self.state.settings_search_ui.route_search_target(
+                    &target.tab_id,
+                    target.anchor_id.as_deref(),
+                    target.prefill_sub_query.is_some(),
+                    layout_mode,
+                );
                 if let Some(anchor_id) = target.anchor_id {
                     self.state.settings_search_ui.highlighted_target =
                         Some(SettingsHighlightTarget {
@@ -930,6 +937,8 @@ impl PawshWorkbench {
                 if target.tab_id == TAB_PLUGINS
                     && let Some(ref q) = target.prefill_sub_query
                 {
+                    self.state.plugins_ui.browser.mode =
+                        crate::core_settings::PluginsManagerTabMode::Builtin;
                     self.state.plugins_ui.search_input.set_text(q.clone());
                     self.state.plugins_ui.selected_category = None;
                 }
@@ -1089,6 +1098,22 @@ impl PawshWorkbench {
             }
             CoreWorkspaceAction::SetUiDensity(density) => {
                 self.set_ui_density(density, window, cx);
+                return;
+            }
+            CoreWorkspaceAction::SetSettingsLayoutMode(mode) => {
+                if self.state.config.ui.settings_layout_mode != mode {
+                    self.state.config.ui.settings_layout_mode = mode;
+                    let effective_tab = crate::core_settings::resolve_active_settings_tab(
+                        &self.state.active_settings_tab,
+                        &self.services.ui_extensions,
+                    )
+                    .to_string();
+                    self.state
+                        .settings_search_ui
+                        .reconcile_for_layout_mode_change(&effective_tab, mode);
+                    self.schedule_debounced_save(cx);
+                    cx.notify();
+                }
                 return;
             }
             CoreWorkspaceAction::SetTitlebarButtonVisible { button_id, visible } => {

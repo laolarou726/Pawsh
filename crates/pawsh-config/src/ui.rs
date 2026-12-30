@@ -196,6 +196,70 @@ impl UiDensity {
     }
 }
 
+/// Navigation layout style for the Preferences / Settings modal (`Flat` vs `SubMenu`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsLayoutMode {
+    /// Traditional flat scrollable layout displaying all sections of a category together (default).
+    #[default]
+    Flat,
+    /// macOS System Settings-style secondary sub-menu drill-down for multi-section categories.
+    SubMenu,
+}
+
+impl SettingsLayoutMode {
+    pub const ALL: [Self; 2] = [Self::Flat, Self::SubMenu];
+
+    /// Returns `true` when the macOS-style secondary sub-menu drill-down layout is active.
+    #[inline]
+    pub const fn is_sub_menu(self) -> bool {
+        matches!(self, Self::SubMenu)
+    }
+
+    /// Returns `true` when the traditional flat scrollable layout is active.
+    #[inline]
+    pub const fn is_flat(self) -> bool {
+        matches!(self, Self::Flat)
+    }
+
+    /// Maps this layout mode to a stable 0-based segmented-control index (`0 = Flat`, `1 = SubMenu`).
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::Flat => 0,
+            Self::SubMenu => 1,
+        }
+    }
+
+    /// Maps a segmented-control index back to [`SettingsLayoutMode`].
+    #[inline]
+    pub const fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::SubMenu,
+            _ => Self::Flat,
+        }
+    }
+
+    /// Canonical snake_case identifier used in config files.
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::SubMenu => "sub_menu",
+        }
+    }
+
+    /// Toggles between `Flat` and `SubMenu`.
+    #[inline]
+    #[must_use]
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Flat => Self::SubMenu,
+            Self::SubMenu => Self::Flat,
+        }
+    }
+}
+
 const fn default_ui_scale() -> f32 {
     UiSettings::DEFAULT_UI_SCALE
 }
@@ -231,6 +295,9 @@ pub struct UiSettings {
     /// Chrome and control spacing density (`comfortable` vs `compact`).
     #[serde(default)]
     pub ui_density: UiDensity,
+    /// Preferences modal navigation layout (`flat` scrollable sections vs `sub_menu` drill-down).
+    #[serde(default)]
+    pub settings_layout_mode: SettingsLayoutMode,
     /// Stable IDs of titlebar toolbar buttons explicitly hidden by the user
     /// (e.g. `"core.new_window"`, `"core.always_on_top"`, `"pawsh.ai.toggle"`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -251,6 +318,7 @@ impl Default for UiSettings {
             active_sessions_display: ActiveSessionsDisplay::default(),
             ui_scale: Self::DEFAULT_UI_SCALE,
             ui_density: UiDensity::default(),
+            settings_layout_mode: SettingsLayoutMode::default(),
             hidden_titlebar_buttons: Vec::new(),
             plugin_panel_docks: BTreeMap::new(),
         }
@@ -437,6 +505,7 @@ impl UiSettings {
             active_sessions_display: self.active_sessions_display,
             ui_scale: self.resolved_ui_scale(),
             ui_density: self.ui_density,
+            settings_layout_mode: self.settings_layout_mode,
             hidden_titlebar_buttons: Self::normalize_hidden_titlebar_buttons(
                 &self.hidden_titlebar_buttons,
             ),
@@ -481,6 +550,7 @@ mod tests {
         );
         assert_eq!(def.active_sessions_display, ActiveSessionsDisplay::TopTab);
         assert_eq!(def.ui_density, UiDensity::Comfortable);
+        assert_eq!(def.settings_layout_mode, SettingsLayoutMode::Flat);
         assert_eq!(def.hidden_titlebar_buttons, Vec::<String>::new());
         assert!(def.plugin_panel_docks.is_empty());
         assert!(def.is_first_run());
@@ -496,6 +566,7 @@ mod tests {
             active_sessions_display: ActiveSessionsDisplay::LeftList,
             ui_scale: 1.25,
             ui_density: UiDensity::Compact,
+            settings_layout_mode: SettingsLayoutMode::SubMenu,
             hidden_titlebar_buttons: vec![
                 "core.always_on_top".to_string(),
                 "pawsh.ai.toggle".to_string(),
@@ -510,6 +581,7 @@ mod tests {
         assert!(toml_str.contains("active_sessions_display = \"left_list\""));
         assert!(toml_str.contains("ui_scale = 1.25"));
         assert!(toml_str.contains("ui_density = \"compact\""));
+        assert!(toml_str.contains("settings_layout_mode = \"sub_menu\""));
         assert!(toml_str.contains("hidden_titlebar_buttons"));
         assert!(toml_str.contains("plugin_panel_docks"));
         let parsed: UiSettings = toml::from_str(&toml_str).unwrap();
@@ -539,6 +611,7 @@ mod tests {
         );
         assert_eq!(parsed.ui_scale_percent(), 125);
         assert_eq!(parsed.ui_density, UiDensity::Compact);
+        assert_eq!(parsed.settings_layout_mode, SettingsLayoutMode::SubMenu);
         assert!(parsed.is_titlebar_button_hidden("pawsh.ai.toggle"));
         assert!(!parsed.is_titlebar_button_visible("core.always_on_top"));
         assert!(parsed.is_titlebar_button_visible("core.new_window"));
@@ -610,6 +683,44 @@ mod tests {
         let decoded: AppConfig = toml::from_str(&encoded).unwrap();
         assert_eq!(decoded.ui.ui_density, UiDensity::Compact);
         assert!(decoded.ui.ui_density.is_compact());
+    }
+
+    #[test]
+    fn settings_layout_mode_defaults_flat_for_legacy_toml_and_roundtrips() {
+        let legacy: AppConfig = toml::from_str("[ui]\nlocale = \"en\"\n").unwrap();
+        assert_eq!(legacy.ui.settings_layout_mode, SettingsLayoutMode::Flat);
+        assert!(legacy.ui.settings_layout_mode.is_flat());
+        assert!(!legacy.ui.settings_layout_mode.is_sub_menu());
+
+        assert_eq!(
+            SettingsLayoutMode::Flat.toggle(),
+            SettingsLayoutMode::SubMenu
+        );
+        assert_eq!(
+            SettingsLayoutMode::SubMenu.toggle(),
+            SettingsLayoutMode::Flat
+        );
+        assert_eq!(SettingsLayoutMode::from_index(0), SettingsLayoutMode::Flat);
+        assert_eq!(
+            SettingsLayoutMode::from_index(1),
+            SettingsLayoutMode::SubMenu
+        );
+        assert_eq!(SettingsLayoutMode::from_index(99), SettingsLayoutMode::Flat);
+        assert_eq!(SettingsLayoutMode::Flat.to_index(), 0);
+        assert_eq!(SettingsLayoutMode::SubMenu.to_index(), 1);
+        assert_eq!(SettingsLayoutMode::Flat.as_str(), "flat");
+        assert_eq!(SettingsLayoutMode::SubMenu.as_str(), "sub_menu");
+
+        for (idx, mode) in SettingsLayoutMode::ALL.iter().copied().enumerate() {
+            assert_eq!(mode.to_index(), idx);
+            assert_eq!(SettingsLayoutMode::from_index(idx), mode);
+            let mut cfg = legacy.clone();
+            cfg.ui.settings_layout_mode = mode;
+            let encoded = toml::to_string(&cfg).unwrap();
+            let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+            assert_eq!(decoded.ui.settings_layout_mode, mode);
+            assert_eq!(decoded.ui.clamped().settings_layout_mode, mode);
+        }
     }
 
     #[test]

@@ -2189,6 +2189,7 @@ mod tests {
                 active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
                 ui_scale: 1.0,
                 ui_density: pawsh_config::UiDensity::default(),
+                settings_layout_mode: pawsh_config::SettingsLayoutMode::default(),
                 hidden_titlebar_buttons: Vec::new(),
                 plugin_panel_docks: std::collections::BTreeMap::new(),
             },
