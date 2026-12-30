@@ -5670,23 +5670,39 @@ fn settings_submenu_exit_shortcut_and_layout_switch_clear_input_focus(
         assert!(!wb.state.terminal_ui.font_input_focused);
         assert!(!wb.state.settings_search_ui.search_focused);
 
-        // 3. Re-enter Terminal -> Display, focus font_input, and press Alt+Left.
-        //    Even though TextEditState ignores Alt+Left, back navigation must clear input focus.
+        // 3. Re-enter Terminal -> Display, focus font_input, and press the platform Back
+        //    shortcut (`Cmd+[` on macOS where `Option+Left` is word-left editing inside
+        //    TextEditState, `Alt+Left` on Windows/Linux). Back navigation must clear input focus.
         wb.state.settings_search_ui.enter_sub_section(display_sub);
         wb.state.terminal_ui.font_input_focused = true;
-        let alt_left = KeyDownEvent {
-            keystroke: Keystroke {
-                modifiers: Modifiers {
-                    alt: true,
-                    ..Modifiers::default()
+        let back_shortcut = if cfg!(target_os = "macos") {
+            KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers {
+                        platform: true,
+                        ..Modifiers::default()
+                    },
+                    key: "[".to_string(),
+                    key_char: None,
                 },
-                key: "left".to_string(),
-                key_char: None,
-            },
-            is_held: false,
-            prefer_character_input: false,
+                is_held: false,
+                prefer_character_input: false,
+            }
+        } else {
+            KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers {
+                        alt: true,
+                        ..Modifiers::default()
+                    },
+                    key: "left".to_string(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }
         };
-        wb.on_key_down(&alt_left, window, cx);
+        wb.on_key_down(&back_shortcut, window, cx);
         assert_eq!(
             wb.state
                 .settings_search_ui
