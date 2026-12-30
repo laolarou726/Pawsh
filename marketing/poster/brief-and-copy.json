@@ -1,0 +1,871 @@
+{
+  "schema_version": "1.0.0",
+  "product": {
+    "name": "Pawsh",
+    "version": "2.1.2",
+    "version_tag": "v2.1.2",
+    "release_date": "2026-12-30",
+    "license": "MIT",
+    "repo_display": "github.com/laolarou726/Pawsh",
+    "repo_url": "https://github.com/laolarou726/Pawsh",
+    "releases_url": "https://github.com/laolarou726/Pawsh/releases",
+    "platforms": ["macOS", "Windows", "Linux"]
+  },
+  "editorial_guidelines": {
+    "brand_voice": {
+      "en": "Apple Pro Marcom (Mac Studio / Pro Display XDR / Xcode campaign tone). Confident, restrained, poetic, and technically exact. Short rhythmic sentences, strong concrete verbs, real engineering numbers. Strictly zero hype or SaaS filler.",
+      "cn": "Authentic Apple China (apple.com.cn) pro-software transcreation — never literal translation. Crisp 6-to-10-character parallel display lines, dignified technical prose, canonical English product/protocol tokens retained cleanly with half-width CJK–Latin spacing, and zero awkward translationese."
+    },
+    "banned_cliches_en": [
+      "Unleash",
+      "Revolutionary",
+      "Game-changer",
+      "Supercharge",
+      "Next-generation",
+      "Cutting-edge",
+      "Seamless",
+      "Effortlessly",
+      "Empower",
+      "Elevate"
+    ],
+    "banned_cliches_cn": [
+      "释放你的生产力",
+      "革命性的",
+      "颠覆性",
+      "一站式解决方案",
+      "无缝赋能",
+      "重新定义",
+      "下一代",
+      "超强体验"
+    ],
+    "cjk_latin_spacing_rule": "Place one ASCII space between Chinese characters and Latin letters or digits (e.g. '100% 纯 Rust', '36 个模块化插件', 'SFTP 2.0 并行同步'). Never place spaces adjacent to full-width Chinese punctuation (，。、：（）).",
+    "screenshot_framing_notes": [
+      "All 8 official repository screenshots are 1864×1172 (~1.59:1) and already include Pawsh's native window titlebar and top-right window controls. Frame them cleanly with rounded corners, subtle 1px specular border, and realistic multi-layer ambient shadow — do NOT stack fake macOS traffic-light dots on top of existing chrome.",
+      "Official repo screenshots were captured at an earlier 1.5.x milestone (showing 'v1.5.0' or '30/31 plugins' inside tiny terminal/header text). Keep screenshots authentic and unedited; all poster copy accurately reflects current release v2.1.2 (48 workspace crates, 12 core crates, 36 modular built-in plugins, 14 themes).",
+      "In the CN poster, promote 'i18n-zh-cn.png' to the Row 1 Lead 7-column Featured Tile in Chapter 5's Bento Grid so Chinese readers immediately see Pawsh's native Simplified Chinese UI, localized sidebar, and CJK font fallback editor."
+    ]
+  },
+  "verified_facts": {
+    "version": "2.1.2 (Cargo.toml [workspace.package].version & CHANGELOG.md)",
+    "workspace_crates_total": 48,
+    "core_crates": 12,
+    "builtin_plugins": 36,
+    "ai_plugin_default_state": "off by default (pawsh.ai, BYOK, never auto-executes commands)",
+    "pure_rust_supply_chain": "100% pure Rust — 0 OpenSSL, 0 libssh2, 0 CMake, 0 FreeRDP, 0 OpenH264",
+    "gpu_rendering": "Two-tier GPU text rendering (GPUI 0.3), hybrid Tier 1+2 direct ASCII fast path, ~2.59 µs per 160×50 alt-screen DECSTBM scroll + statusline snapshot, zero-Entity VirtualList & DynamicList",
+    "shell_integration": "Automatic zero-rc-edit injection of OSC 133 / OSC 7 / OSC 1337 across 5 shells (zsh, bash, fish, pwsh, nushell) + opt-in SSH remote bootstrap",
+    "command_history": "Embedded pure-Rust redb history store with fish-style inline ghost text and bilingual Ctrl+R fuzzy search",
+    "v2_1_2_highlights": [
+      "Windows-Snap-style drag-tab-to-split, pane re-docking, and cross-window split-drop with translucent half-pane preview and zero PTY/SSH restarts",
+      "macOS-style secondary Sub-menu Preferences mode with live Level-1 summary headers across 15 multi-section plugins",
+      "Concentric R_outer - 1px inset focus rings and fixed alternate-screen / top / htop mouse-wheel scrolling"
+    ],
+    "ssh_auth_and_importers": "Full OpenSSH directives, pure-Rust FIDO2 CTAP2 HID, keychain RFC 6238 TOTP auto-fill, dynamic GSSAPI/Kerberos, per-host Legacy toggle, live RTT latency, auto-reconnect visual feedback, and 6 host importers (Termius, Tabby, MobaXterm, Xshell, PuTTY, FinalShell)",
+    "sftp_and_transfers": "SFTP 2.0 lock-free async multiplexing, 1–8 parallel transfers with verified-offset auto-resume, marquee multi-select & batch delete, 1-way/2-way Folder Compare & Dry-Run Sync, plus pure-Rust ZMODEM (rz/sz), trzsz (trz/tsz), and Serial X/YMODEM",
+    "containers_and_db_tunnels": "Docker / Podman / Kubernetes lifecycle, searchable JSON Inspect (up to 50,000 lines), on-demand Live Stats, managed kubectl port-forward, and 1-click ephemeral -L DB tunnels (PostgreSQL, MySQL, Redis, MongoDB)",
+    "remote_desktop": "Pure-Rust IronRDP (rdpdr sandboxed drive redirection, rdpsnd audio, rustls RD Gateway, multi-monitor) & VNC (TLS VeNCrypt, Apple ARD, UltraVNC MS-Logon II) via isolated GPU DesktopPaneView (254×254 tile atlas, zero idle wakeups) + Connect via SSH Host ephemeral loopback tunnels (127.0.0.1)",
+    "safety_and_vault": "OS keychain-only credentials (Apple Keychain, Windows Hello & Credential Manager, Linux Secret Service), PROD / STAGING / DEV visual isolation & dangerous-command guards, multi-line paste preview, SHA-256-pinned .pawsh/workspace.toml Workspace Trust, shared SecretRedactor, atomic config recovery, post-update health-check rollback, cargo-deny & 8 nightly cargo-fuzz targets",
+    "themes_and_color_studio": "14 built-in themes (10 Light/Dark + 4 WCAG AAA High-Contrast), 32-slot live Color Studio, per-profile & per-host overrides, 5 theme importers (iTerm2, Alacritty, Kitty, Base16, Windows Terminal), HiDPI linear-light acrylic blur",
+    "external_plugins": "Sandboxed wasmi 2.0 WebAssembly (.wasm) & Lua (.lua) external plugins via in-app Plugin Browser, WIT ABI v2, 13 explicit user-approved capabilities (8 primary + 5 UI/extension), optional Ed25519 manifest-bound signatures",
+    "cloud_sync_2_0": "5 individually toggleable E2E-encrypted personal scopes (hosts, keybindings, launch_configs, runbooks, history) + Ed25519-signed Team Vaults with role enforcement, key revocation, and tamper-evident audit trail",
+    "fluent_i18n": "Mozilla Fluent (.ftl) runtime, 5,687 compile-time-verified keys across 162 .ftl files, data-driven BCP-47 Locale, native EN & 简体中文, font fallback editor & per-window OS IME caret anchoring",
+    "accessibility": "AccessKit 0.24 + native macOS VoiceOver, Windows UIA, and pure-Rust Linux AT-SPI2 D-Bus bridges, deterministic focus traps, WCAG-verified focus rings across all 14 themes, 0.75x–2.0x UI scaling, OS Reduced Motion compliance",
+    "install_commands": {
+      "homebrew": "brew install --cask laolarou726/tap/pawsh",
+      "winget": "winget install --id Pawsh.Pawsh --exact",
+      "nix": "nix run github:laolarou726/Pawsh"
+    },
+    "prebuilt_formats": [".dmg", ".exe", ".zip", ".AppImage", ".deb", ".rpm", ".tar.gz", "Flatpak", "Nix"]
+  },
+  "assets_manifest": {
+    "icons": {
+      "dark": { "path": "assets/icons/pawsh-dark-1024.png", "width": 1024, "height": 1024 },
+      "light": { "path": "assets/icons/pawsh-light-1024.png", "width": 1024, "height": 1024 },
+      "glyph_svg": { "path": "assets/icons/pawsh-glyph.svg" }
+    },
+    "screenshots": {
+      "hero_workspace": { "path": "assets/screenshots/hero-workspace.png", "width": 1864, "height": 1172, "theme": "Pawsh Obsidian", "chapter": "ch1_hero" },
+      "split_intellisense": { "path": "assets/screenshots/split-intellisense.png", "width": 1864, "height": 1172, "theme": "Tokyo Night", "chapter": "ch3_workspace" },
+      "command_palette": { "path": "assets/screenshots/command-palette.png", "width": 1864, "height": 1172, "theme": "Tokyo Night", "chapter": "ch3_workspace" },
+      "ssh_security": { "path": "assets/screenshots/ssh-security.png", "width": 1864, "height": 1172, "theme": "Rosé Pine", "chapter": "ch4_infrastructure" },
+      "plugins_manager": { "path": "assets/screenshots/plugins-manager.png", "width": 1864, "height": 1172, "theme": "Dracula", "chapter": "ch5_bento" },
+      "i18n_zh_cn": { "path": "assets/screenshots/i18n-zh-cn.png", "width": 1864, "height": 1172, "theme": "Nord", "chapter": "ch5_bento", "cn_priority": "Promoted to Row 1 Lead 7-col Featured Bento Tile in CN" },
+      "themes_light": { "path": "assets/screenshots/themes-light.png", "width": 1864, "height": 1172, "theme": "Pawsh Porcelain", "chapter": "ch6_themes" },
+      "color_studio": { "path": "assets/screenshots/color-studio.png", "width": 1864, "height": 1172, "theme": "Catppuccin Mocha", "chapter": "ch6_themes" }
+    },
+    "studio_backdrops": {
+      "hero": "marketing/poster/assets/hero-studio-aura.png",
+      "bento_accent": "marketing/poster/assets/bento-titanium-ambient.png",
+      "finale": "marketing/poster/assets/finale-glass-horizon.png"
+    }
+  },
+  "typography_and_length_notes": {
+    "canvas_logical_width_px": 1200,
+    "render_dpr": 2,
+    "target_logical_height_px": "7400-8500",
+    "headline_line_break_rule": "Render display headlines using the explicit two-element 'headline_lines' array (each rendered as a block span or separated by <br>) so line breaks lock identically to Apple editorial cadence with zero orphan 1-word EN or 1-char CN lines.",
+    "body_wrapping_rule": "Apply text-wrap: pretty on body copy and text-wrap: balance on subheads/captions. Never allow micro-specs inside Bento cards to wrap onto a dangling second line — every micro_spec is intentionally calibrated to stay single-line inside its column span.",
+    "numeral_rule": "Enable font-variant-numeric: tabular-nums on oversized stat callouts (48 / 36 / 14 / 0), version badges, and key specs.",
+    "bilingual_symmetry_budget": {
+      "hero_headline": "EN 20+25 chars (2 lines) | CN 9+9 chars (2 lines)",
+      "chapter_headlines": "EN 16-25 chars/line (2 lines) | CN 7-9 chars/line (2 lines)",
+      "chapter_leads": "EN 22-32 words (2 lines max at 1000px) | CN 48-66 chars (2 lines max)",
+      "bento_row2_3up_cards": "EN 13-15 words (~92-95 chars) | CN 37-43 chars — matched 3-line baseline across all 3 columns",
+      "bento_row4_2up_cards": "EN 22 words (~151-153 chars) | CN 49-54 chars — matched 2-3 line baseline across both columns"
+    }
+  },
+  "chapters": [
+    {
+      "index": 1,
+      "id": "ch1_hero",
+      "theme": "dark",
+      "surface_intent": "Void Black (#000000) with whisper-subtle studio aura backdrop behind flagship screenshot",
+      "layout_role": "hero_flagship",
+      "assets": {
+        "app_icon": "assets/icons/pawsh-dark-1024.png",
+        "backdrop": "marketing/poster/assets/hero-studio-aura.png",
+        "screenshot": {
+          "en": "assets/screenshots/hero-workspace.png",
+          "cn": "assets/screenshots/hero-workspace.png"
+        }
+      },
+      "en": {
+        "eyebrow": "Pawsh 2.1.2  ·  macOS  ·  Windows  ·  Linux",
+        "headline_lines": [
+          "Native GPU terminal.",
+          "Unified remote workspace."
+        ],
+        "headline": "Native GPU terminal. Unified remote workspace.",
+        "subtitle": "100% pure Rust. 36 hot-swappable plugins. Local shells, SSH, SFTP 2.0, containers, and RDP/VNC — unified in one calm native window.",
+        "screenshot_caption": "Pawsh Obsidian — multi-protocol sidebar, live system telemetry, semantic log highlighting, CJK TrueColor, and scrollback minimap.",
+        "spec_bar": [
+          { "value": "v2.1.2", "label": "Latest Release" },
+          { "value": "100% Pure Rust", "label": "0 OpenSSL · 0 libssh2 · 0 CMake" },
+          { "value": "36 Plugins", "label": "Hot-Toggle · Zero Restart" },
+          { "value": "MIT License", "label": "macOS · Windows · Linux" }
+        ]
+      },
+      "cn": {
+        "eyebrow": "Pawsh 2.1.2  ·  macOS  ·  Windows  ·  Linux",
+        "headline_lines": [
+          "原生 GPU 终端。",
+          "一体化远程工作台。"
+        ],
+        "headline": "原生 GPU 终端。一体化远程工作台。",
+        "subtitle": "100% 纯 Rust 构建，内置 36 个可热插拔插件。本地终端、SSH、SFTP 2.0、容器与 RDP/VNC 融于一窗，迅捷而克制。",
+        "screenshot_caption": "Pawsh Obsidian 主题 — 多协议统一侧边栏、实时系统监控条、语义日志高亮、CJK 真彩色渲染与滚动条小地图。",
+        "spec_bar": [
+          { "value": "v2.1.2", "label": "最新版本" },
+          { "value": "100% 纯 Rust", "label": "零 OpenSSL · 零 libssh2 · 零 CMake" },
+          { "value": "36 个插件", "label": "实时启停 · 无需重启" },
+          { "value": "MIT 开源", "label": "macOS · Windows · Linux" }
+        ]
+      }
+    },
+    {
+      "index": 2,
+      "id": "ch2_philosophy",
+      "theme": "light",
+      "surface_intent": "Apple Silver (#F5F5F7) with Pure White (#FFFFFF) architectural stat and pillar cards",
+      "layout_role": "philosophy_stats_and_pillars",
+      "assets": {},
+      "en": {
+        "eyebrow": "Architecture & Performance",
+        "headline_lines": [
+          "Bare-metal core.",
+          "Zero unwanted weight."
+        ],
+        "headline": "Bare-metal core. Zero unwanted weight.",
+        "lead": "Most terminals force a tradeoff between a bare window and a bloated suite. Pawsh pairs a 12-crate native GPU core with 36 modular plugins you can toggle live — or strip away with --no-plugins.",
+        "stats": [
+          {
+            "value": "48",
+            "label": "Workspace Crates",
+            "detail": "12 core + 36 plugins"
+          },
+          {
+            "value": "36",
+            "label": "Modular Plugins",
+            "detail": "Live toggle, zero restart"
+          },
+          {
+            "value": "14",
+            "label": "Built-in Themes",
+            "detail": "Incl. 4 WCAG AAA"
+          },
+          {
+            "value": "0",
+            "label": "C / C++ Dependencies",
+            "detail": "No OpenSSL, libssh2, CMake"
+          }
+        ],
+        "pillars": [
+          {
+            "icon_hint": "cpu",
+            "title": "Two-Tier GPU Rendering",
+            "body": "Hybrid Tier 1+2 direct ASCII shaping, ~2.59 µs alt-screen DECSTBM scroll snapshots, and zero-Entity virtual lists keep Neovim, htop, and burst logs fluid."
+          },
+          {
+            "icon_hint": "shield-check",
+            "title": "Pure-Rust Supply Chain",
+            "body": "Engineered end to end in Rust with cargo-deny governance and 8 nightly cargo-fuzz targets — zero OpenSSL, libssh2, FreeRDP, or CMake dependencies."
+          },
+          {
+            "icon_hint": "layout-panel-left",
+            "title": "Dockable, Never Bloated",
+            "body": "Dock SSH, Containers, History, Runbooks, SFTP, or AI to the Left or Right edge — or switch off all 36 plugins in one click for a pure core terminal."
+          }
+        ]
+      },
+      "cn": {
+        "eyebrow": "架构与性能",
+        "headline_lines": [
+          "纯粹原生内核，",
+          "按需自由扩展。"
+        ],
+        "headline": "纯粹原生内核，按需自由扩展。",
+        "lead": "多数终端总让人在简陋窗口与臃肿套件间妥协。Pawsh 以 12 个核心 crate 的原生 GPU 引擎为基石，搭配 36 个可实时开关的内置插件，亦可凭 --no-plugins 回归极致纯净。",
+        "stats": [
+          {
+            "value": "48",
+            "label": "工作区 Crates",
+            "detail": "12 个核心 + 36 个插件"
+          },
+          {
+            "value": "36",
+            "label": "内置模块化插件",
+            "detail": "实时启停，无需重启"
+          },
+          {
+            "value": "14",
+            "label": "精选内置主题",
+            "detail": "含 4 套 WCAG AAA"
+          },
+          {
+            "value": "0",
+            "label": "C / C++ 原生依赖",
+            "detail": "零 OpenSSL、libssh2、CMake"
+          }
+        ],
+        "pillars": [
+          {
+            "icon_hint": "cpu",
+            "title": "双层 GPU 文本渲染",
+            "body": "混合 Tier 1+2 ASCII 直绘快路径、约 2.59 µs 备用屏 DECSTBM 滚动快照与零 Entity 虚拟列表，让 Neovim、htop 与大流量输出始终跟手。"
+          },
+          {
+            "icon_hint": "shield-check",
+            "title": "100% 纯 Rust 供应链",
+            "body": "全链路纯 Rust 实现，配备 cargo-deny 治理与 8 项夜间 cargo-fuzz 模糊测试，彻底告别 OpenSSL、libssh2、FreeRDP 与 CMake 依赖链。"
+          },
+          {
+            "icon_hint": "layout-panel-left",
+            "title": "自由停靠，拒绝臃肿",
+            "body": "SSH、容器、历史、Runbooks、SFTP 与 AI 面板均可自由停靠左右两侧；也可一键关闭全部 36 个内置插件，瞬间还原纯净终端。"
+          }
+        ]
+      }
+    },
+    {
+      "index": 3,
+      "id": "ch3_workspace",
+      "theme": "dark",
+      "surface_intent": "Void Black (#000000) with Obsidian (#141416) showcase callout cards and subtle 1px hairlines",
+      "layout_role": "dual_stacked_product_showcases",
+      "assets": {
+        "showcase_a": {
+          "en": "assets/screenshots/split-intellisense.png",
+          "cn": "assets/screenshots/split-intellisense.png"
+        },
+        "showcase_b": {
+          "en": "assets/screenshots/command-palette.png",
+          "cn": "assets/screenshots/command-palette.png"
+        }
+      },
+      "en": {
+        "eyebrow": "Spatial Workspace & Intelligence",
+        "headline_lines": [
+          "Every pane in place.",
+          "Every command in reach."
+        ],
+        "headline": "Every pane in place. Every command in reach.",
+        "lead": "Snap live sessions into splits without restarting a process, search history without touching dotfiles, and orchestrate repeatable runbooks from one keyboard-first palette.",
+        "showcases": [
+          {
+            "id": "split_intellisense",
+            "sub_headline": "Snap-to-split panes. Context-aware IntelliSense.",
+            "screenshot_caption": "Tokyo Night — spatial split panes, live IntelliSense popup, scrollback minimap, and OSC 133 command block timings.",
+            "features": [
+              {
+                "icon_hint": "columns-2",
+                "title": "Windows-Snap Drag-to-Split",
+                "badge": "New in 2.1.2",
+                "body": "Drag any tab or pane across splits and windows with a live translucent preview — re-docking sessions with zero PTY or SSH restarts."
+              },
+              {
+                "icon_hint": "terminal",
+                "title": "Zero-rc Shell & redb History",
+                "badge": "5 Shells",
+                "body": "Auto-injects OSC 133 into zsh, bash, fish, pwsh, and nushell without editing dotfiles — unlocking ghost text, Ctrl+R search, and full-scrollback Vi mode."
+              },
+              {
+                "icon_hint": "sparkles-code",
+                "title": "IntelliSense & Fig Specs",
+                "badge": "Ctrl+Space",
+                "body": "Context-aware completions blending built-in CLI specs, Fig/withfig JSON completion packs, local paths, and live SSH remote history."
+              }
+            ]
+          },
+          {
+            "id": "command_palette",
+            "sub_headline": "Command Palette. Runbooks. Optional BYOK AI 2.0 & MCP.",
+            "screenshot_caption": "Tokyo Night — Cmd+K / Ctrl+Shift+K Command Palette and Quick Connect across saved hosts, tmux sessions, and workspace actions.",
+            "features": [
+              {
+                "icon_hint": "command",
+                "title": "Command Palette & Launch Configs",
+                "badge": "Cmd+K",
+                "body": "Jump to any host, action, or SHA-256-pinned .pawsh/workspace.toml launch preset — also reachable from macOS Dock and Windows Jump Lists."
+              },
+              {
+                "icon_hint": "book-open",
+                "title": "Runbooks, Snippets & Triggers 2.0",
+                "badge": "Automation",
+                "body": "Step through parameterized Markdown and Warp YAML runbooks, run choice-variable snippets across SSH groups, and push alerts via ntfy, Slack, or Telegram."
+              },
+              {
+                "icon_hint": "cpu-node",
+                "title": "BYOK AI 2.0 & MCP",
+                "badge": "Off by Default",
+                "body": "Pure-Rust SSE streaming for OpenAI, Anthropic, Gemini, and Ollama with Vault-encrypted Chat, redacted context chips, approval-gated Agent, and local MCP."
+              }
+            ]
+          }
+        ]
+      },
+      "cn": {
+        "eyebrow": "空间工作区与智能效率",
+        "headline_lines": [
+          "分屏布局随手而定，",
+          "指令调度一触即达。"
+        ],
+        "headline": "分屏布局随手而定，指令调度一触即达。",
+        "lead": "以直觉手势拖放分屏而不中断进程，免改配置文件即享语义历史与智能补全，并在键盘优先的命令面板中驾驭全部工作流。",
+        "showcases": [
+          {
+            "id": "split_intellisense",
+            "sub_headline": "拖拽贴靠分屏，懂语境的智能补全。",
+            "screenshot_caption": "Tokyo Night 主题 — 空间分屏、实时 IntelliSense 补全弹窗、彩色滚动小地图与 OSC 133 命令块耗时徽章。",
+            "features": [
+              {
+                "icon_hint": "columns-2",
+                "title": "类 Windows 贴靠拖拽分屏",
+                "badge": "2.1.2 新增",
+                "body": "将标签页或窗格拖入任意会话区即显半透明贴靠预览，跨窗格、跨窗口自由重组，全程零重启 PTY 与 SSH 会话。"
+              },
+              {
+                "icon_hint": "terminal",
+                "title": "免改 rc 集成与 redb 历史",
+                "badge": "5 款 Shell",
+                "body": "自动为 zsh、bash、fish、pwsh 与 nushell 注入 OSC 133，开箱即享行内幽灵文本、Ctrl+R 模糊检索与全缓冲 Vi 模式。"
+              },
+              {
+                "icon_hint": "sparkles-code",
+                "title": "IntelliSense 与 Fig 补全",
+                "badge": "Ctrl+Space",
+                "body": "按下 Ctrl+Space 呼出上下文补全，融合内置 CLI 规格、Fig/withfig JSON 规格包、本地路径与远端 SSH 命令历史。"
+              }
+            ]
+          },
+          {
+            "id": "command_palette",
+            "sub_headline": "命令面板、运维手册，以及可选 BYOK AI 2.0 与 MCP。",
+            "screenshot_caption": "Tokyo Night 主题 — Cmd+K / Ctrl+Shift+K 命令面板与快速连接，瞬时检索已保存主机、tmux 会话与全部工作台指令。",
+            "features": [
+              {
+                "icon_hint": "command",
+                "title": "命令面板与命名启动配置",
+                "badge": "Cmd+K",
+                "body": "瞬时直达主机、操作及经 SHA-256 信任绑定的 .pawsh/workspace.toml 工作区配置，同步支持 macOS Dock 与任务栏快捷启动。"
+              },
+              {
+                "icon_hint": "book-open",
+                "title": "Runbooks、片段与触发器 2.0",
+                "badge": "工作流",
+                "body": "逐步执行参数化 Markdown / Warp YAML 运维手册，支持 SSH 主机组受保护批量片段、捕获组高亮与 ntfy / Slack / Telegram 告警。"
+              },
+              {
+                "icon_hint": "cpu-node",
+                "title": "BYOK AI 2.0 与 MCP",
+                "badge": "默认关闭",
+                "body": "纯 Rust 流式接入 OpenAI、Anthropic、Gemini 与本地 Ollama，配备脱敏上下文对话、逐步审批 Agent 模式与本地 MCP（绝不自动执行）。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "index": 4,
+      "id": "ch4_infrastructure",
+      "theme": "light",
+      "surface_intent": "Apple Silver (#F5F5F7) with crisp Pure White (#FFFFFF) 2×2 protocol cards and framed SSH security showcase",
+      "layout_role": "hero_screenshot_plus_2x2_cards",
+      "assets": {
+        "screenshot": {
+          "en": "assets/screenshots/ssh-security.png",
+          "cn": "assets/screenshots/ssh-security.png"
+        }
+      },
+      "en": {
+        "eyebrow": "Unified Remote Operations",
+        "headline_lines": [
+          "All your infrastructure.",
+          "One calm window."
+        ],
+        "headline": "All your infrastructure. One calm window.",
+        "lead": "SSH, SFTP 2.0, Docker, Podman, Kubernetes, RDP, VNC, Mosh, Serial, and tmux — organized in one filterable sidebar with nested folders, live RTT latency, and OS keychain protection.",
+        "screenshot_caption": "Rosé Pine — unified Connections sidebar with PROD / STAGING / DEV isolation badges, OS Credential Manager, and OpenSSH two-way sync.",
+        "cards": [
+          {
+            "icon_hint": "key-round",
+            "title": "Modern OpenSSH & Hardware Auth",
+            "micro_spec": "FIDO2 CTAP2 · TOTP · Kerberos",
+            "body": "Complete OpenSSH directives, per-host Legacy toggle, pure-Rust FIDO2 CTAP2 HID keys, RFC 6238 TOTP auto-fill, dynamic GSSAPI/Kerberos, live auto-reconnect status, and 6 host importers (Termius, Tabby, MobaXterm, Xshell, PuTTY, FinalShell)."
+          },
+          {
+            "icon_hint": "folder-sync",
+            "title": "SFTP 2.0 & In-Band Transfers",
+            "micro_spec": "1–8 Parallel · Folder Sync · ZMODEM",
+            "body": "Lock-free async SFTP with 1–8 parallel streams, verified-offset auto-resume, marquee multi-select, batch delete, and 1-way/2-way Folder Compare with Dry-Run Preview — plus pure-Rust ZMODEM, trzsz, and Serial X/YMODEM."
+          },
+          {
+            "icon_hint": "boxes",
+            "title": "Containers, Kubernetes & DB Tunnels",
+            "micro_spec": "Docker · Podman · Kubernetes · Quick DB",
+            "body": "Control Docker, Podman, and Kubernetes lifecycles with 50,000-line searchable JSON Inspect, on-demand Live Stats, managed kubectl port-forward, and 1-click ephemeral tunnels for PostgreSQL, MySQL, Redis, and MongoDB."
+          },
+          {
+            "icon_hint": "shield-lock",
+            "title": "SSH-Tunneled Desktop, Vault & PROD Guards",
+            "micro_spec": "IronRDP · VeNCrypt · OS Keychain",
+            "body": "Open GPU-rendered RDP and VNC tabs over ephemeral SSH Host loopback tunnels. Secrets live strictly in Apple Keychain, Windows Hello, or Linux Secret Service — backed by PROD / STAGING / DEV visual isolation and command guards."
+          }
+        ]
+      },
+      "cn": {
+        "eyebrow": "统一多协议远程运维",
+        "headline_lines": [
+          "全域基础设施，",
+          "一窗从容驾驭。"
+        ],
+        "headline": "全域基础设施，一窗从容驾驭。",
+        "lead": "SSH、SFTP 2.0、Docker、Podman、Kubernetes、RDP、VNC、Mosh、串口与 tmux 汇于统一侧边栏，配备多级目录、实时 RTT 延迟与系统级凭据库保护。",
+        "screenshot_caption": "Rosé Pine 主题 — 统一连接侧边栏、PROD / STAGING / DEV 环境隔离徽章、系统凭据库保管与 OpenSSH 双向同步。",
+        "cards": [
+          {
+            "icon_hint": "key-round",
+            "title": "现代 OpenSSH 与硬件认证",
+            "micro_spec": "FIDO2 CTAP2 · TOTP · Kerberos",
+            "body": "完整兼容 OpenSSH 指令与老旧设备开关，内置纯 Rust FIDO2 CTAP2 硬件密钥、TOTP 自动填充、动态 GSSAPI/Kerberos、断线自动重连指示，以及 Termius、Tabby、MobaXterm、Xshell、PuTTY、FinalShell 六款主机导入。"
+          },
+          {
+            "icon_hint": "folder-sync",
+            "title": "SFTP 2.0 与带内传输协议",
+            "micro_spec": "1–8 并发 · 目录同步 · ZMODEM",
+            "body": "无锁异步 SFTP 多路复用，支持 1–8 并发与断点续传、鼠标框选多选与批量删除、单双向目录比对与 Dry-Run 预览，并内置纯 Rust ZMODEM、trzsz 与串口 X/YMODEM。"
+          },
+          {
+            "icon_hint": "boxes",
+            "title": "容器集群与快捷数据库隧道",
+            "micro_spec": "Docker · Podman · Kubernetes · 快捷隧道",
+            "body": "原生管理 Docker、Podman 与 Kubernetes 生命周期，提供 50,000 行可搜索 JSON Inspect、按需实时监控、受管 kubectl 转发，以及 PostgreSQL、MySQL、Redis、MongoDB 一键临时隧道。"
+          },
+          {
+            "icon_hint": "shield-lock",
+            "title": "跳板桌面、系统保险库与生产防护",
+            "micro_spec": "IronRDP · VeNCrypt · 系统凭据库",
+            "body": "通过任意 SSH 跳板机拉起回环隧道直连 RDP / VNC 桌面。凭据仅存于 Apple Keychain、Windows Hello 或 Linux Secret Service，全程受 PROD / STAGING / DEV 环境隔离与高危命令拦截守护。"
+          }
+        ]
+      }
+    },
+    {
+      "index": 5,
+      "id": "ch5_bento",
+      "theme": "dark",
+      "surface_intent": "Void Black (#000000) Apple Keynote Bento Grid — 12-column precision grid with Obsidian (#141416) / Elevated (#1C1C1E) tiles, concentric radii, and titanium ambient accents",
+      "layout_role": "apple_keynote_bento_grid",
+      "bento_layout": {
+        "grid_columns": 12,
+        "rows_pattern": ["7+5", "4+4+4", "5+7", "6+6"],
+        "tile_order": {
+          "en": [
+            "modular_plugins",
+            "remote_desktop",
+            "safety_zero_trust",
+            "byok_ai_mcp",
+            "wasm_lua_sandbox",
+            "cloud_sync",
+            "fluent_i18n",
+            "accesskit_aaa",
+            "cli_adaptive_ui"
+          ],
+          "cn": [
+            "fluent_i18n",
+            "remote_desktop",
+            "safety_zero_trust",
+            "byok_ai_mcp",
+            "wasm_lua_sandbox",
+            "cloud_sync",
+            "modular_plugins",
+            "accesskit_aaa",
+            "cli_adaptive_ui"
+          ]
+        },
+        "note": "In CN, fluent_i18n (span 7, i18n-zh-cn.png) swaps into Row 1 Lead Position with modular_plugins (span 7, plugins-manager.png) moving cleanly to Row 3, preserving identical 12-col row geometry (7+5, 4+4+4, 5+7, 6+6) while giving i18n-zh-cn.png top billing in Simplified Chinese."
+      },
+      "assets": {
+        "accent_backdrop": "marketing/poster/assets/bento-titanium-ambient.png",
+        "tile_screenshots": {
+          "modular_plugins": "assets/screenshots/plugins-manager.png",
+          "fluent_i18n": "assets/screenshots/i18n-zh-cn.png"
+        }
+      },
+      "en": {
+        "eyebrow": "Everything Inside",
+        "headline_lines": [
+          "Built like an instrument.",
+          "Extensible by design."
+        ],
+        "headline": "Built like an instrument. Extensible by design.",
+        "lead": "Every capability is an independent module — engineered for speed, safety, accessibility, and teams worldwide.",
+        "tiles": {
+          "modular_plugins": {
+            "span": 7,
+            "kind": "visual_feature",
+            "icon_hint": "puzzle",
+            "screenshot": "assets/screenshots/plugins-manager.png",
+            "title": "36 Modular Plugins",
+            "subtitle": "Toggle any capability live in Preferences without restarting, or disable all 36 for a pure core terminal.",
+            "micro_spec": "Live Hot-Swap · --no-plugins · Dracula"
+          },
+          "remote_desktop": {
+            "span": 5,
+            "kind": "accent_spec",
+            "icon_hint": "monitor",
+            "use_ambient_backdrop": true,
+            "title": "Pure-Rust RDP & VNC",
+            "subtitle": "Isolated GPU tabs via IronRDP and TLS VeNCrypt with audio, sandboxed drives, multi-monitor, and zero idle wakeups.",
+            "micro_spec": "254×254 Tile Atlas · SSH Tunnels · 0 FreeRDP"
+          },
+          "safety_zero_trust": {
+            "span": 4,
+            "kind": "compact_spec",
+            "icon_hint": "shield-alert",
+            "title": "Safety & Zero-Trust",
+            "subtitle": "PROD command guards, multi-line paste preview, SecretRedactor scrubbing, and post-update rollback.",
+            "micro_spec": "SHA-256 Trust · OS Keychain"
+          },
+          "byok_ai_mcp": {
+            "span": 4,
+            "kind": "compact_spec",
+            "icon_hint": "cpu-node",
+            "title": "BYOK AI 2.0 & MCP",
+            "subtitle": "Off by default. Streaming OpenAI, Anthropic, Gemini & Ollama, approval-gated Agent, and local MCP.",
+            "micro_spec": "Off by Default · Redacted Context"
+          },
+          "wasm_lua_sandbox": {
+            "span": 4,
+            "kind": "compact_spec",
+            "icon_hint": "box-code",
+            "title": "WASM & Lua Sandbox",
+            "subtitle": "Install third-party wasmi 2.0 and Lua plugins with 13 explicit capabilities and Ed25519 signing.",
+            "micro_spec": "WIT ABI v2 · 13 Capabilities"
+          },
+          "cloud_sync": {
+            "span": 5,
+            "kind": "accent_spec",
+            "icon_hint": "cloud-lock",
+            "use_ambient_backdrop": true,
+            "title": "Cloud Sync 2.0 & Team Vaults",
+            "subtitle": "Five independently toggleable E2E-encrypted scopes, plus Ed25519-signed Team Vaults with role enforcement and tamper-evident audit trails.",
+            "micro_spec": "5 E2E Scopes · Ed25519 Signed Vaults"
+          },
+          "fluent_i18n": {
+            "span": 7,
+            "kind": "visual_feature",
+            "icon_hint": "globe",
+            "screenshot": "assets/screenshots/i18n-zh-cn.png",
+            "title": "Fluent i18n & CJK Craft",
+            "subtitle": "Mozilla Fluent .ftl bundles across 5,687 verified keys, native English & Simplified Chinese, font fallback chains, and exact OS IME caret anchoring.",
+            "micro_spec": "5,687 Verified Keys · 162 .ftl Files · Nord"
+          },
+          "accesskit_aaa": {
+            "span": 6,
+            "kind": "wide_spec",
+            "icon_hint": "accessibility",
+            "title": "AccessKit 0.24 & WCAG AAA",
+            "subtitle": "Native macOS VoiceOver, Windows UIA, and pure-Rust Linux AT-SPI2 bridges, deterministic focus traps, 0.75x–2.0x scaling, and Reduced Motion support.",
+            "micro_spec": "VoiceOver · UIA · AT-SPI2 · 0.75x–2.0x"
+          },
+          "cli_adaptive_ui": {
+            "span": 6,
+            "kind": "wide_spec",
+            "icon_hint": "sliders",
+            "title": "Scriptable CLI & Refined Ergonomics",
+            "subtitle": "Drive running windows via pawsh cli, switch between Flat and macOS-style Sub-menu Preferences, and live-reload config.toml with JSON Schema validation.",
+            "micro_spec": "pawsh cli · Sub-Menu UI · Schema Reload"
+          }
+        }
+      },
+      "cn": {
+        "eyebrow": "全景实力一览",
+        "headline_lines": [
+          "精工于每一处细节，",
+          "开放于每一种可能。"
+        ],
+        "headline": "精工于每一处细节，开放于每一种可能。",
+        "lead": "每项能力皆为独立模块，围绕性能、安全、无障碍与全球化体验细心打磨。",
+        "tiles": {
+          "fluent_i18n": {
+            "span": 7,
+            "kind": "visual_feature",
+            "icon_hint": "globe",
+            "screenshot": "assets/screenshots/i18n-zh-cn.png",
+            "title": "原生中文与 Fluent 多语言架构",
+            "subtitle": "基于 Mozilla Fluent 引擎与 5,687 条编译期校验词条，从侧边栏到中文字体回退链与输入法光标锚定全面精雕细琢。",
+            "micro_spec": "5,687 条校验词条 · 162 份 .ftl · Nord"
+          },
+          "remote_desktop": {
+            "span": 5,
+            "kind": "accent_spec",
+            "icon_hint": "monitor",
+            "use_ambient_backdrop": true,
+            "title": "纯 Rust RDP / VNC 远程桌面",
+            "subtitle": "基于 IronRDP 与 TLS VeNCrypt 的独立 GPU 标签页，支持音频、沙箱磁盘映射与多屏，后台零唤醒开销。",
+            "micro_spec": "254×254 纹理图集 · SSH 隧道 · 零 FreeRDP"
+          },
+          "safety_zero_trust": {
+            "span": 4,
+            "kind": "compact_spec",
+            "icon_hint": "shield-alert",
+            "title": "零信任日常安全",
+            "subtitle": "PROD 高危拦截、多行粘贴预览、SecretRedactor 自动脱敏与更新健康检查自动回滚。",
+            "micro_spec": "SHA-256 信任 · 系统凭据库"
+          },
+          "byok_ai_mcp": {
+            "span": 4,
+            "kind": "compact_spec",
+            "icon_hint": "cpu-node",
+            "title": "BYOK AI 2.0 与 MCP",
+            "subtitle": "默认关闭。流式支持主流大模型与本地 Ollama，配备审批制 Agent 与原生 MCP 互通。",
+            "micro_spec": "默认关闭 · 上下文脱敏"
+          },
+          "wasm_lua_sandbox": {
+            "span": 4,
+            "kind": "compact_spec",
+            "icon_hint": "box-code",
+            "title": "WASM 与 Lua 沙箱扩展",
+            "subtitle": "通过内置插件浏览器安装 wasmi 2.0 与 Lua 扩展，配备 13 项细粒度权限审批与 Ed25519 验签。",
+            "micro_spec": "WIT ABI v2 · 13 项权限控制"
+          },
+          "cloud_sync": {
+            "span": 5,
+            "kind": "accent_spec",
+            "icon_hint": "cloud-lock",
+            "use_ambient_backdrop": true,
+            "title": "云同步 2.0 与签名团队库",
+            "subtitle": "5 项可独立开关的端到端加密同步范围，以及基于 Ed25519 签名的团队保险库、角色校验与防篡改审计日志。",
+            "micro_spec": "5 项端到端同步 · Ed25519 团队签名"
+          },
+          "modular_plugins": {
+            "span": 7,
+            "kind": "visual_feature",
+            "icon_hint": "puzzle",
+            "screenshot": "assets/screenshots/plugins-manager.png",
+            "title": "36 个模块化内置插件",
+            "subtitle": "全部扩展能力均可在偏好设置中实时开关、无需重启，也可一键全部关闭切换至纯净核心终端。",
+            "micro_spec": "实时热启停 · --no-plugins · Dracula"
+          },
+          "accesskit_aaa": {
+            "span": 6,
+            "kind": "wide_spec",
+            "icon_hint": "accessibility",
+            "title": "AccessKit 0.24 与 WCAG AAA 无障碍",
+            "subtitle": "原生桥接 macOS VoiceOver、Windows UIA 与纯 Rust Linux AT-SPI2，配备确定性焦点环、0.75x–2.0x 缩放与减弱动态效果。",
+            "micro_spec": "VoiceOver · UIA · AT-SPI2 · 0.75x–2.0x"
+          },
+          "cli_adaptive_ui": {
+            "span": 6,
+            "kind": "wide_spec",
+            "icon_hint": "sliders",
+            "title": "脚本化 CLI 与精研交互细节",
+            "subtitle": "通过 pawsh cli 远程操控活跃窗口，自由切换平铺或 macOS 风格二级子菜单偏好设置，config.toml 支持 Schema 校验与热重载。",
+            "micro_spec": "pawsh cli · 二级子菜单 · Schema 热重载"
+          }
+        }
+      }
+    },
+    {
+      "index": 6,
+      "id": "ch6_themes",
+      "theme": "light",
+      "surface_intent": "Apple Silver (#F5F5F7) with side-by-side Pure White (#FFFFFF) showcase cards for light theme gallery and dark Color Studio",
+      "layout_role": "dual_side_by_side_showcase_plus_strip",
+      "assets": {
+        "left_screenshot": {
+          "en": "assets/screenshots/themes-light.png",
+          "cn": "assets/screenshots/themes-light.png"
+        },
+        "right_screenshot": {
+          "en": "assets/screenshots/color-studio.png",
+          "cn": "assets/screenshots/color-studio.png"
+        }
+      },
+      "en": {
+        "eyebrow": "Themes, Color Studio & Craft",
+        "headline_lines": [
+          "Fourteen curated themes.",
+          "Tuned for every eye."
+        ],
+        "headline": "Fourteen curated themes. Tuned for every eye.",
+        "lead": "Follow your OS appearance and accent color automatically, import schemes from five major terminals, or refine every shade in the 32-slot live Color Studio.",
+        "showcases": [
+          {
+            "id": "themes_light",
+            "title": "Themes Gallery & OS Integration",
+            "caption": "Pawsh Porcelain — 10 Light/Dark themes + 4 WCAG AAA High-Contrast themes with automatic OS High-Contrast detection."
+          },
+          {
+            "id": "color_studio",
+            "title": "32-Slot Live Color Studio",
+            "caption": "Catppuccin Mocha — live terminal preview, RGB/HSL sliders, real-time WCAG contrast badge, and full 16-color ANSI palette."
+          }
+        ],
+        "details": [
+          {
+            "icon_hint": "layers",
+            "title": "Per-Host Overrides",
+            "body": "Assign distinct theme, font, cursor, opacity, and wallpaper per profile or SSH host."
+          },
+          {
+            "icon_hint": "download",
+            "title": "5 Theme Importers",
+            "body": "Import schemes directly from iTerm2, Alacritty, Kitty, Base16, and Windows Terminal."
+          },
+          {
+            "icon_hint": "sparkles-glass",
+            "title": "HiDPI Acrylic & Motion",
+            "body": "Linear-light isotropic backdrop blur, custom shaders, and OS Reduced Motion sync."
+          },
+          {
+            "icon_hint": "eye",
+            "title": "WCAG Contrast Floor",
+            "body": "Minimum contrast enforcement, visual bell, and macOS Option-as-Alt controls."
+          }
+        ]
+      },
+      "cn": {
+        "eyebrow": "主题美学与色彩精研",
+        "headline_lines": [
+          "十四套精选主题，",
+          "悦目，更体贴双眼。"
+        ],
+        "headline": "十四套精选主题，悦目，更体贴双眼。",
+        "lead": "自动跟随系统外观与强调色，支持导入五款主流终端配色，或在 32 槽位实时配色工作室中微调每一抹色彩。",
+        "showcases": [
+          {
+            "id": "themes_light",
+            "title": "精选主题库与系统同步",
+            "caption": "Pawsh Porcelain 浅色主题 — 10 套明暗配色加 4 套 WCAG AAA 高对比度主题，支持自动跟随系统高对比度与强调色。"
+          },
+          {
+            "id": "color_studio",
+            "title": "32 槽位实时配色工作室",
+            "caption": "Catppuccin Mocha 主题 — 内置实时终端预览、RGB / HSL 滑块、WCAG 对比度徽章与完整 16 色 ANSI 调色板。"
+          }
+        ],
+        "details": [
+          {
+            "icon_hint": "layers",
+            "title": "按主机独立外观",
+            "body": "为不同本地配置或 SSH 主机独立指定主题、字体、光标、不透明度与壁纸。"
+          },
+          {
+            "icon_hint": "download",
+            "title": "五种配色格式导入",
+            "body": "直接导入 iTerm2、Alacritty、Kitty、Base16 与 Windows Terminal 社区配色。"
+          },
+          {
+            "icon_hint": "sparkles-glass",
+            "title": "HiDPI 亚克力与动效",
+            "body": "线性光等向模糊毛玻璃、自定义着色器，并自动遵循系统减弱动态效果。"
+          },
+          {
+            "icon_hint": "eye",
+            "title": "WCAG 对比度守护",
+            "body": "最低对比度自动校准、视觉响铃与 macOS Option-as-Alt 精细键位控制。"
+          }
+        ]
+      }
+    },
+    {
+      "index": 7,
+      "id": "ch7_finale",
+      "theme": "dark",
+      "surface_intent": "Void Black (#000000) with serene architectural sapphire-silver horizon backdrop at bottom edge",
+      "layout_role": "recommendation_finale_footer",
+      "assets": {
+        "app_icon": "assets/icons/pawsh-dark-1024.png",
+        "backdrop": "marketing/poster/assets/finale-glass-horizon.png"
+      },
+      "en": {
+        "eyebrow": "Recommended for Developers, SREs & DevOps",
+        "headline_lines": [
+          "Your daily terminal,",
+          "worthy of the work."
+        ],
+        "headline": "Your daily terminal, worthy of the work.",
+        "lead": "Fast enough to disappear. Capable enough to unify every remote tool. Free and open source under the MIT License.",
+        "cta_label": "Explore on GitHub",
+        "repo_display": "github.com/laolarou726/Pawsh",
+        "install_cues": [
+          { "platform": "macOS · Homebrew", "command": "brew install --cask laolarou726/tap/pawsh" },
+          { "platform": "Windows · Winget", "command": "winget install --id Pawsh.Pawsh --exact" },
+          { "platform": "Linux & macOS · Nix", "command": "nix run github:laolarou726/Pawsh" }
+        ],
+        "footer_meta": [
+          "Pawsh v2.1.2",
+          "MIT Open Source",
+          "macOS · Windows · Linux",
+          "100% Pure Rust · 48 Crates · 36 Plugins"
+        ],
+        "packages_note": "Prebuilt SHA-256 verified installers: .dmg · .exe · .AppImage · .deb · .rpm · Flatpak · Nix"
+      },
+      "cn": {
+        "eyebrow": "诚意推荐给开发者、SRE 与 DevOps 团队",
+        "headline_lines": [
+          "每天面对的终端，",
+          "值得更好的打磨。"
+        ],
+        "headline": "每天面对的终端，值得更好的打磨。",
+        "lead": "快到隐于专注之后，强到融汇所有远程工具。基于 MIT 协议永久开源免费。",
+        "cta_label": "前往 GitHub 探索",
+        "repo_display": "github.com/laolarou726/Pawsh",
+        "install_cues": [
+          { "platform": "macOS · Homebrew", "command": "brew install --cask laolarou726/tap/pawsh" },
+          { "platform": "Windows · Winget", "command": "winget install --id Pawsh.Pawsh --exact" },
+          { "platform": "Linux 与 macOS · Nix", "command": "nix run github:laolarou726/Pawsh" }
+        ],
+        "footer_meta": [
+          "Pawsh v2.1.2",
+          "MIT 开源协议",
+          "macOS · Windows · Linux",
+          "100% 纯 Rust · 48 Crates · 36 插件"
+        ],
+        "packages_note": "官方 SHA-256 校验预编译包：.dmg · .exe · .AppImage · .deb · .rpm · Flatpak · Nix"
+      }
+    }
+  ]
+}

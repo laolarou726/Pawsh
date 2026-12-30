@@ -1,0 +1,12 @@
+{
+  "name": "pawsh-poster-pipeline",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Apple-grade bilingual (EN/CN) HTML/CSS long-poster generator and 2x Retina PNG renderer for Pawsh",
+  "scripts": {
+    "build": "node src/build.mjs",
+    "render": "node render.mjs",
+    "all": "node src/build.mjs && node render.mjs"
+  }
+}

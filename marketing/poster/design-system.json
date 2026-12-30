@@ -1,0 +1,392 @@
+{
+  "schema_version": "1.0.0",
+  "campaign": "Pawsh v2.1.2 Bilingual Apple Marcom Long Poster",
+  "design_philosophy": {
+    "north_star": "Apple Pro Marcom (Mac Studio / Pro Display XDR / Xcode campaign craft) — architectural restraint, generous breathing room, crisp Void Black / Apple Silver chapter alternation, tactile hardware framing, and calm technical authority.",
+    "strict_prohibitions": [
+      "Zero neon purple, magenta, or loud cyberpunk cyan glow gradients",
+      "Zero raw Unicode emojis anywhere in poster chrome, cards, or headings (use crisp 1.5px stroke monochrome/tinted SF-Symbol-inspired SVGs)",
+      "Zero synthetic macOS red/yellow/green traffic-light dots stacked over real Pawsh screenshots (screenshots already include Pawsh's native titlebar chrome)",
+      "Zero SaaS badge soup, pill clutter, or busy grid lines behind text",
+      "Zero text, letters, logos, or UI elements inside studio backdrop plates"
+    ]
+  },
+  "canvas": {
+    "logical_width_px": 1200,
+    "dpr": 2,
+    "physical_width_px": 2400,
+    "target_logical_height_px": {
+      "min": 7200,
+      "ideal": 7900,
+      "max": 8600
+    },
+    "content_max_width_px": 1040,
+    "hero_showcase_max_width_px": 1080,
+    "horizontal_margin_px": 80,
+    "grid": {
+      "columns": 12,
+      "gutter_px": 16,
+      "bento_row_gap_px": 16
+    },
+    "vertical_rhythm": {
+      "chapter_padding_y_px": 116,
+      "hero_padding_top_px": 92,
+      "hero_padding_bottom_px": 108,
+      "finale_padding_top_px": 124,
+      "finale_padding_bottom_px": 116,
+      "header_to_content_gap_px": 56,
+      "eyebrow_to_headline_gap_px": 14,
+      "headline_to_lead_gap_px": 20,
+      "showcase_stack_gap_px": 64,
+      "card_padding_lg_px": 28,
+      "card_padding_md_px": 24,
+      "card_padding_sm_px": 20,
+      "chapter_height_budget_px": {
+        "ch1_hero": 1180,
+        "ch2_philosophy": 920,
+        "ch3_workspace": 1680,
+        "ch4_infrastructure": 1240,
+        "ch5_bento": 1340,
+        "ch6_themes": 940,
+        "ch7_finale": 760,
+        "estimated_total": 8060
+      }
+    }
+  },
+  "colors": {
+    "brand_palette_source": "Derived directly from Pawsh's real app icons (pawsh-dark-1024.png: azure chevron #38BAF3/#2795D5, emerald prompt #30D198, slate navy #1F2B3F) and hero-workspace.png (Pawsh Obsidian #0B0E14/#0F141D), calibrated to Apple Pro Marcom luminance restraint.",
+    "dark_chapter": {
+      "canvas_bg": "#000000",
+      "surface_card": "#141416",
+      "surface_elevated": "#1C1C1E",
+      "surface_inset": "#0B0C0F",
+      "surface_pill": "rgba(255, 255, 255, 0.06)",
+      "surface_icon_well": "rgba(255, 255, 255, 0.055)",
+      "text_display": "#FFFFFF",
+      "text_primary": "#F5F5F7",
+      "text_body": "#A1A1A6",
+      "text_secondary": "#86868B",
+      "text_muted": "#6E6E73",
+      "border_hairline": "rgba(255, 255, 255, 0.10)",
+      "border_hairline_subtle": "rgba(255, 255, 255, 0.07)",
+      "border_specular_top": "rgba(255, 255, 255, 0.18)",
+      "border_window_bezel": "rgba(255, 255, 255, 0.13)",
+      "accent_blue": "#2997FF",
+      "accent_azure": "#38BAF3",
+      "accent_titanium": "#9CB3CC",
+      "accent_emerald": "#30D198",
+      "accent_badge_bg": "rgba(41, 151, 255, 0.12)",
+      "accent_badge_border": "rgba(56, 186, 243, 0.24)",
+      "accent_badge_text": "#68C4FF",
+      "headline_gradient": "linear-gradient(180deg, #FFFFFF 0%, #FFFFFF 58%, #C6D3E3 100%)",
+      "divider": "rgba(255, 255, 255, 0.09)"
+    },
+    "light_chapter": {
+      "canvas_bg": "#F5F5F7",
+      "surface_card": "#FFFFFF",
+      "surface_elevated": "#FAFAFC",
+      "surface_inset": "#EBEBF0",
+      "surface_pill": "rgba(0, 0, 0, 0.045)",
+      "surface_icon_well": "rgba(0, 113, 227, 0.075)",
+      "text_display": "#1D1D1F",
+      "text_primary": "#1D1D1F",
+      "text_body": "#424245",
+      "text_secondary": "#6E6E73",
+      "text_muted": "#86868B",
+      "border_hairline": "rgba(0, 0, 0, 0.06)",
+      "border_hairline_strong": "rgba(0, 0, 0, 0.10)",
+      "border_specular_top": "rgba(255, 255, 255, 0.90)",
+      "border_window_bezel": "rgba(0, 0, 0, 0.09)",
+      "accent_blue": "#0071E3",
+      "accent_blue_text": "#0066CC",
+      "accent_slate": "#364A63",
+      "accent_emerald": "#0B875B",
+      "accent_badge_bg": "rgba(0, 113, 227, 0.08)",
+      "accent_badge_border": "rgba(0, 113, 227, 0.16)",
+      "accent_badge_text": "#0066CC",
+      "stat_numeral_gradient": "linear-gradient(180deg, #1D1D1F 0%, #344559 100%)",
+      "divider": "rgba(0, 0, 0, 0.08)"
+    },
+    "chapter_alternation": [
+      { "index": 1, "id": "ch1_hero", "theme": "dark", "bg": "#000000" },
+      { "index": 2, "id": "ch2_philosophy", "theme": "light", "bg": "#F5F5F7" },
+      { "index": 3, "id": "ch3_workspace", "theme": "dark", "bg": "#000000" },
+      { "index": 4, "id": "ch4_infrastructure", "theme": "light", "bg": "#F5F5F7" },
+      { "index": 5, "id": "ch5_bento", "theme": "dark", "bg": "#000000" },
+      { "index": 6, "id": "ch6_themes", "theme": "light", "bg": "#F5F5F7" },
+      { "index": 7, "id": "ch7_finale", "theme": "dark", "bg": "#000000" }
+    ]
+  },
+  "typography": {
+    "font_families": {
+      "en_display": "-apple-system, \"SF Pro Display\", \"SF Pro Text\", \"Helvetica Neue\", sans-serif",
+      "en_text": "-apple-system, \"SF Pro Text\", \"SF Pro Display\", \"Helvetica Neue\", sans-serif",
+      "cn_display": "\"PingFang SC\", \"SF Pro SC\", \"Hiragino Sans GB\", -apple-system, sans-serif",
+      "cn_text": "\"PingFang SC\", \"SF Pro SC\", \"Hiragino Sans GB\", -apple-system, sans-serif",
+      "mono": "\"SF Mono\", ui-monospace, Menlo, monospace"
+    },
+    "global_rendering_rules": {
+      "font_smoothing": "-webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;",
+      "text_rendering": "optimizeLegibility",
+      "numerals": "font-variant-numeric: tabular-nums; font-feature-settings: \"tnum\" 1;",
+      "headline_wrapping": "Render explicit two-line arrays from brief-and-copy.json (`headline_lines`) as block spans so line breaks are deterministic with zero orphan words or single CJK characters.",
+      "en_body_wrapping": "text-wrap: pretty; hyphens: none;",
+      "en_subhead_wrapping": "text-wrap: balance;",
+      "cn_text_wrapping": "line-break: strict; word-break: normal; overflow-wrap: break-word; text-wrap: pretty; font-kerning: normal;",
+      "cn_punctuation_rule": "Never leave a single dangling CJK character on the last line; preserve half-width spaces around Latin/digit tokens from brief-and-copy.json."
+    },
+    "scale": {
+      "hero_display": {
+        "en": { "font_size_px": 68, "line_height": 1.05, "font_weight": 700, "letter_spacing": "-0.035em" },
+        "cn": { "font_size_px": 64, "line_height": 1.15, "font_weight": 600, "letter_spacing": "-0.015em" }
+      },
+      "chapter_display": {
+        "en": { "font_size_px": 50, "line_height": 1.08, "font_weight": 700, "letter_spacing": "-0.032em" },
+        "cn": { "font_size_px": 46, "line_height": 1.18, "font_weight": 600, "letter_spacing": "-0.015em" }
+      },
+      "finale_display": {
+        "en": { "font_size_px": 56, "line_height": 1.06, "font_weight": 700, "letter_spacing": "-0.034em" },
+        "cn": { "font_size_px": 52, "line_height": 1.16, "font_weight": 600, "letter_spacing": "-0.015em" }
+      },
+      "showcase_subhead": {
+        "en": { "font_size_px": 26, "line_height": 1.22, "font_weight": 600, "letter_spacing": "-0.022em" },
+        "cn": { "font_size_px": 25, "line_height": 1.32, "font_weight": 600, "letter_spacing": "-0.010em" }
+      },
+      "eyebrow": {
+        "en": { "font_size_px": 14, "line_height": 1.35, "font_weight": 600, "letter_spacing": "0.02em", "text_transform": "none" },
+        "cn": { "font_size_px": 14, "line_height": 1.40, "font_weight": 500, "letter_spacing": "0.04em", "text_transform": "none" }
+      },
+      "hero_subtitle": {
+        "en": { "font_size_px": 21, "line_height": 1.42, "font_weight": 400, "letter_spacing": "-0.012em", "max_width_px": 780 },
+        "cn": { "font_size_px": 20, "line_height": 1.58, "font_weight": 400, "letter_spacing": "0.005em", "max_width_px": 760 }
+      },
+      "chapter_lead": {
+        "en": { "font_size_px": 19, "line_height": 1.46, "font_weight": 400, "letter_spacing": "-0.010em", "max_width_px": 780 },
+        "cn": { "font_size_px": 18, "line_height": 1.62, "font_weight": 400, "letter_spacing": "0.005em", "max_width_px": 760 }
+      },
+      "stat_numeral": {
+        "en": { "font_size_px": 60, "line_height": 1.0, "font_weight": 700, "letter_spacing": "-0.04em" },
+        "cn": { "font_size_px": 60, "line_height": 1.0, "font_weight": 700, "letter_spacing": "-0.035em" }
+      },
+      "stat_label": {
+        "en": { "font_size_px": 16, "line_height": 1.3, "font_weight": 600, "letter_spacing": "-0.012em" },
+        "cn": { "font_size_px": 16, "line_height": 1.35, "font_weight": 600, "letter_spacing": "0em" }
+      },
+      "card_title": {
+        "en": { "font_size_px": 19, "line_height": 1.26, "font_weight": 600, "letter_spacing": "-0.018em" },
+        "cn": { "font_size_px": 19, "line_height": 1.35, "font_weight": 600, "letter_spacing": "-0.005em" }
+      },
+      "bento_title_featured": {
+        "en": { "font_size_px": 23, "line_height": 1.22, "font_weight": 600, "letter_spacing": "-0.022em" },
+        "cn": { "font_size_px": 22, "line_height": 1.32, "font_weight": 600, "letter_spacing": "-0.008em" }
+      },
+      "bento_title_standard": {
+        "en": { "font_size_px": 19, "line_height": 1.26, "font_weight": 600, "letter_spacing": "-0.018em" },
+        "cn": { "font_size_px": 18, "line_height": 1.35, "font_weight": 600, "letter_spacing": "-0.005em" }
+      },
+      "card_body": {
+        "en": { "font_size_px": 14.5, "line_height": 1.52, "font_weight": 400, "letter_spacing": "-0.006em" },
+        "cn": { "font_size_px": 14.5, "line_height": 1.66, "font_weight": 400, "letter_spacing": "0.005em" }
+      },
+      "micro_spec": {
+        "en": { "font_size_px": 12.5, "line_height": 1.35, "font_weight": 500, "letter_spacing": "0.005em", "white_space": "nowrap" },
+        "cn": { "font_size_px": 12.5, "line_height": 1.40, "font_weight": 500, "letter_spacing": "0.01em", "white_space": "nowrap" }
+      },
+      "caption": {
+        "en": { "font_size_px": 13, "line_height": 1.45, "font_weight": 400, "letter_spacing": "-0.004em" },
+        "cn": { "font_size_px": 13, "line_height": 1.55, "font_weight": 400, "letter_spacing": "0.005em" }
+      },
+      "mono_command": {
+        "en": { "font_size_px": 13, "line_height": 1.4, "font_weight": 500, "letter_spacing": "-0.01em" },
+        "cn": { "font_size_px": 13, "line_height": 1.4, "font_weight": 500, "letter_spacing": "-0.01em" }
+      }
+    }
+  },
+  "geometry_and_surfaces": {
+    "concentric_radii": {
+      "rule": "Always maintain R_inner = R_outer - padding so nested frames share identical geometric centers (Apple HIG concentricity).",
+      "card_outer_px": 28,
+      "card_visual_pad_px": 10,
+      "card_inner_media_px": 18,
+      "card_content_pad_px": 28,
+      "card_inner_pill_px": 10,
+      "standalone_window_bezel_outer_px": 20,
+      "standalone_window_bezel_pad_px": 6,
+      "standalone_window_media_inner_px": 14,
+      "icon_well_px": 11,
+      "badge_pill_px": 999
+    },
+    "shadows": {
+      "hero_window_dark": "0 48px 110px -18px rgba(0, 0, 0, 0.92), 0 18px 40px -10px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.22)",
+      "feature_window_dark": "0 36px 80px -16px rgba(0, 0, 0, 0.85), 0 12px 28px -8px rgba(0, 0, 0, 0.70), 0 0 0 1px rgba(255, 255, 255, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.18)",
+      "feature_window_light": "0 32px 68px -18px rgba(15, 23, 42, 0.18), 0 10px 24px -8px rgba(15, 23, 42, 0.10), 0 0 0 1px rgba(0, 0, 0, 0.08)",
+      "bento_card_dark": "0 18px 44px -20px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.12)",
+      "white_card_light": "0 10px 30px -12px rgba(15, 23, 42, 0.06), 0 2px 6px -2px rgba(15, 23, 42, 0.03), 0 0 0 1px rgba(0, 0, 0, 0.055)",
+      "dual_showcase_media_light": "0 18px 42px -14px rgba(15, 23, 42, 0.16), 0 4px 12px -4px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.08)"
+    },
+    "specular_top_rim": {
+      "dark_card_css": "position: relative; border: 1px solid rgba(255, 255, 255, 0.10); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);",
+      "dark_card_pseudo_highlight": "Optional ultra-subtle 1px top-center linear gradient ::before (transparent 10%, rgba(255,255,255,0.22) 50%, transparent 90%) for flagship dark Bento cards."
+    }
+  },
+  "hardware_and_ui_presentation": {
+    "screenshot_source_audit": {
+      "all_dimensions_px": "1864x1172",
+      "exact_aspect_ratio": 1.590443686,
+      "native_chrome_present": true,
+      "fake_macos_traffic_lights": false,
+      "forensic_edge_finding": "All 8 official screenshots contain a 2px pure-black (#000000) DWM edge strip on left, right, and bottom (0px on top) plus 10x10px dark outer rounded-corner triangles. Especially visible on themes-light.png against light backgrounds if unmasked.",
+      "mandatory_edge_trim_css": {
+        "wrapper": "overflow: hidden; border-radius: var(--shot-radius); aspect-ratio: 1860 / 1170; position: relative; background: #0B0E14; /* use #E8ECF2 for themes-light.png */",
+        "img": "display: block; width: calc(100% + 4px); height: calc(100% + 2px); max-width: none; margin: 0 -2px -2px -2px; image-rendering: -webkit-optimize-contrast;"
+      },
+      "zero_ui_clipping_rule": "Never crop vertically or horizontally beyond the 2px DWM border strip. Keep full 1860:1170 window aspect ratio intact in every Hero, Feature, Dual, and Bento visual tile so sidebar, titlebar, statusbar, and modal labels stay 100% readable and razor-sharp."
+    },
+    "window_bezel_spec": {
+      "dark_chapter_frame": {
+        "outer_shell": "padding: 6px; border-radius: 20px; background: linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.03) 40%, rgba(255,255,255,0.05) 100%); box-shadow: var(--shadow-hero-window-dark);",
+        "inner_viewport_radius_px": 14
+      },
+      "light_chapter_frame": {
+        "outer_shell": "padding: 6px; border-radius: 20px; background: linear-gradient(180deg, #FFFFFF 0%, #EAECEF 100%); box-shadow: var(--shadow-feature-window-light);",
+        "inner_viewport_radius_px": 14
+      },
+      "bento_embedded_frame": {
+        "outer_card_radius_px": 28,
+        "media_pad_px": 10,
+        "inner_viewport_radius_px": 18,
+        "border": "1px solid rgba(255, 255, 255, 0.10)"
+      }
+    },
+    "app_icon_presentation": {
+      "source_padding_audit": "pawsh-dark-1024.png and pawsh-light-1024.png already include authentic macOS Big Sur/Tahoe squircle margins (~8% around edges) and subtle native drop shadow (opaque bbox 81..943 x 96..960).",
+      "rule": "Render the PNG directly at crisp Retina scale (no extra CSS border-radius box or double drop-shadow wrapper that creates a box around the squircle).",
+      "hero_size_px": 96,
+      "finale_size_px": 84
+    },
+    "iconography_spec": {
+      "style": "Minimalist Apple SF-Symbol-inspired geometric line icons",
+      "svg_attributes": {
+        "viewBox": "0 0 24 24",
+        "fill": "none",
+        "stroke_width": 1.5,
+        "stroke_linecap": "round",
+        "stroke_linejoin": "round"
+      },
+      "well_size_px": 38,
+      "glyph_size_px": 20,
+      "dark_stroke": "#9CB3CC",
+      "dark_accent_stroke": "#56B4FF",
+      "light_stroke": "#0071E3"
+    }
+  },
+  "studio_backdrop_assets": {
+    "generation_method": "Physically-based float64 HDR optical light-transport studio plates (ACES filmic tone mapping + photographic sensor micro-dithering), verified 100% free of text, icons, UI, or banding.",
+    "plates": [
+      {
+        "id": "hero_studio_aura",
+        "path": "marketing/poster/assets/hero-studio-aura.png",
+        "width_px": 2400,
+        "height_px": 1350,
+        "aspect_ratio": "16:9",
+        "seamless_black_edges": true,
+        "chapter": "ch1_hero",
+        "placement": "Full-width absolute backdrop positioned behind the lower hero headline and flagship hero-workspace.png window (top: 210px, width: 100%, height: 675px logical, z-index: 0, pointer-events: none). Edges are exact #000000 so zero mask hack is required; opacity: 0.92.",
+        "visual_description": "Pitch-black obsidian cyclorama with sculpted folded smoked-glass and satin dark-titanium Fresnel refraction sweeps in restrained slate sapphire and cool titanium silver."
+      },
+      {
+        "id": "bento_titanium_ambient",
+        "path": "marketing/poster/assets/bento-titanium-ambient.png",
+        "width_px": 2400,
+        "height_px": 1350,
+        "aspect_ratio": "16:9",
+        "seamless_black_edges": false,
+        "chapter": "ch5_bento",
+        "placement": "Background plate (`background-size: cover; background-position: right top;`) on the two `accent_spec` 5-column Bento tiles (`remote_desktop` in Row 1 and `cloud_sync` in Row 3), with a quiet left-bottom radial scrim (`linear-gradient(135deg, rgba(16,17,20,0.42) 0%, rgba(16,17,20,0.12) 55%, rgba(16,17,20,0.0) 100%)`) to guarantee >14:1 contrast for card copy.",
+        "visual_description": "Anodized space-black horizontally micro-brushed titanium surface catching an oblique volumetric silver-blue studio softbox beam from the upper-right."
+      },
+      {
+        "id": "finale_glass_horizon",
+        "path": "marketing/poster/assets/finale-glass-horizon.png",
+        "width_px": 2400,
+        "height_px": 1350,
+        "aspect_ratio": "16:9",
+        "seamless_black_edges": true,
+        "chapter": "ch7_finale",
+        "placement": "Full-width absolute backdrop anchored to the bottom of Chapter 7 Finale (`bottom: 0; left: 0; width: 100%; height: 675px; z-index: 0; opacity: 0.95`). Upper 58% is pure #000000 so the icon, headline, CTA, and install cues float cleanly above the glowing obsidian glass horizon.",
+        "visual_description": "Pure Void Black upper stage descending into a serene curved architectural dark obsidian glass rim horizon with cool titanium-silver Fresnel edge light and misty reflection."
+      }
+    ]
+  },
+  "chapter_asset_placement_map": [
+    {
+      "chapter_id": "ch1_hero",
+      "theme": "dark",
+      "layout": "Centered app icon (96px) -> Eyebrow -> Monumental 2-line H1 -> Restrained 1-sentence subtitle -> Flagship 1080px framed screenshot floating over hero-studio-aura.png -> Subtle caption -> 4-column hairline Spec Bar",
+      "assets": {
+        "icon": "assets/icons/pawsh-dark-1024.png",
+        "backdrop": "marketing/poster/assets/hero-studio-aura.png",
+        "screenshot_en": "assets/screenshots/hero-workspace.png",
+        "screenshot_cn": "assets/screenshots/hero-workspace.png"
+      }
+    },
+    {
+      "chapter_id": "ch2_philosophy",
+      "theme": "light",
+      "layout": "Left-aligned or centered Apple editorial header -> 4-column Pure White Stat Callout cards (48 / 36 / 14 / 0 with tabular numerals and accent micro-detail) -> 3-column Pure White Architecture Pillar cards with 1.5px SF-Symbol SVG icon wells",
+      "assets": {}
+    },
+    {
+      "chapter_id": "ch3_workspace",
+      "theme": "dark",
+      "layout": "Editorial header -> Two stacked Obsidian Showcase modules (A: split-intellisense.png + 3-column feature row underneath; B: command-palette.png + 3-column feature row underneath), separated by 64px breathing room and subtle hairlines",
+      "assets": {
+        "showcase_a_en": "assets/screenshots/split-intellisense.png",
+        "showcase_a_cn": "assets/screenshots/split-intellisense.png",
+        "showcase_b_en": "assets/screenshots/command-palette.png",
+        "showcase_b_cn": "assets/screenshots/command-palette.png"
+      }
+    },
+    {
+      "chapter_id": "ch4_infrastructure",
+      "theme": "light",
+      "layout": "Editorial header -> Full-width 1040px framed ssh-security.png showcase on Apple Silver canvas with crisp light-mode ambient shadow + caption -> 2x2 grid of Pure White protocol/security cards with blue accent micro-specs",
+      "assets": {
+        "screenshot_en": "assets/screenshots/ssh-security.png",
+        "screenshot_cn": "assets/screenshots/ssh-security.png"
+      }
+    },
+    {
+      "chapter_id": "ch5_bento",
+      "theme": "dark",
+      "layout": "Apple Keynote 12-column Bento Grid (`7+5 / 4+4+4 / 5+7 / 6+6`, 16px gap, 28px outer radius). Visual tiles embed full-aspect screenshots at top or bottom inside 18px concentric inner frames. Two 5-col accent tiles use bento-titanium-ambient.png. EN leads Row 1 with modular_plugins (plugins-manager.png); CN promotes fluent_i18n (i18n-zh-cn.png) to Row 1 Lead 7-col slot.",
+      "assets": {
+        "accent_backdrop": "marketing/poster/assets/bento-titanium-ambient.png",
+        "row1_lead_en": "assets/screenshots/plugins-manager.png",
+        "row3_lead_en": "assets/screenshots/i18n-zh-cn.png",
+        "row1_lead_cn": "assets/screenshots/i18n-zh-cn.png",
+        "row3_lead_cn": "assets/screenshots/plugins-manager.png"
+      }
+    },
+    {
+      "chapter_id": "ch6_themes",
+      "theme": "light",
+      "layout": "Editorial header -> 2-column side-by-side Pure White Showcase Cards (Left: themes-light.png with #E8ECF2 inner backing; Right: color-studio.png with #181825 inner backing, identical 1860:1170 aspect and aligned baselines) -> 4-column minimalist Detail Strip separated by vertical 1px hairlines",
+      "assets": {
+        "left_en": "assets/screenshots/themes-light.png",
+        "right_en": "assets/screenshots/color-studio.png",
+        "left_cn": "assets/screenshots/themes-light.png",
+        "right_cn": "assets/screenshots/color-studio.png"
+      }
+    },
+    {
+      "chapter_id": "ch7_finale",
+      "theme": "dark",
+      "layout": "Centered closing stage over finale-glass-horizon.png -> 84px app icon -> Eyebrow -> Monumental 2-line Finale H1 -> Concise lead -> Primary Apple Blue Pill CTA + GitHub URL -> 3-column dark frosted monospace Install Cues bar (Homebrew / Winget / Nix) -> Quiet hairline footer metadata strip",
+      "assets": {
+        "icon": "assets/icons/pawsh-dark-1024.png",
+        "backdrop": "marketing/poster/assets/finale-glass-horizon.png"
+      }
+    }
+  ]
+}
