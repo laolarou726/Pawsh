@@ -333,3 +333,25 @@ core-settings_bundle-import-failed = 导入配置失败：{ $error }
 core-settings_bundle-reset-success_with_backup = 所有设置已重置为默认值 · 备份已保存至 { $backup }
 core-settings_bundle-reset-success = 所有设置已重置为默认值
 core-settings_bundle-reset-failed = 重置设置失败：{ $error }
+
+# Terminal pane connection & auto-reconnect status overlay
+core-pane-conn-connecting = 正在连接…
+core-pane-conn-authenticating = 正在认证…
+core-pane-conn-reconnecting = 正在重新连接…
+core-pane-conn-reconnecting_attempt = 连接已断开 — 正在重连（第 { $attempt } 次）…
+core-pane-conn-reconnecting_attempt_max = 连接已断开 — 正在重连（第 { $attempt }/{ $max } 次）…
+core-pane-conn-reconnecting_attempt_in = 连接已断开 — 正在重连（第 { $attempt } 次，{ $secs } 秒后重试）…
+core-pane-conn-reconnecting_attempt_max_in = 连接已断开 — 正在重连（第 { $attempt }/{ $max } 次，{ $secs } 秒后重试）…
+core-pane-conn-disconnected = 会话已断开连接
+core-pane-conn-exited = 会话已退出
+core-pane-conn-cancelled = 已取消自动重连
+core-pane-conn-failed = 连接失败
+core-pane-conn-reconnect_failed_attempts = 重连失败（已尝试 { $attempts } 次）
+core-pane-conn-reconnect_failed_attempts_max = 重连失败（已尝试 { $attempts }/{ $max } 次）
+core-pane-conn-reconnected = 已重新连接
+core-pane-conn-reconnected_after = 已重新连接（耗时 { $secs } 秒）
+core-pane-conn-reconnect_now = 立即重连
+core-pane-conn-reconnect = 重新连接
+core-pane-conn-restart = 重新启动
+core-pane-conn-cancel = 取消
+core-pane-conn-dismiss = 关闭提示

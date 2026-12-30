@@ -180,6 +180,8 @@ pub struct CoreSessionMeta {
     pub title: String,
     pub connection_state: ConnectionState,
     pub size: TerminalSize,
+    /// Latest structured auto-reconnect status emitted by this session's transport, if any.
+    pub reconnect_status: Option<pawsh_core::SessionReconnectUpdate>,
     /// Active command currently executing in this session (from OSC 133 `CommandExecuted`
     /// or local PTY foreground process fallback), sanitized for compact title display.
     pub running_command: Option<String>,
@@ -220,6 +222,7 @@ impl CoreSessionMeta {
             target,
             title,
             connection_state: initial_state,
+            reconnect_status: None,
             size: initial_size,
             running_command: None,
             has_osc133: false,
@@ -994,7 +997,7 @@ impl CoreState {
                 let focused_session_id = tab.layout.session_for_pane(tab.focused_pane);
                 let focused_meta = focused_session_id.and_then(|sid| self.sessions.get(&sid));
 
-                let (transport_id, icon_path, base_color_tag, connection_state, base_title) =
+                let (transport_id, icon_path, base_color_tag, mut connection_state, base_title) =
                     match focused_meta {
                         Some(meta) => (
                             meta.target.transport_id.clone(),
@@ -1015,6 +1018,33 @@ impl CoreState {
                             tab.title.clone(),
                         ),
                     };
+
+                // When a split-pane tab's focused pane is healthy, still surface an inactive or
+                // reconnecting sibling pane's status on the tab indicator so drops never hide.
+                if connection_state.is_connected() && tab.layout.pane_count() > 1 {
+                    let mut sibling_issue: Option<ConnectionState> = None;
+                    for (_, sid) in tab.terminal_leaves() {
+                        let Some(meta) = self.sessions.get(&sid) else {
+                            continue;
+                        };
+                        match &meta.connection_state {
+                            ConnectionState::Reconnecting { .. } => {
+                                sibling_issue = Some(meta.connection_state.clone());
+                                break;
+                            }
+                            ConnectionState::Failed { .. }
+                            | ConnectionState::Disconnected { reason: Some(_) }
+                                if sibling_issue.is_none() =>
+                            {
+                                sibling_issue = Some(meta.connection_state.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(issue) = sibling_issue {
+                        connection_state = issue;
+                    }
+                }
 
                 let shown_cmd = if show_running {
                     focused_meta.and_then(|m| m.running_command.clone())
@@ -1412,5 +1442,76 @@ mod tests {
             TerminalProgressUpdate::hidden()
         );
         assert!(!state.has_active_local_progress());
+    }
+
+    #[test]
+    fn build_tab_summaries_surfaces_sibling_pane_reconnect_or_failure() {
+        let (mut state, focused_pane, focused_sid) = test_state();
+        let tab_id = state.active_tab;
+        let sibling_pane = PaneId::new();
+        let sibling_sid = SessionId::new();
+
+        state.sessions.insert(
+            sibling_sid,
+            CoreSessionMeta::new(
+                sibling_sid,
+                SessionTarget::local_default(),
+                TerminalSize::default(),
+            ),
+        );
+        state.tabs[0].layout = LayoutNode::Split {
+            direction: SplitDirection::Horizontal,
+            ratio: 0.5,
+            first: Box::new(LayoutNode::Leaf {
+                pane_id: focused_pane,
+                session_id: focused_sid,
+            }),
+            second: Box::new(LayoutNode::Leaf {
+                pane_id: sibling_pane,
+                session_id: sibling_sid,
+            }),
+        };
+
+        // Both connected -> tab reports Connected.
+        assert_eq!(
+            state.build_tab_summaries()[0].connection_state,
+            ConnectionState::Connected
+        );
+
+        // Sibling enters Reconnecting -> tab surfaces Reconnecting even while focused pane is live.
+        state
+            .sessions
+            .get_mut(&sibling_sid)
+            .unwrap()
+            .connection_state = ConnectionState::Reconnecting { attempt: 3 };
+        let summary = state
+            .build_tab_summaries()
+            .into_iter()
+            .find(|t| t.id == tab_id)
+            .unwrap();
+        assert_eq!(
+            summary.connection_state,
+            ConnectionState::Reconnecting { attempt: 3 }
+        );
+
+        // Sibling fails -> tab surfaces Failed.
+        state
+            .sessions
+            .get_mut(&sibling_sid)
+            .unwrap()
+            .connection_state = ConnectionState::Failed {
+            error: "timeout".into(),
+        };
+        let summary = state
+            .build_tab_summaries()
+            .into_iter()
+            .find(|t| t.id == tab_id)
+            .unwrap();
+        assert_eq!(
+            summary.connection_state,
+            ConnectionState::Failed {
+                error: "timeout".into()
+            }
+        );
     }
 }

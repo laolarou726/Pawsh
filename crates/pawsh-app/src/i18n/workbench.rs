@@ -337,6 +337,28 @@ pawsh_core::define_catalog! {
         SettingsBundleResetSuccessWithBackup => "settings_bundle.reset.success_with_backup" (fn settings_bundle_reset_success_with_backup(backup)),
         SettingsBundleResetSuccess => "settings_bundle.reset.success",
         SettingsBundleResetFailed => "settings_bundle.reset.failed" (fn settings_bundle_reset_failed(error)),
+
+        // Terminal pane connection & auto-reconnect status overlay
+        PaneConnConnecting => "pane.conn.connecting",
+        PaneConnAuthenticating => "pane.conn.authenticating",
+        PaneConnReconnecting => "pane.conn.reconnecting",
+        PaneConnReconnectingAttempt => "pane.conn.reconnecting_attempt" (fn pane_conn_reconnecting_attempt(attempt)),
+        PaneConnReconnectingAttemptMax => "pane.conn.reconnecting_attempt_max" (fn pane_conn_reconnecting_attempt_max(attempt, max)),
+        PaneConnReconnectingAttemptIn => "pane.conn.reconnecting_attempt_in" (fn pane_conn_reconnecting_attempt_in(attempt, secs)),
+        PaneConnReconnectingAttemptMaxIn => "pane.conn.reconnecting_attempt_max_in" (fn pane_conn_reconnecting_attempt_max_in(attempt, max, secs)),
+        PaneConnDisconnected => "pane.conn.disconnected",
+        PaneConnExited => "pane.conn.exited",
+        PaneConnCancelled => "pane.conn.cancelled",
+        PaneConnFailed => "pane.conn.failed",
+        PaneConnReconnectFailedAttempts => "pane.conn.reconnect_failed_attempts" (fn pane_conn_reconnect_failed_attempts(attempts)),
+        PaneConnReconnectFailedAttemptsMax => "pane.conn.reconnect_failed_attempts_max" (fn pane_conn_reconnect_failed_attempts_max(attempts, max)),
+        PaneConnReconnected => "pane.conn.reconnected",
+        PaneConnReconnectedAfter => "pane.conn.reconnected_after" (fn pane_conn_reconnected_after(secs)),
+        PaneConnReconnectNow => "pane.conn.reconnect_now",
+        PaneConnReconnect => "pane.conn.reconnect",
+        PaneConnRestart => "pane.conn.restart",
+        PaneConnCancel => "pane.conn.cancel",
+        PaneConnDismiss => "pane.conn.dismiss",
     }
 }
 

@@ -18,6 +18,9 @@ pawsh_core::define_catalog! {
         ProgressTooltipIndeterminate => "progress.tooltip.indeterminate",
         ProgressTooltipPaused => "progress.tooltip.paused" (fn progress_tooltip_paused(pct)),
         ProgressTooltipPausedUnknown => "progress.tooltip.paused_unknown",
+        ActionReconnect => "action.reconnect",
+        ActionReconnectNow => "action.reconnect_now",
+        ActionRestart => "action.restart",
     }
 }
 

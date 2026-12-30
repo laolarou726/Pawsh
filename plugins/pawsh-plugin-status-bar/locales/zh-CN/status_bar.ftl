@@ -12,3 +12,6 @@ status_bar-progress-tooltip-error_unknown = 任务出错
 status_bar-progress-tooltip-indeterminate = 任务运行中…
 status_bar-progress-tooltip-paused = 任务已暂停（{ $pct }%）
 status_bar-progress-tooltip-paused_unknown = 任务已暂停
+status_bar-action-reconnect = 重新连接
+status_bar-action-reconnect_now = 立即重连
+status_bar-action-restart = 重新启动

@@ -22,14 +22,14 @@ use pawsh_plugin_api::{
     HostAction, TabDragVisualMode, TabSlotRect, TerminalProgressState, TerminalProgressUpdate,
     WorkspaceHub,
 };
-use pawsh_ui::components::{IconSource, TabPill, TooltipView};
+use pawsh_ui::components::{IconSource, StatusDot, TabPill, TooltipView};
 use pawsh_ui::motion::{
     MotionPolicy, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     HostActionSink, IconName, ResolvedTheme, TabSummary, WorkspaceRenderView, render_icon,
-    render_icon_path, resolve_color_tag, rgb_to_hsla, status_dot_color,
+    render_icon_path, resolve_color_tag, rgb_to_hsla, status_dot_color, status_label_shared,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -759,14 +759,43 @@ fn render_tab_item(
                 });
         }
 
-        if let Some(tag_color) = custom_color {
+        if !tab.connection_state.is_connected() {
+            pill = pill
+                .status_color(status_dot_color(&tab.connection_state, theme))
+                .status_pulsing(tab.connection_state.is_connecting_or_reconnecting());
+        } else if let Some(tag_color) = custom_color {
             pill = pill.status_color(tag_color);
-        } else if is_remote || !matches!(tab.connection_state, ConnectionState::Connected) {
+        } else if is_remote {
             pill = pill.status_color(status_dot_color(&tab.connection_state, theme));
         }
 
         let mut badge_row = div().flex().items_center().gap(ui_rem(4.0));
         let mut has_any_badge = false;
+
+        if matches!(tab.connection_state, ConnectionState::Reconnecting { .. }) {
+            has_any_badge = true;
+            let tip = status_label_shared(&tab.connection_state, view.i18n);
+            badge_row = badge_row.child(
+                div()
+                    .id(("tabs-conn-reconn", tab_num))
+                    .flex_shrink_0()
+                    .tooltip(TooltipView::for_text(tip, ct, *policy))
+                    .child(render_icon(IconName::RefreshCw, 11.0, theme.warning)),
+            );
+        } else if matches!(
+            tab.connection_state,
+            ConnectionState::Failed { .. } | ConnectionState::Disconnected { reason: Some(_) }
+        ) {
+            has_any_badge = true;
+            let tip = status_label_shared(&tab.connection_state, view.i18n);
+            badge_row = badge_row.child(
+                div()
+                    .id(("tabs-conn-lost", tab_num))
+                    .flex_shrink_0()
+                    .tooltip(TooltipView::for_text(tip, ct, *policy))
+                    .child(render_icon(IconName::Unplug, 11.0, theme.danger)),
+            );
+        }
 
         if is_pinned {
             has_any_badge = true;
@@ -984,7 +1013,13 @@ fn render_compact_pinned_pill(
         None => render_icon(IconName::Terminal, 14.0, icon_color),
     };
 
-    let tooltip = if has_unread {
+    let conn_non_connected = !tab.connection_state.is_connected();
+    let conn_pulsing = tab.connection_state.is_connecting_or_reconnecting();
+    let conn_dot_color = status_dot_color(&tab.connection_state, theme);
+    let tooltip = if conn_non_connected {
+        let status = status_label_shared(&tab.connection_state, view.i18n);
+        format!("{} · {status}", tab.title)
+    } else if has_unread {
         format!("{} · {}", tab.title, view.msg(TabsKey::TabUnreadTooltip))
     } else {
         format!("{} · {}", tab.title, view.msg(TabsKey::TabPinnedTooltip))
@@ -1035,8 +1070,17 @@ fn render_compact_pinned_pill(
                 );
             }
 
-            // Small top-right corner badge: unread dot takes precedence, else subtle pin dot
-            if is_unread_dot {
+            // Small top-right corner badge: connection alert takes precedence, then unread, then pin
+            if conn_non_connected {
+                el = el.child(
+                    div().absolute().top(ui_rem(3.0)).right(ui_rem(3.0)).child(
+                        StatusDot::new(conn_dot_color)
+                            .size(6.0)
+                            .pulsing(("tabs-pinned-conn-dot", tab_num), conn_pulsing)
+                            .motion(policy_copy),
+                    ),
+                );
+            } else if is_unread_dot {
                 el = el.child(
                     div()
                         .absolute()

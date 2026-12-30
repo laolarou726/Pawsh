@@ -2953,3 +2953,145 @@ fn custom_scrollbar_metrics_distinguish_column_inset_and_overlay_visual_width(
         })
         .expect("pane update");
 }
+
+#[gpui_kit::test]
+fn terminal_pane_reconnect_overlay_lifecycle_timers_and_blink_gating(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::size;
+
+    let pid = PaneId::new();
+    let sid = SessionId::new();
+    let sink: HostActionSink = Rc::new(|_, _, _| {});
+    let theme = ResolvedTheme::core_default();
+    let settings = TerminalSettings {
+        cursor_blink: true,
+        cursor_blink_style: CursorBlinkStyle::StepBlink,
+        ..Default::default()
+    };
+
+    let pane_window = cx.open_window(size(px(640.0), px(320.0)), move |_win, cx| {
+        let mut pane = TerminalPaneView::new(
+            pid,
+            sid,
+            TerminalSize::new(80, 24),
+            Arc::clone(&theme),
+            settings,
+            true,
+            MotionPolicy::balanced(),
+            true,
+            true,
+            sink,
+            None,
+            cx,
+        );
+        pane.set_is_local(false);
+        pane.set_initial_connection_state(ConnectionState::Connecting, None, cx);
+        pane
+    });
+    cx.run_until_parked();
+
+    // 1. Initial Connecting -> Connected hides banner cleanly and enables cursor blink.
+    pane_window
+        .update(cx, |pane, _win, cx| {
+            assert!(pane.has_visible_connection_banner());
+            assert!(pane.blink_task.is_none());
+            assert!(pane.connection_banner_task.is_none());
+
+            pane.set_connection_state(ConnectionState::Connected, cx);
+            assert!(!pane.has_visible_connection_banner());
+            assert!(pane.blink_task.is_some());
+            assert!(pane.connection_banner_task.is_none());
+        })
+        .expect("connect update");
+    cx.run_until_parked();
+
+    // 2. Disconnection entering auto-reconnect pauses cursor blink, shows banner, arms timer.
+    pane_window
+        .update(cx, |pane, _win, cx| {
+            pane.set_connection_state(ConnectionState::Reconnecting { attempt: 2 }, cx);
+            pane.apply_reconnect_update(
+                &SessionReconnectUpdate::Reconnecting {
+                    attempt: 2,
+                    max_attempts: Some(5),
+                    next_retry_ms: 4_000,
+                    reason: Some("connection reset by peer".into()),
+                    can_cancel: true,
+                },
+                cx,
+            );
+            assert!(pane.has_visible_connection_banner());
+            assert!(pane.connection_banner.should_dim_pane());
+            assert!(
+                pane.blink_task.is_none(),
+                "cursor blink must stop while reconnecting"
+            );
+            assert!(
+                pane.connection_banner_task.is_some(),
+                "countdown timer must be armed while visible"
+            );
+
+            // Hiding tab drops timer cleanly; showing tab re-arms it.
+            pane.set_focus_and_visibility(false, false, cx);
+            assert!(
+                pane.connection_banner_task.is_none(),
+                "hidden pane must cancel countdown timer"
+            );
+            pane.set_focus_and_visibility(true, true, cx);
+            assert!(pane.connection_banner_task.is_some());
+
+            // Reconnect Now clears backoff countdown & drops countdown timer immediately.
+            pane.mark_reconnect_attempting_now(cx);
+            assert!(pane.connection_banner_task.is_none());
+        })
+        .expect("reconnecting update");
+    cx.run_until_parked();
+
+    // 3. Recovery shows brief Reconnected pill with TTL timer, removes dim, restores blink.
+    pane_window
+        .update(cx, |pane, _win, cx| {
+            pane.apply_reconnect_update(
+                &SessionReconnectUpdate::Reconnected {
+                    downtime_ms: 2_300,
+                    attempts: 2,
+                },
+                cx,
+            );
+            pane.set_connection_state(ConnectionState::Connected, cx);
+            assert!(pane.has_visible_connection_banner());
+            assert!(!pane.connection_banner.should_dim_pane());
+            assert!(pane.blink_task.is_some());
+            assert!(pane.connection_banner_task.is_some());
+        })
+        .expect("reconnected update");
+    cx.run_until_parked();
+
+    // 4. Failed + Dismiss hides overlay and drops any timers.
+    pane_window
+        .update(cx, |pane, _win, cx| {
+            pane.apply_reconnect_update(
+                &SessionReconnectUpdate::Failed {
+                    attempts: 5,
+                    max_attempts: Some(5),
+                    error: "network unreachable".into(),
+                },
+                cx,
+            );
+            pane.set_connection_state(
+                ConnectionState::Failed {
+                    error: "network unreachable".into(),
+                },
+                cx,
+            );
+            assert!(pane.has_visible_connection_banner());
+            assert!(pane.connection_banner.should_dim_pane());
+            assert!(pane.blink_task.is_none());
+            assert!(pane.connection_banner_task.is_none());
+
+            pane.dismiss_connection_banner(cx);
+            assert!(!pane.has_visible_connection_banner());
+            assert!(!pane.connection_banner.should_dim_pane());
+        })
+        .expect("failed and dismiss update");
+    cx.run_until_parked();
+}

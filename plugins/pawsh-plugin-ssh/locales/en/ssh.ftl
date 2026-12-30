@@ -431,6 +431,7 @@ ssh-status-reconnect = Reconnect
 ssh-status-reconnect_now = Now
 ssh-status-cancel = Cancel
 ssh-status-reconnecting_attempt = Reconnecting ({ $attempt })…
+ssh-status-reconnecting_attempt_max = Reconnecting ({ $attempt }/{ $max })…
 ssh-status-reconnected = Reconnected
 ssh-status-reconnect_cancelled = Reconnect cancelled
 ssh-status-reconnect_failed = Reconnect failed

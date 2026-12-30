@@ -17,6 +17,7 @@ use crate::state::SshInputFocus;
 use crate::state::SshUiMessage;
 use pawsh_core::ConnectionState;
 use pawsh_core::SessionId;
+use pawsh_core::SessionReconnectUpdate;
 use pawsh_plugin_api::HostAction;
 use pawsh_plugin_api::HostEvent;
 use pawsh_plugin_api::OverlayId;
@@ -285,6 +286,19 @@ impl SshUiPlugin {
     pub(crate) fn process_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
         match event {
             HostEvent::SessionTransportEvent(transport_event) => {
+                if let Some(reconn) = SessionReconnectUpdate::from_plugin_event(transport_event) {
+                    if let SessionReconnectUpdate::Reconnecting {
+                        max_attempts: Some(max),
+                        ..
+                    } = reconn
+                    {
+                        self.ui_state
+                            .reconnect_max_attempts
+                            .insert(transport_event.session_id, max);
+                        return vec![HostAction::NotifyPluginUi];
+                    }
+                    return Vec::new();
+                }
                 let Some(ssh_event) = SshPluginEvent::from_plugin_event(transport_event) else {
                     return Vec::new();
                 };
@@ -354,6 +368,18 @@ impl SshUiPlugin {
                         }
                     }
                     SshPluginEvent::ReconnectNotice(notice) => {
+                        if matches!(
+                            notice.state,
+                            pawsh_ssh::ReconnectNoticeState::Reconnected { .. }
+                        ) {
+                            self.ui_state
+                                .reconnected_notice_at
+                                .insert(notice.session_id, std::time::Instant::now());
+                        } else {
+                            self.ui_state
+                                .reconnected_notice_at
+                                .remove(&notice.session_id);
+                        }
                         self.ui_state
                             .reconnect_notices
                             .insert(notice.session_id, notice);
@@ -449,7 +475,22 @@ impl SshUiPlugin {
                             return vec![HostAction::NotifyPluginUi];
                         }
                     }
-                    ConnectionState::Connecting | ConnectionState::Authenticating => {}
+                    ConnectionState::Connecting | ConnectionState::Authenticating => {
+                        let cleared = self.ui_state.reconnect_notices.remove(session_id).is_some()
+                            | self
+                                .ui_state
+                                .reconnect_max_attempts
+                                .remove(session_id)
+                                .is_some()
+                            | self
+                                .ui_state
+                                .reconnected_notice_at
+                                .remove(session_id)
+                                .is_some();
+                        if cleared {
+                            return vec![HostAction::NotifyPluginUi];
+                        }
+                    }
                 }
                 Vec::new()
             }

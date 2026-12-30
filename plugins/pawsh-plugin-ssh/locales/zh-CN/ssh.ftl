@@ -406,6 +406,7 @@ ssh-status-reconnect = 重连
 ssh-status-reconnect_now = 立即重连
 ssh-status-cancel = 取消
 ssh-status-reconnecting_attempt = 正在重连 ({ $attempt })…
+ssh-status-reconnecting_attempt_max = 正在重连 ({ $attempt }/{ $max })…
 ssh-status-reconnected = 已重连
 ssh-status-reconnect_cancelled = 已取消重连
 ssh-status-reconnect_failed = 重连失败

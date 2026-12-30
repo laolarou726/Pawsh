@@ -5,14 +5,14 @@ use crate::i18n::StatusBarKey;
 #[cfg(target_os = "macos")]
 use gpui_kit::px;
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div,
 };
 use pawsh_core::{ConnectionState, I18nSnapshot, TerminalSize};
 use pawsh_plugin_api::{HostAction, TerminalProgressState, TerminalProgressUpdate};
 use pawsh_ui::components::{
-    Badge, ButtonVariant, Chip, ControlSize, Divider, Icon, IconButton, IconSource, ProgressBar,
-    StatusDot, Tone, TooltipView,
+    Badge, Button, ButtonVariant, Chip, ControlSize, Divider, Icon, IconButton, IconSource,
+    ProgressBar, StatusDot, Tone, TooltipView,
 };
 use pawsh_ui::motion::{MotionExt, MotionPolicy, TransitionPreset};
 use pawsh_ui::ui_rem;
@@ -20,6 +20,7 @@ use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, ComponentTheme, HostActionSink, I18nUiExt, ICON_SM,
     IconName, WorkspaceRenderView, status_dot_color, status_label_shared,
 };
+use std::rc::Rc;
 
 /// Formats the compact terminal dimensions segment (`·  149×38`).
 #[inline]
@@ -359,6 +360,42 @@ pub fn render_status_bar_with_progress(
                     .max_width(140.0),
                 ),
         );
+        // Surface a one-click reconnect/restart action for non-SSH sessions (SSH contributes its
+        // own Reconnect / Now / Cancel controls in `left_segments`).
+        if let Some(session) = view.active_session
+            && session.target.transport_id != "ssh"
+            && (connection_state.is_inactive() || connection_state.is_reconnecting())
+        {
+            let sid = session.id;
+            let reconnect_sink = Rc::clone(sink);
+            let label = if connection_state.is_reconnecting() {
+                view.msg(StatusBarKey::ActionReconnectNow)
+            } else if session.target.is_local() {
+                view.msg(StatusBarKey::ActionRestart)
+            } else {
+                view.msg(StatusBarKey::ActionReconnect)
+            };
+            left = left.child(
+                div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new(
+                            ("statusbar-reconnect-session", sid.as_u64()),
+                            label,
+                            components,
+                        )
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Xs)
+                        .icon(IconName::RefreshCw)
+                        .motion(policy)
+                        .on_click(move |window, cx| {
+                            cx.stop_propagation();
+                            reconnect_sink(HostAction::ReconnectSession(sid), window, cx);
+                        }),
+                    ),
+            );
+        }
     } else if !chrome.hide_status_detail
         && let Some(detail) = detail_text
     {

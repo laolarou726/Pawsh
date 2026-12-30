@@ -10,7 +10,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, canvas, div, px, rgba,
 };
 use pawsh_components::{ButtonVariant, Icon, IconButton, IconSource, TabPill, Tone, TooltipView};
-use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, PluginId, TabId};
+use pawsh_core::{LOCAL_TRANSPORT_ID, PluginId, TabId};
 use pawsh_motion::{
     MotionChannel, MotionTokens, SmoothScrollExt, SpringPreset, lerp_hsla, with_hover_motion,
     with_motion_value,
@@ -824,8 +824,10 @@ fn render_tab_pill(
         close_sink(HostAction::CloseTab(tab_id), window, cx);
     });
 
-    if is_remote || !matches!(tab.connection_state, ConnectionState::Connected) {
-        pill = pill.status_color(status_dot_color(&tab.connection_state, theme));
+    if is_remote || !tab.connection_state.is_connected() {
+        pill = pill
+            .status_color(status_dot_color(&tab.connection_state, theme))
+            .status_pulsing(tab.connection_state.is_connecting_or_reconnecting());
     }
 
     let badges = ui_extensions.render_tab_badges(tab, view);

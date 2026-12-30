@@ -1845,6 +1845,8 @@ pub struct SshUiState {
     /// queued security/auth prompts always replay entrance choreography cleanly.
     pub prompt_seq: u64,
     pub reconnect_notices: HashMap<SessionId, ReconnectNotice>,
+    pub reconnect_max_attempts: HashMap<SessionId, u32>,
+    pub reconnected_notice_at: HashMap<SessionId, std::time::Instant>,
     pub session_warnings: HashMap<SessionId, Vec<SshSessionWarning>>,
     /// Active SSH session IDs running with `legacy_compatibility == true` (for tab/sidebar/status badges).
     pub legacy_sessions: HashSet<SessionId>,
@@ -2118,6 +2120,8 @@ impl SshUiState {
         self.queued_host_keys.retain(|p| p.session_id != session_id);
         self.queued_auths.retain(|p| p.session_id != session_id);
         self.reconnect_notices.remove(&session_id);
+        self.reconnect_max_attempts.remove(&session_id);
+        self.reconnected_notice_at.remove(&session_id);
         self.session_warnings.remove(&session_id);
 
         let hk_changed = if self
@@ -2179,6 +2183,8 @@ impl SshUiState {
         self.queued_auths.clear();
         self.active_hardware_touch = None;
         self.reconnect_notices.clear();
+        self.reconnect_max_attempts.clear();
+        self.reconnected_notice_at.clear();
         self.session_warnings.clear();
         self.legacy_sessions.clear();
         self.key_manager.zeroize_secrets();

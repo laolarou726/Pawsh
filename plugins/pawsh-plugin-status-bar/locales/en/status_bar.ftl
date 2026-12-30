@@ -12,3 +12,6 @@ status_bar-progress-tooltip-error_unknown = Task error
 status_bar-progress-tooltip-indeterminate = Task running…
 status_bar-progress-tooltip-paused = Task paused ({ $pct }%)
 status_bar-progress-tooltip-paused_unknown = Task paused
+status_bar-action-reconnect = Reconnect
+status_bar-action-reconnect_now = Reconnect Now
+status_bar-action-restart = Restart

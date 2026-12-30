@@ -13,6 +13,7 @@ pub mod modes;
 pub mod paste_guard;
 pub mod prep;
 pub mod prompt_ticks;
+pub mod reconnect;
 pub mod timestamp_gutter;
 pub mod vector_glyphs;
 pub mod visual_bell;
@@ -51,13 +52,14 @@ use mouse::PendingClickCursorMove;
 use paste_guard::{PendingPastePrompt, is_protected_environment};
 use pawsh_config::{ClipboardReadPolicy, TerminalSettings};
 use pawsh_core::{
-    ClipboardLoadRequest, CursorBlinkStyle, EnvironmentVisualStyle, KeyCode, KeyEventKind,
-    KittyKeyboardFlags, Modifiers as TermModifiers, MouseButton as TermMouseButton, PaneId,
-    RgbColor, RowHighlighter, SessionId, SessionWatermark, TerminalInputEvent, TerminalModeFlags,
-    TerminalSize, TerminalSnapshot, f32_to_u16_clamped, f32_to_usize_clamped, global_i18n,
+    ClipboardLoadRequest, ConnectionState, CursorBlinkStyle, EnvironmentVisualStyle, KeyCode,
+    KeyEventKind, KittyKeyboardFlags, Modifiers as TermModifiers, MouseButton as TermMouseButton,
+    PaneId, RgbColor, RowHighlighter, SessionId, SessionReconnectUpdate, SessionWatermark,
+    TerminalInputEvent, TerminalModeFlags, TerminalSize, TerminalSnapshot, f32_to_u16_clamped,
+    f32_to_usize_clamped, global_i18n,
 };
 use pawsh_motion::{PresenceSlot, SmoothScrollAxis, SpringPreset, SpringValue};
-use pawsh_plugin_api::{HookFlags, SearchOverlayStore};
+use pawsh_plugin_api::{HookFlags, HostAction, SearchOverlayStore};
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_term::{HintSession, PromptSnapshot, ViModeState};
 use pawsh_ui::{HostActionSink, MotionPolicy, ResolvedTheme, WhenExt, rgb_to_hsla};
@@ -307,6 +309,11 @@ pub struct TerminalPaneView {
     history_host: String,
     active_ghost: Option<pawsh_core::GhostSuggestion>,
     last_ghost_key: Option<(u64, u64)>,
+
+    // Per-pane connection & auto-reconnect status overlay (0 timers when connected/idle)
+    connection_state: ConnectionState,
+    connection_banner: reconnect::PaneConnectionBannerState,
+    connection_banner_task: Option<Task<()>>,
 }
 
 impl TerminalPaneView {
@@ -441,6 +448,11 @@ impl TerminalPaneView {
             history_host: "local".to_string(),
             active_ghost: None,
             last_ghost_key: None,
+            connection_state: ConnectionState::Connected,
+            connection_banner: reconnect::PaneConnectionBannerState::from_initial_state(
+                &ConnectionState::Connected,
+            ),
+            connection_banner_task: None,
         };
         view.sync_blink_timer(cx);
         view
@@ -632,6 +644,136 @@ impl TerminalPaneView {
     /// Configures whether this pane targets a local PTY (`true`) or remote transport (`false`).
     pub fn set_is_local(&mut self, is_local: bool) {
         self.is_local = is_local;
+    }
+
+    /// Returns the pane's current transport [`ConnectionState`].
+    #[inline]
+    #[must_use]
+    pub fn connection_state(&self) -> &ConnectionState {
+        &self.connection_state
+    }
+
+    /// Returns `true` when this pane is currently visible in the active tab.
+    #[inline]
+    #[must_use]
+    pub const fn is_visible_pane(&self) -> bool {
+        self.is_visible
+    }
+
+    /// Returns `true` when the pane currently displays an active connection/reconnect overlay.
+    #[inline]
+    #[must_use]
+    pub const fn has_visible_connection_banner(&self) -> bool {
+        self.connection_banner.is_banner_visible()
+    }
+
+    /// Initializes the pane's connection and optional reconnect state on creation or adoption.
+    pub fn set_initial_connection_state(
+        &mut self,
+        state: ConnectionState,
+        reconnect_update: Option<&SessionReconnectUpdate>,
+        cx: &mut Context<Self>,
+    ) {
+        self.connection_banner = reconnect::PaneConnectionBannerState::from_initial_state(&state);
+        self.connection_state = state;
+        if let Some(update) = reconnect_update {
+            let _ = self
+                .connection_banner
+                .on_reconnect_update(update, Instant::now());
+        }
+        self.sync_blink_timer(cx);
+        self.sync_connection_banner_timer(cx);
+    }
+
+    /// Applies a transport [`ConnectionState`] transition to this pane's visual status overlay.
+    pub fn set_connection_state(&mut self, state: ConnectionState, cx: &mut Context<Self>) {
+        let state_changed = self.connection_state != state;
+        let banner_changed = self
+            .connection_banner
+            .on_connection_state(&state, Instant::now());
+        self.connection_state = state;
+        if state_changed || banner_changed {
+            self.sync_blink_timer(cx);
+            self.sync_connection_banner_timer(cx);
+            cx.notify();
+        }
+    }
+
+    /// Applies a structured transport-agnostic [`SessionReconnectUpdate`] (attempt/max, backoff
+    /// countdown, error reason, or recovery telemetry) to this pane's overlay.
+    pub fn apply_reconnect_update(
+        &mut self,
+        update: &SessionReconnectUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .connection_banner
+            .on_reconnect_update(update, Instant::now())
+        {
+            self.sync_connection_banner_timer(cx);
+            cx.notify();
+        }
+    }
+
+    /// Marks the pane as beginning an explicit user-triggered reconnect/restart.
+    pub fn on_manual_reconnect_started(
+        &mut self,
+        next_state: ConnectionState,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = self
+            .connection_banner
+            .on_manual_reconnect_started(&next_state, Instant::now());
+        self.connection_state = next_state;
+        self.sync_blink_timer(cx);
+        self.sync_connection_banner_timer(cx);
+        cx.notify();
+    }
+
+    /// Optimistically clears an active backoff countdown when the user clicks "Reconnect Now".
+    pub fn mark_reconnect_attempting_now(&mut self, cx: &mut Context<Self>) {
+        if self.connection_banner.mark_attempting_now() {
+            self.sync_connection_banner_timer(cx);
+            cx.notify();
+        }
+    }
+
+    /// Dismisses a dismissible connection banner (`Disconnected`, `Failed`, or `Reconnected`).
+    pub fn dismiss_connection_banner(&mut self, cx: &mut Context<Self>) {
+        if self.connection_banner.dismiss() {
+            self.sync_connection_banner_timer(cx);
+            cx.notify();
+        }
+    }
+
+    /// Schedules a single one-shot timer for active backoff countdowns or `"Reconnected"` TTL
+    /// expiry ONLY while visible and window-active (zero idle wakeups otherwise).
+    fn sync_connection_banner_timer(&mut self, cx: &mut Context<Self>) {
+        if !self.is_visible || !self.window_active {
+            self.connection_banner_task = None;
+            return;
+        }
+        let now = Instant::now();
+        if self.connection_banner.expire_elapsed(now) {
+            cx.notify();
+        }
+        let Some(delay) = self.connection_banner.next_timer_delay(now) else {
+            self.connection_banner_task = None;
+            return;
+        };
+        let sleep_dur = delay.max(Duration::from_millis(50));
+        self.connection_banner_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(sleep_dur).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.connection_banner_task = None;
+                let now = Instant::now();
+                let changed = pane.connection_banner.on_timer_tick(now);
+                pane.sync_connection_banner_timer(cx);
+                if changed {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Registers a callback fired when external files drag over / leave a non-local pane.
@@ -1042,6 +1184,7 @@ impl TerminalPaneView {
         self.dirty_pump_task = Some(task);
         self.sync_blink_timer(cx);
         self.sync_kitty_animation_timer(self.reduce_motion, cx);
+        self.sync_connection_banner_timer(cx);
         cx.notify();
     }
 
@@ -1201,6 +1344,7 @@ impl TerminalPaneView {
             }
             self.sync_blink_timer(cx);
             self.sync_kitty_animation_timer(self.reduce_motion, cx);
+            self.sync_connection_banner_timer(cx);
             if became_visible {
                 self.sync_workbench_overlays_if_changed(cx);
             }
@@ -1230,6 +1374,7 @@ impl TerminalPaneView {
         }
         self.sync_blink_timer(cx);
         self.sync_kitty_animation_timer(self.reduce_motion, cx);
+        self.sync_connection_banner_timer(cx);
         cx.notify();
     }
 
@@ -1791,6 +1936,7 @@ impl TerminalPaneView {
         self.is_focused
             && self.is_visible
             && self.window_active
+            && self.connection_state.is_connected()
             && !reduce_motion
             && !self.motion.effective_reduced_motion
             && self.snapshot.display_offset == 0
@@ -2315,7 +2461,7 @@ impl Render for TerminalPaneView {
             Rc::clone(&self.cache),
             Rc::clone(&self.bounds_cell),
         )
-        .focused(self.is_focused)
+        .focused(self.is_focused && self.connection_state.is_connected())
         .minimum_contrast(self.terminal_settings.effective_minimum_contrast())
         .experimental_bidi(self.terminal_settings.experimental_bidi)
         .show_line_timestamps(self.terminal_settings.show_line_timestamps)
@@ -2508,6 +2654,12 @@ impl Render for TerminalPaneView {
             )
             .child(canvas);
 
+        if let Some(veil) =
+            reconnect::render_pane_dim_veil(self.pane_id, &self.connection_banner, &self.theme)
+        {
+            root = root.child(veil);
+        }
+
         if let Some(session) = &self.hint_session {
             root = root.child(self.render_hints_overlay(session, scroll_offset_y, cx));
         } else if let Some(vi_state) = &self.vi_state
@@ -2520,6 +2672,46 @@ impl Render for TerminalPaneView {
 
         if let Some(msg) = &self.pane_feedback_banner {
             root = root.child(self.render_feedback_banner(msg.clone()));
+        }
+
+        if self.connection_banner.is_banner_visible() {
+            let i18n = global_i18n().snapshot();
+            let weak_retry = cx.weak_entity();
+            let retry_sink = Rc::clone(&self.action_sink);
+            let retry_sid = self.session_id;
+            let cancel_sink = Rc::clone(&self.action_sink);
+            let cancel_sid = self.session_id;
+            let weak_dismiss = cx.weak_entity();
+            let callbacks = reconnect::PaneConnectionBannerCallbacks {
+                reconnect_now: Rc::new(move |window, cx| {
+                    let _ = weak_retry.update(cx, Self::mark_reconnect_attempting_now);
+                    retry_sink(HostAction::ReconnectSession(retry_sid), window, cx);
+                }),
+                cancel_reconnect: Rc::new(move |window, cx| {
+                    cancel_sink(
+                        reconnect::cancel_reconnect_host_action(cancel_sid),
+                        window,
+                        cx,
+                    );
+                }),
+                dismiss: Rc::new(move |_window, cx| {
+                    let _ = weak_dismiss.update(cx, Self::dismiss_connection_banner);
+                }),
+            };
+            if let Some(banner) = reconnect::render_pane_connection_banner(
+                self.pane_id,
+                self.session_id,
+                self.is_local,
+                &self.connection_banner,
+                Instant::now(),
+                self.custom_scrollbar_inset_px,
+                &self.theme,
+                self.motion,
+                &i18n,
+                callbacks,
+            ) {
+                root = root.child(banner);
+            }
         }
 
         if !self.pending_clipboard_loads.is_empty() {

@@ -31,7 +31,7 @@ use pawsh_ui::motion::{
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ActiveSessionSummary, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
-    TabSummary, WorkspaceRenderView, status_dot_color,
+    TabSummary, WorkspaceRenderView, status_dot_color, status_label_shared,
 };
 
 /// Active drag state for a 1px split divider inside a specific tab and binary tree path.
@@ -652,6 +652,20 @@ fn render_pane_header(
         IconSource::from(IconName::Terminal)
     };
     let title_text = meta.title.clone();
+    let conn_badge = (!meta.connection_state.is_connected()).then(|| {
+        let tone = match meta.connection_state {
+            ConnectionState::Connecting
+            | ConnectionState::Authenticating
+            | ConnectionState::Reconnecting { .. } => Tone::Warning,
+            ConnectionState::Failed { .. } | ConnectionState::Disconnected { reason: Some(_) } => {
+                Tone::Danger
+            }
+            ConnectionState::Connected | ConnectionState::Disconnected { reason: None } => {
+                Tone::Neutral
+            }
+        };
+        (status_label_shared(&meta.connection_state, view.i18n), tone)
+    });
     let zoomed_label = is_zoomed.then(|| view.msg(SplitPanesKey::Zoomed));
 
     let mut controls = div()
@@ -798,6 +812,15 @@ fn render_pane_header(
                         .truncate()
                         .child(title_text),
                 );
+
+            if let Some((status_text, status_tone)) = conn_badge {
+                left = left.child(
+                    Badge::new(status_text, &components)
+                        .tone(status_tone)
+                        .size(ControlSize::Xs)
+                        .max_width(130.0),
+                );
+            }
 
             if let Some(label) = zoomed_label {
                 left = left.child(

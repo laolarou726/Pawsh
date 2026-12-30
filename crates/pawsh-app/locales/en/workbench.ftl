@@ -372,3 +372,25 @@ core-settings_bundle-import-failed = Failed to import settings: { $error }
 core-settings_bundle-reset-success_with_backup = All settings reset to defaults · Backup saved to { $backup }
 core-settings_bundle-reset-success = All settings reset to defaults
 core-settings_bundle-reset-failed = Failed to reset settings: { $error }
+
+# Terminal pane connection & auto-reconnect status overlay
+core-pane-conn-connecting = Connecting…
+core-pane-conn-authenticating = Authenticating…
+core-pane-conn-reconnecting = Reconnecting…
+core-pane-conn-reconnecting_attempt = Connection lost — Reconnecting (attempt { $attempt })…
+core-pane-conn-reconnecting_attempt_max = Connection lost — Reconnecting (attempt { $attempt }/{ $max })…
+core-pane-conn-reconnecting_attempt_in = Connection lost — Reconnecting (attempt { $attempt } in { $secs }s)…
+core-pane-conn-reconnecting_attempt_max_in = Connection lost — Reconnecting (attempt { $attempt }/{ $max } in { $secs }s)…
+core-pane-conn-disconnected = Session disconnected
+core-pane-conn-exited = Session exited
+core-pane-conn-cancelled = Auto-reconnect cancelled
+core-pane-conn-failed = Connection failed
+core-pane-conn-reconnect_failed_attempts = Reconnect failed (after { $attempts } attempts)
+core-pane-conn-reconnect_failed_attempts_max = Reconnect failed (after { $attempts }/{ $max } attempts)
+core-pane-conn-reconnected = Reconnected
+core-pane-conn-reconnected_after = Reconnected (after { $secs }s)
+core-pane-conn-reconnect_now = Reconnect Now
+core-pane-conn-reconnect = Reconnect
+core-pane-conn-restart = Restart
+core-pane-conn-cancel = Cancel
+core-pane-conn-dismiss = Dismiss

@@ -6,7 +6,8 @@ use super::{PawshWorkbench, a11y, backdrop_blur, window_modes};
 use gpui_kit::{ClipboardItem, Context, Window};
 use pawsh_core::{
     ConnectionState, NotificationProtocol, Osc133Marker, SessionControlEvent, SessionId,
-    TerminalNotificationUrgency, TerminalProgressState as CoreProgressState, TerminalProtocolEvent,
+    SessionReconnectUpdate, TerminalNotificationUrgency,
+    TerminalProgressState as CoreProgressState, TerminalProtocolEvent,
 };
 use pawsh_plugin_api::{
     HookFlags, HostAction, HostEvent, NotificationUrgency, SessionCwdUpdate,
@@ -96,6 +97,7 @@ impl PawshWorkbench {
         let mut hub_dirty = false;
         let mut title_dirty = false;
         let mut follow = VecDeque::new();
+        let mut reconnect_updated_sessions: Vec<SessionId> = Vec::new();
 
         for (session_id, ev) in batch {
             match ev {
@@ -160,6 +162,14 @@ impl PawshWorkbench {
                             }
                         }
                         meta.connection_state = new_state.clone();
+                        if matches!(
+                            new_state,
+                            ConnectionState::Connecting
+                                | ConnectionState::Authenticating
+                                | ConnectionState::Connected
+                        ) {
+                            meta.reconnect_status = None;
+                        }
                         if matches!(new_state, ConnectionState::Connected)
                             && meta.target.is_local()
                             && !meta.has_osc133
@@ -186,6 +196,9 @@ impl PawshWorkbench {
                         && self.clear_session_progress(session_id, &mut follow, window, cx)
                     {
                         needs_notify = true;
+                    }
+                    if let Some(pane) = self.find_pane_entity_by_session(session_id) {
+                        pane.update(cx, |p, cx| p.set_connection_state(new_state.clone(), cx));
                     }
                     for desktop in self.sessions.desktop_pane_views.values() {
                         if desktop.read(cx).session_id == session_id {
@@ -449,7 +462,22 @@ impl PawshWorkbench {
                     }
                 }
                 SessionControlEvent::Notice(notice) => {
-                    self.show_session_notice(session_id, notice, cx);
+                    let is_visible_pane_showing_reconnect = self
+                        .find_pane_entity_by_session(session_id)
+                        .is_some_and(|pane| {
+                            let p = pane.read(cx);
+                            p.is_visible_pane() && p.has_visible_connection_banner()
+                        });
+                    let is_reconnect_notice = reconnect_updated_sessions.contains(&session_id)
+                        || (notice.transient_ms == 0
+                            && self
+                                .state
+                                .sessions
+                                .get(&session_id)
+                                .is_some_and(|m| m.connection_state.is_reconnecting()));
+                    if !(is_visible_pane_showing_reconnect && is_reconnect_notice) {
+                        self.show_session_notice(session_id, notice, cx);
+                    }
                     needs_notify = true;
                 }
                 SessionControlEvent::Bell => {
@@ -594,7 +622,29 @@ impl PawshWorkbench {
                             }
                         }
                         None => {
-                            if let Some(xfer_ev) =
+                            if let Some(reconn) =
+                                SessionReconnectUpdate::from_plugin_event(&plugin_ev)
+                            {
+                                if !reconnect_updated_sessions.contains(&session_id) {
+                                    reconnect_updated_sessions.push(session_id);
+                                }
+                                if let Some(meta) = self.state.sessions.get_mut(&session_id) {
+                                    meta.reconnect_status = Some(reconn.clone());
+                                }
+                                if let Some(pane) = self.find_pane_entity_by_session(session_id) {
+                                    pane.update(cx, |p, cx| {
+                                        p.apply_reconnect_update(&reconn, cx);
+                                    });
+                                }
+                                self.broadcast_host_event(
+                                    &HostEvent::SessionTransportEvent(plugin_ev),
+                                    &mut follow,
+                                    window,
+                                    cx,
+                                );
+                                hub_dirty = true;
+                                self.bump_plugin_window_revision();
+                            } else if let Some(xfer_ev) =
                                 pawsh_term::transfer::TerminalTransferEvent::from_plugin_event(
                                     &plugin_ev,
                                 )
@@ -688,6 +738,9 @@ impl PawshWorkbench {
                     if self.clear_session_progress(session_id, &mut follow, window, cx) {
                         needs_notify = true;
                     }
+                    if let Some(pane) = self.find_pane_entity_by_session(session_id) {
+                        pane.update(cx, |p, cx| p.set_connection_state(next.clone(), cx));
+                    }
                     for desktop in self.sessions.desktop_pane_views.values() {
                         if desktop.read(cx).session_id == session_id {
                             desktop.update(cx, |p, cx| p.set_connection_state(next.clone(), cx));
@@ -720,10 +773,13 @@ impl PawshWorkbench {
                         hub_dirty = true;
                         self.bump_plugin_window_revision();
                     }
-                    if entered_failed
-                        && self.clear_session_progress(session_id, &mut follow, window, cx)
-                    {
-                        needs_notify = true;
+                    if entered_failed {
+                        if self.clear_session_progress(session_id, &mut follow, window, cx) {
+                            needs_notify = true;
+                        }
+                        if let Some(pane) = self.find_pane_entity_by_session(session_id) {
+                            pane.update(cx, |p, cx| p.set_connection_state(next.clone(), cx));
+                        }
                     }
                     for desktop in self.sessions.desktop_pane_views.values() {
                         if desktop.read(cx).session_id == session_id {

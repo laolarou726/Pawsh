@@ -13,6 +13,7 @@ use crate::a11y::{
 };
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::{Icon, IconSource, render_svg_icon};
+use crate::surface::StatusDot;
 use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, WhenExt, composite_hsla_over, element_group_name,
     ensure_readable_fg, hover_motion_is_animated, resolve_motion, ui_rem,
@@ -231,6 +232,7 @@ pub struct TabPill {
     active: bool,
     icon: Option<IconSource>,
     status_color: Option<Hsla>,
+    status_pulsing: bool,
     badge: Option<AnyElement>,
     close_icon: Option<IconSource>,
     close_tooltip: Option<(SharedString, Option<SharedString>)>,
@@ -260,6 +262,7 @@ impl TabPill {
             active,
             icon: None,
             status_color: None,
+            status_pulsing: false,
             badge: None,
             close_icon: None,
             close_tooltip: None,
@@ -284,6 +287,12 @@ impl TabPill {
 
     pub fn status_color(mut self, color: Hsla) -> Self {
         self.status_color = Some(color);
+        self
+    }
+
+    /// Gently pulses the status dot (e.g. while a remote session is connecting or reconnecting).
+    pub fn status_pulsing(mut self, pulsing: bool) -> Self {
+        self.status_pulsing = pulsing;
         self
     }
 
@@ -407,6 +416,7 @@ impl RenderOnce for TabPill {
         let title = self.title;
         let icon = self.icon;
         let status_color = self.status_color;
+        let status_pulsing = self.status_pulsing;
         let badge = self.badge;
         let close_icon = self.close_icon;
         let close_tooltip = self.close_tooltip;
@@ -429,6 +439,7 @@ impl RenderOnce for TabPill {
         let colors = resolve_tab_pill_colors(&theme);
         let target = if active { 1.0 } else { 0.0 };
         let enter_id = self.id.clone();
+        let dot_pulse_id = element_group_name("tab-dot", &self.id);
         let close_btn_id = element_group_name("tab-close", &self.id);
 
         let body = with_motion_value(
@@ -560,12 +571,10 @@ impl RenderOnce for TabPill {
 
                     if let Some(dot_color) = status_color {
                         el = el.child(
-                            div()
-                                .w(ui_rem(6.0))
-                                .h(ui_rem(6.0))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .bg(dot_color),
+                            StatusDot::new(dot_color)
+                                .size(6.0)
+                                .pulsing(dot_pulse_id.clone(), status_pulsing)
+                                .motion(policy),
                         );
                     }
 

@@ -281,7 +281,12 @@ impl SshUiPlugin {
                     actively_reconnecting = true;
                     let now_sink = Rc::clone(sink);
                     let cancel_sink = Rc::clone(sink);
-                    let label = view.fmt(SshKey::status_reconnecting_attempt(*attempt));
+                    let label =
+                        if let Some(&max) = self.ui_state.reconnect_max_attempts.get(&session_id) {
+                            view.fmt(SshKey::status_reconnecting_attempt_max(*attempt, max))
+                        } else {
+                            view.fmt(SshKey::status_reconnecting_attempt(*attempt))
+                        };
 
                     segments.push(
                         div()
@@ -381,27 +386,35 @@ impl SshUiPlugin {
                     );
                 }
                 ReconnectNoticeState::Reconnected { .. } => {
-                    let dismiss_sink = Rc::clone(sink);
-                    segments.push(
-                        Chip::new(
-                            "ssh-statusbar-reconnected-pill",
-                            view.msg(SshKey::StatusReconnected),
-                            ct,
-                        )
-                        .tone(Tone::Success)
-                        .active(true)
-                        .size(ControlSize::Xs)
-                        .icon(IconName::Check)
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            dismiss_sink(
-                                ACTIONS.message(SshUiMessage::DismissReconnectNotice(session_id)),
-                                window,
-                                cx,
-                            );
-                        })
-                        .into_any_element(),
-                    );
+                    let still_fresh = self
+                        .ui_state
+                        .reconnected_notice_at
+                        .get(&session_id)
+                        .is_none_or(|ts| ts.elapsed() < std::time::Duration::from_secs(4));
+                    if still_fresh {
+                        let dismiss_sink = Rc::clone(sink);
+                        segments.push(
+                            Chip::new(
+                                "ssh-statusbar-reconnected-pill",
+                                view.msg(SshKey::StatusReconnected),
+                                ct,
+                            )
+                            .tone(Tone::Success)
+                            .active(true)
+                            .size(ControlSize::Xs)
+                            .icon(IconName::Check)
+                            .motion(motion)
+                            .on_click(move |window, cx| {
+                                dismiss_sink(
+                                    ACTIONS
+                                        .message(SshUiMessage::DismissReconnectNotice(session_id)),
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .into_any_element(),
+                        );
+                    }
                 }
                 ReconnectNoticeState::Cancelled => {
                     let dismiss_sink = Rc::clone(sink);

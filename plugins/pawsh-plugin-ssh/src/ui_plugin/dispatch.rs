@@ -659,6 +659,8 @@ impl SshUiPlugin {
             }
             SshUiMessage::DismissReconnectNotice(session_id) => {
                 self.ui_state.reconnect_notices.remove(&session_id);
+                self.ui_state.reconnect_max_attempts.remove(&session_id);
+                self.ui_state.reconnected_notice_at.remove(&session_id);
                 vec![HostAction::NotifyPluginUi]
             }
             SshUiMessage::DismissSessionWarnings(session_id) => {

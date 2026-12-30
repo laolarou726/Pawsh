@@ -60,8 +60,12 @@ pub(super) fn render_plugin_tab_row(
     let tab_id = tab.id;
     let tab_key = tab_id.as_u64();
     let grp = SharedString::from(format!("ssh-ptab-g-{tab_key:x}"));
-    let dot = resolve_color_tag(tab.color_tag.as_deref(), theme)
-        .unwrap_or_else(|| status_dot_color(&tab.connection_state, theme));
+    let dot = if tab.connection_state.is_connected() {
+        resolve_color_tag(tab.color_tag.as_deref(), theme)
+            .unwrap_or_else(|| status_dot_color(&tab.connection_state, theme))
+    } else {
+        status_dot_color(&tab.connection_state, theme)
+    };
 
     let select_sink = Rc::clone(sink);
     let close_sink = Rc::clone(sink);
@@ -299,7 +303,11 @@ pub(super) fn render_active_session_row(
             .and_then(|t| t.color_tag.as_deref())
             .and_then(|tag| resolve_color_tag(Some(tag), theme))
     };
-    let dot = custom_color.unwrap_or_else(|| status_dot_color(&item.connection_state, theme));
+    let dot = if item.connection_state.is_connected() {
+        custom_color.unwrap_or_else(|| status_dot_color(&item.connection_state, theme))
+    } else {
+        status_dot_color(&item.connection_state, theme)
+    };
 
     let tab_id = item.tab_id;
     let pane_id = item.pane_id;

@@ -412,6 +412,7 @@ define_catalog! {
         StatusReconnectNow => "status.reconnect_now",
         StatusCancel => "status.cancel",
         StatusReconnectingAttempt => "status.reconnecting_attempt" (fn status_reconnecting_attempt(attempt)),
+        StatusReconnectingAttemptMax => "status.reconnecting_attempt_max" (fn status_reconnecting_attempt_max(attempt, max)),
         StatusReconnected => "status.reconnected",
         StatusReconnectCancelled => "status.reconnect_cancelled",
         StatusReconnectFailed => "status.reconnect_failed",

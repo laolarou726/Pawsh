@@ -31,9 +31,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pawsh_core::{
-    CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,
-    DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId, SessionTarget,
-    SessionTransport, TerminalSize, TransportControl, TransportError, TransportStreams,
+    CONTROL_CANCEL_RECONNECT, CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT,
+    CONTROL_SYSTEM_WAKE, ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent,
+    SessionId, SessionTarget, SessionTransport, TerminalSize, TransportControl, TransportError,
+    TransportStreams,
 };
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -449,6 +450,9 @@ impl SessionTransport for SshTransport {
             }
             CONTROL_SILENT_RECONNECT => {
                 return self.send_command(TransportCommand::ReconnectNow);
+            }
+            CONTROL_CANCEL_RECONNECT => {
+                return self.send_command(TransportCommand::CancelReconnect);
             }
             _ => {}
         }

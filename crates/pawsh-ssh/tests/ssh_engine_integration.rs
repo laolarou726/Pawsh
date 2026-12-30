@@ -10,8 +10,8 @@
 
 use parking_lot::Mutex;
 use pawsh_core::{
-    CONTROL_SYSTEM_WAKE, ConnectionState, SessionControlEvent, SessionId, SessionTransport,
-    TerminalSize, TransportControl,
+    CONTROL_CANCEL_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState, SessionControlEvent, SessionId,
+    SessionReconnectUpdate, SessionTransport, TerminalSize, TransportControl,
 };
 use pawsh_ssh::sftp::protocol::{
     EXT_POSIX_RENAME, FileAttributes, PacketReader, PacketWriter, SSH_FX_EOF, SSH_FX_NO_SUCH_FILE,
@@ -1212,6 +1212,8 @@ mod tests {
 
         let mut saw_first_connected = false;
         let mut saw_reconnecting = false;
+        let mut saw_reconnecting_update = false;
+        let mut saw_reconnected_update = false;
         let mut saw_reconnected_notice = false;
         let mut saw_core_notice = false;
         let mut saw_second_connected = false;
@@ -1244,6 +1246,26 @@ mod tests {
                             saw_core_notice = true;
                         }
                         SessionControlEvent::PluginEvent(pe) => {
+                            if let Some(upd) = SessionReconnectUpdate::from_plugin_event(&pe) {
+                                match upd {
+                                    SessionReconnectUpdate::Reconnecting {
+                                        attempt,
+                                        max_attempts,
+                                        can_cancel,
+                                        ..
+                                    } => {
+                                        assert!(attempt >= 1);
+                                        assert_eq!(max_attempts, Some(5));
+                                        assert!(can_cancel);
+                                        saw_reconnecting_update = true;
+                                    }
+                                    SessionReconnectUpdate::Reconnected { attempts, .. } => {
+                                        assert!(attempts >= 1);
+                                        saw_reconnected_update = true;
+                                    }
+                                    _ => {}
+                                }
+                            }
                             if let Some(SshPluginEvent::ReconnectNotice(n)) = SshPluginEvent::from_plugin_event(&pe)
                                 && matches!(n.state, ReconnectNoticeState::Reconnected { .. })
                             {
@@ -1265,7 +1287,12 @@ mod tests {
         }
 
         assert!(
-            saw_first_connected && saw_reconnecting && saw_reconnected_notice && saw_core_notice
+            saw_first_connected
+                && saw_reconnecting
+                && saw_reconnecting_update
+                && saw_reconnected_update
+                && saw_reconnected_notice
+                && saw_core_notice
         );
         assert_eq!(transport.live_session().unwrap().epoch(), 2);
         assert_eq!(registry.get(sid).unwrap().epoch(), 2);
@@ -1295,6 +1322,183 @@ mod tests {
             "registry must unregister on close"
         );
         srv_handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reconnect_cancel_control_aborts_backoff_and_emits_cancelled_disconnected() {
+        let dir = temp_dir("reconnect-cancel");
+        let srv_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+
+        let mut mock_srv = FullMockServer::password("reconn-pw");
+        mock_srv.drop_first_shell_after_ms = Some(120);
+        let (port, srv_handle) = spawn_server(srv_key.clone(), mock_srv).await;
+
+        let kh = build_trusted_store(&dir, &[(port, srv_key.public_key())]);
+        let cred_store = store_with_passwords(&[(port, "tester", "reconn-pw")]);
+        let sid = SessionId::new();
+
+        let mut profile = SshProfile::new("cancel-host", "127.0.0.1", "tester");
+        profile.port = port;
+        profile.auth = SshAuthMethod::Password;
+
+        let mut transport = SshTransport::with_known_hosts(sid, profile, kh)
+            .with_credential_store(cred_store)
+            .with_reconnect_policy(ReconnectPolicy {
+                enabled: true,
+                max_attempts: 5,
+                initial_backoff_ms: 10_000,
+                max_backoff_ms: 10_000,
+                probe_timeout_ms: 500,
+                reconnect_on_wake: false,
+                reconnect_on_network_change: false,
+            });
+
+        let mut streams = transport.start(TerminalSize::new(80, 24)).await.unwrap();
+
+        // Wait for initial Connected, then stop the server so reconnect attempt 1 fails and
+        // attempt 2 enters the 10s backoff window.
+        let mut connected = false;
+        let mut sent_cancel = false;
+        let mut saw_cancelled_update = false;
+        let mut saw_disconnected = false;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while !saw_disconnected {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !rem.is_zero(),
+                "timed out waiting for cancel reconnect (connected={connected}, sent_cancel={sent_cancel}, cancelled_upd={saw_cancelled_update})"
+            );
+            let Some(ev) = tokio::time::timeout(rem, streams.control_rx.recv())
+                .await
+                .expect("ctrl timeout")
+            else {
+                break;
+            };
+            match ev {
+                SessionControlEvent::StateChanged(ConnectionState::Connected) if !connected => {
+                    connected = true;
+                    srv_handle.abort();
+                }
+                SessionControlEvent::PluginEvent(pe) => {
+                    if let Some(upd) = SessionReconnectUpdate::from_plugin_event(&pe) {
+                        match upd {
+                            SessionReconnectUpdate::Reconnecting {
+                                attempt,
+                                next_retry_ms,
+                                can_cancel,
+                                ..
+                            } if attempt >= 2 && next_retry_ms > 0 && !sent_cancel => {
+                                assert!(can_cancel);
+                                transport
+                                    .send_control(TransportControl::new(
+                                        CONTROL_CANCEL_RECONNECT,
+                                        (),
+                                    ))
+                                    .unwrap();
+                                sent_cancel = true;
+                            }
+                            SessionReconnectUpdate::Cancelled => {
+                                saw_cancelled_update = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Disconnected { .. }) => {
+                    saw_disconnected = true;
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("cancelled reconnect must emit Disconnected, not Failed({error})");
+                }
+                _ => {}
+            }
+        }
+
+        assert!(connected && sent_cancel && saw_cancelled_update && saw_disconnected);
+        transport.close().await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reconnect_exhausted_emits_failed_update_and_failed_state() {
+        let dir = temp_dir("reconnect-exhausted");
+        let srv_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+
+        let mut mock_srv = FullMockServer::password("reconn-pw");
+        mock_srv.drop_first_shell_after_ms = Some(120);
+        let (port, srv_handle) = spawn_server(srv_key.clone(), mock_srv).await;
+
+        let kh = build_trusted_store(&dir, &[(port, srv_key.public_key())]);
+        let cred_store = store_with_passwords(&[(port, "tester", "reconn-pw")]);
+        let sid = SessionId::new();
+
+        let mut profile = SshProfile::new("exhaust-host", "127.0.0.1", "tester");
+        profile.port = port;
+        profile.auth = SshAuthMethod::Password;
+
+        let mut transport = SshTransport::with_known_hosts(sid, profile, kh)
+            .with_credential_store(cred_store)
+            .with_reconnect_policy(ReconnectPolicy {
+                enabled: true,
+                max_attempts: 2,
+                initial_backoff_ms: 25,
+                max_backoff_ms: 50,
+                probe_timeout_ms: 500,
+                reconnect_on_wake: false,
+                reconnect_on_network_change: false,
+            });
+
+        let mut streams = transport.start(TerminalSize::new(80, 24)).await.unwrap();
+
+        let mut connected = false;
+        let mut saw_failed_update = false;
+        let mut saw_failed_state = false;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while !saw_failed_state {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !rem.is_zero(),
+                "timed out waiting for reconnect exhaustion (connected={connected}, failed_upd={saw_failed_update})"
+            );
+            let Some(ev) = tokio::time::timeout(rem, streams.control_rx.recv())
+                .await
+                .expect("ctrl timeout")
+            else {
+                break;
+            };
+            match ev {
+                SessionControlEvent::StateChanged(ConnectionState::Connected) if !connected => {
+                    connected = true;
+                    srv_handle.abort();
+                }
+                SessionControlEvent::PluginEvent(pe) => {
+                    if let Some(SessionReconnectUpdate::Failed {
+                        attempts,
+                        max_attempts,
+                        error,
+                    }) = SessionReconnectUpdate::from_plugin_event(&pe)
+                    {
+                        assert_eq!(attempts, 2);
+                        assert_eq!(max_attempts, Some(2));
+                        assert_ne!(error, "");
+                        saw_failed_update = true;
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    assert_ne!(error, "");
+                    saw_failed_state = true;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(connected && saw_failed_update && saw_failed_state);
+        transport.close().await.unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

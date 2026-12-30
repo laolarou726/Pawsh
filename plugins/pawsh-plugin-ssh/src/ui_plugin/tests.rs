@@ -417,6 +417,20 @@ fn hardware_key_touch_and_reconnect_notice_lifecycle() {
     );
     assert_eq!(ui.ui_state().reconnect_notices.get(&sid), Some(&notice));
 
+    // Structured SessionReconnectUpdate records max_attempts for status-bar attempt N/M label.
+    let reconn_ev = HostEvent::SessionTransportEvent(
+        pawsh_core::SessionReconnectUpdate::Reconnecting {
+            attempt: 2,
+            max_attempts: Some(10),
+            next_retry_ms: 1_000,
+            reason: Some("network changed".into()),
+            can_cancel: true,
+        }
+        .into_plugin_event(SSH_TRANSPORT_ID, sid),
+    );
+    let _ = ui.process_host_event(&reconn_ev);
+    assert_eq!(ui.ui_state().reconnect_max_attempts.get(&sid), Some(&10));
+
     let now_actions = ui.handle_ssh_message(SshUiMessage::TriggerReconnectNow(sid));
     assert!(matches!(
         now_actions.first(),
@@ -435,7 +449,22 @@ fn hardware_key_touch_and_reconnect_notice_lifecycle() {
                     == Some(SshTransportControl::CancelReconnect)
     ));
 
-    // 4. SessionClosed clears notice cleanly
+    // Starting a manual reconnect (Connecting) clears stale reconnect notices & max_attempts.
+    let connecting_actions = ui.process_host_event(&HostEvent::SessionStateChanged {
+        session_id: sid,
+        state: ConnectionState::Connecting,
+    });
+    assert!(
+        connecting_actions
+            .iter()
+            .any(|a| matches!(a, HostAction::NotifyPluginUi))
+    );
+    assert!(!ui.ui_state().reconnect_notices.contains_key(&sid));
+    assert!(!ui.ui_state().reconnect_max_attempts.contains_key(&sid));
+
+    // Re-insert notice and verify SessionClosed clears notice cleanly
+    let _ = ui.process_host_event(&notice_ev);
+    assert!(ui.ui_state().reconnect_notices.contains_key(&sid));
     let close_actions = ui.process_host_event(&HostEvent::SessionClosed { session_id: sid });
     assert!(
         close_actions

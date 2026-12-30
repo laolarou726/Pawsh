@@ -153,6 +153,12 @@ pub const CONTROL_NETWORK_CHANGED: &str = "core.network_changed";
 /// Standard [`TransportControl::kind`] requesting a transport perform an in-place silent reconnect.
 pub const CONTROL_SILENT_RECONNECT: &str = "core.silent_reconnect";
 
+/// Standard [`TransportControl::kind`] requesting a transport cancel an active auto-reconnect loop.
+pub const CONTROL_CANCEL_RECONNECT: &str = "core.cancel_reconnect";
+
+/// Standard [`TransportPluginEvent::kind`] for transport-agnostic auto-reconnect status updates.
+pub const SESSION_EVENT_RECONNECT: &str = "core.reconnect_update";
+
 /// Source identifier used for [`TransportPluginEvent`]s emitted by the terminal emulation engine.
 pub const TERMINAL_EVENT_SOURCE_ID: &str = "terminal";
 
@@ -422,6 +428,99 @@ pub enum ConnectionState {
     Reconnecting { attempt: u32 },
     Disconnected { reason: Option<String> },
     Failed { error: String },
+}
+
+impl ConnectionState {
+    /// Returns `true` when the session is actively connected and ready for I/O.
+    #[inline]
+    #[must_use]
+    pub const fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected)
+    }
+
+    /// Returns `true` when the session is actively auto-reconnecting.
+    #[inline]
+    #[must_use]
+    pub const fn is_reconnecting(&self) -> bool {
+        matches!(self, Self::Reconnecting { .. })
+    }
+
+    /// Returns `true` when the session is connecting, authenticating, or auto-reconnecting.
+    #[inline]
+    #[must_use]
+    pub const fn is_connecting_or_reconnecting(&self) -> bool {
+        matches!(
+            self,
+            Self::Connecting | Self::Authenticating | Self::Reconnecting { .. }
+        )
+    }
+
+    /// Returns `true` when the session has stopped (`Disconnected` or `Failed`).
+    #[inline]
+    #[must_use]
+    pub const fn is_inactive(&self) -> bool {
+        matches!(self, Self::Disconnected { .. } | Self::Failed { .. })
+    }
+}
+
+const fn default_reconnect_can_cancel() -> bool {
+    true
+}
+
+/// Structured, transport-agnostic auto-reconnection lifecycle update emitted over
+/// [`SessionControlEvent::PluginEvent`] so terminal panes, tabs, and status bars can render
+/// attempt counts, live backoff countdowns, error summaries, and recovery feedback cleanly
+/// without coupling Core to any specific transport plugin.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum SessionReconnectUpdate {
+    /// Actively dialing or waiting in exponential backoff before the next retry attempt.
+    Reconnecting {
+        /// 1-indexed current attempt number.
+        attempt: u32,
+        /// Configured maximum consecutive attempts (`None` = unlimited until cancelled).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_attempts: Option<u32>,
+        /// Remaining backoff delay in milliseconds before dialing (`0` = actively connecting now).
+        next_retry_ms: u64,
+        /// Disconnect or last attempt error reason, if known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// Whether the transport supports cancelling this auto-reconnect loop via
+        /// [`CONTROL_CANCEL_RECONNECT`].
+        #[serde(default = "default_reconnect_can_cancel")]
+        can_cancel: bool,
+    },
+    /// Connection recovered after one or more reconnect attempts.
+    Reconnected { downtime_ms: u64, attempts: u32 },
+    /// Auto-reconnect was explicitly cancelled by the user.
+    Cancelled,
+    /// Auto-reconnect stopped after exhausting retries or encountering a non-recoverable error.
+    Failed {
+        attempts: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_attempts: Option<u32>,
+        error: String,
+    },
+}
+
+impl SessionReconnectUpdate {
+    /// Wraps this update into a [`TransportPluginEvent`] for [`SessionControlEvent::PluginEvent`].
+    pub fn into_plugin_event(
+        self,
+        transport_id: impl Into<String>,
+        session_id: SessionId,
+    ) -> TransportPluginEvent {
+        TransportPluginEvent::new(transport_id, session_id, SESSION_EVENT_RECONNECT, self)
+    }
+
+    /// Extracts a [`SessionReconnectUpdate`] from a [`TransportPluginEvent`].
+    pub fn from_plugin_event(event: &TransportPluginEvent) -> Option<Self> {
+        if event.kind != SESSION_EVENT_RECONNECT {
+            return None;
+        }
+        event.downcast_ref::<Self>().cloned()
+    }
 }
 
 /// Generic opaque control command dispatched from a plugin UI back to a running transport
@@ -762,6 +861,38 @@ mod tests {
                 &["LESSCHARSET/u", "COLORTERM/u"]
             ),
             "lesscharset/p:WT_SESSION:COLORTERM/u"
+        );
+    }
+
+    #[test]
+    fn connection_state_predicates_and_reconnect_update_roundtrip() {
+        assert!(ConnectionState::Connected.is_connected());
+        assert!(!ConnectionState::Connected.is_inactive());
+        assert!(ConnectionState::Connecting.is_connecting_or_reconnecting());
+        assert!(ConnectionState::Authenticating.is_connecting_or_reconnecting());
+        assert!(ConnectionState::Reconnecting { attempt: 2 }.is_reconnecting());
+        assert!(ConnectionState::Reconnecting { attempt: 2 }.is_connecting_or_reconnecting());
+        assert!(ConnectionState::Disconnected { reason: None }.is_inactive());
+        assert!(
+            ConnectionState::Failed {
+                error: "timeout".into()
+            }
+            .is_inactive()
+        );
+
+        let sid = SessionId::new();
+        let update = SessionReconnectUpdate::Reconnecting {
+            attempt: 2,
+            max_attempts: Some(5),
+            next_retry_ms: 3_000,
+            reason: Some("connection reset".into()),
+            can_cancel: true,
+        };
+        let plugin_ev = update.clone().into_plugin_event("ssh", sid);
+        assert_eq!(plugin_ev.kind, SESSION_EVENT_RECONNECT);
+        assert_eq!(
+            SessionReconnectUpdate::from_plugin_event(&plugin_ev),
+            Some(update)
         );
     }
 }

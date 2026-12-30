@@ -31,8 +31,9 @@ use crate::workspace_hub::DetachedSessionBundle;
 use gpui_kit::{AppContext, Context, Entity, Window};
 use pawsh_components::TextEditState;
 use pawsh_core::{
-    ConnectionState, DesktopSize, EnvironmentVisualStyle, LayoutNode, PaneId, SessionId,
-    SessionTarget, SpatialDirection, SplitDirection, TabId, TerminalInputEvent, TerminalSize,
+    CONTROL_SILENT_RECONNECT, ConnectionState, DesktopSize, EnvironmentVisualStyle, LayoutNode,
+    PaneId, SessionId, SessionTarget, SpatialDirection, SplitDirection, TabId, TerminalInputEvent,
+    TerminalSize, TransportControl,
 };
 use pawsh_plugin_api::{
     CommandInterceptDecision, HostEvent, ObserverInterest, TabOrganizationProvider,
@@ -110,6 +111,21 @@ impl PawshWorkbench {
         let a11y_active_hint = Arc::clone(&self.overlays.a11y_active_hint);
         let window_active = window.is_window_active();
         let drawer_animating = self.layout.last_drawer_animating;
+        let initial_conn_state = self.state.sessions.get(&session_id).map_or_else(
+            || {
+                if is_local {
+                    ConnectionState::Connected
+                } else {
+                    ConnectionState::Connecting
+                }
+            },
+            |m| m.connection_state.clone(),
+        );
+        let initial_reconnect = self
+            .state
+            .sessions
+            .get(&session_id)
+            .and_then(|m| m.reconnect_status.clone());
 
         let pane_entity = cx.new(|cx| {
             let mut pane = TerminalPaneView::new(
@@ -127,6 +143,7 @@ impl PawshWorkbench {
                 cx,
             );
             pane.set_is_local(is_local);
+            pane.set_initial_connection_state(initial_conn_state, initial_reconnect.as_ref(), cx);
             if !window_active {
                 pane.set_window_active(false, cx);
             }
@@ -388,10 +405,14 @@ impl PawshWorkbench {
                     %err,
                     "failed to start terminal session worker"
                 );
+                let failed = ConnectionState::Failed {
+                    error: err.to_string(),
+                };
                 if let Some(meta) = self.state.sessions.get_mut(&session_id) {
-                    meta.connection_state = ConnectionState::Failed {
-                        error: err.to_string(),
-                    };
+                    meta.connection_state = failed.clone();
+                }
+                if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
+                    pane.update(cx, |pane, cx| pane.set_connection_state(failed, cx));
                 }
                 cx.notify();
             }
@@ -450,6 +471,8 @@ impl PawshWorkbench {
         let a11y_active_hint = Arc::clone(&self.overlays.a11y_active_hint);
         let window_active = window.is_window_active();
         let drawer_animating = self.layout.last_drawer_animating;
+        let adopted_conn_state = bundle.meta.connection_state.clone();
+        let adopted_reconnect = bundle.meta.reconnect_status.clone();
 
         let pane_entity = cx.new(|cx| {
             let mut pane = TerminalPaneView::new(
@@ -467,6 +490,7 @@ impl PawshWorkbench {
                 cx,
             );
             pane.set_is_local(is_local);
+            pane.set_initial_connection_state(adopted_conn_state, adopted_reconnect.as_ref(), cx);
             if !window_active {
                 pane.set_window_active(false, cx);
             }
@@ -1016,11 +1040,14 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((target, size)) = self
-            .state
-            .sessions
-            .get(&session_id)
-            .map(|m| (m.target.clone(), m.size))
+        let Some((target, size, was_reconnecting)) =
+            self.state.sessions.get(&session_id).map(|m| {
+                (
+                    m.target.clone(),
+                    m.size,
+                    m.connection_state.is_reconnecting(),
+                )
+            })
         else {
             return;
         };
@@ -1034,6 +1061,34 @@ impl PawshWorkbench {
         let Some(pane_id) = pane_id else {
             return;
         };
+
+        // Fast-path: if the transport is already inside an active auto-reconnect backoff wait
+        // (e.g. SSH), accelerate the retry in-place so buffered keystrokes & auth cache survive.
+        if was_reconnecting
+            && !self.sessions.desktop_pane_views.contains_key(&pane_id)
+            && !self.sessions.manager.is_desktop_session(session_id)
+            && self
+                .sessions
+                .manager
+                .send_control(
+                    session_id,
+                    TransportControl::new(CONTROL_SILENT_RECONNECT, ()),
+                )
+                .is_ok()
+        {
+            tracing::info!(
+                %session_id,
+                %pane_id,
+                transport = %target.transport_id,
+                "accelerating active auto-reconnect immediately"
+            );
+            if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
+                pane.update(cx, TerminalPaneView::mark_reconnect_attempting_now);
+            }
+            cx.notify();
+            return;
+        }
+
         tracing::info!(
             %session_id,
             %pane_id,
@@ -1047,12 +1102,32 @@ impl PawshWorkbench {
             self.dispatch_host_actions(clear_follow.into(), window, cx);
         }
 
+        let next_state = if target.is_local() {
+            ConnectionState::Connected
+        } else {
+            ConnectionState::Connecting
+        };
         if let Some(meta) = self.state.sessions.get_mut(&session_id) {
-            meta.connection_state = if target.is_local() {
-                ConnectionState::Connected
-            } else {
-                ConnectionState::Connecting
-            };
+            meta.connection_state = next_state.clone();
+            meta.reconnect_status = None;
+        }
+        if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
+            pane.update(cx, |p, cx| {
+                p.on_manual_reconnect_started(next_state.clone(), cx);
+            });
+        }
+        let mut state_follow = VecDeque::new();
+        self.broadcast_host_event(
+            &HostEvent::SessionStateChanged {
+                session_id,
+                state: next_state,
+            },
+            &mut state_follow,
+            window,
+            cx,
+        );
+        if !state_follow.is_empty() {
+            self.dispatch_host_actions(state_follow.into(), window, cx);
         }
 
         if self.sessions.desktop_pane_views.contains_key(&pane_id)

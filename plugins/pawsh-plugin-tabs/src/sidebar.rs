@@ -23,7 +23,8 @@ use pawsh_plugin_api::{
     LaunchConfigService, LaunchConfigSource, WorkspaceHub,
 };
 use pawsh_ui::components::{
-    Badge, ButtonVariant, ControlSize, DynamicList, IconButton, SectionHeader, Tone, TooltipView,
+    Badge, ButtonVariant, ControlSize, DynamicList, IconButton, SectionHeader, StatusDot, Tone,
+    TooltipView,
 };
 use pawsh_ui::i18n::I18nUiExt;
 use pawsh_ui::motion::{MotionPolicy, MotionTokens, lerp_hsla, with_hover_motion};
@@ -1066,7 +1067,14 @@ fn render_sidebar_tab_node(
     let radius_sm = ct.radius_sm;
     let radius_xs = ct.radius_xs;
     let row_py = ctx.sidebar_row_py;
-    let tab_color_dot = resolve_color_tag(tab.color_tag.as_deref(), theme);
+    let tab_color_dot = if tab.connection_state.is_connected() {
+        resolve_color_tag(tab.color_tag.as_deref(), theme).map(|c| (c, false))
+    } else {
+        Some((
+            status_dot_color(&tab.connection_state, theme),
+            tab.connection_state.is_connecting_or_reconnecting(),
+        ))
+    };
     let tab_title = tab.title.clone();
     let tab_is_active = tab.is_active;
     let tab_text_col = if tab_is_active {
@@ -1208,14 +1216,12 @@ fn render_sidebar_tab_node(
                     );
                 });
 
-            if let Some(color) = tab_color_dot {
+            if let Some((color, pulsing)) = tab_color_dot {
                 row = row.child(
-                    div()
-                        .w(ui_rem(6.0))
-                        .h(ui_rem(6.0))
-                        .rounded_full()
-                        .flex_shrink_0()
-                        .bg(color),
+                    StatusDot::new(color)
+                        .size(6.0)
+                        .pulsing(("tabs-sb-tab-dot", tab_num), pulsing)
+                        .motion(motion),
                 );
             }
 
@@ -1293,6 +1299,7 @@ fn render_sidebar_tab_node(
         let pane_tab_id = pane.tab_id;
         let focus_sink = Rc::clone(sink);
         let dot = status_dot_color(&pane.connection_state, theme);
+        let pane_dot_pulsing = pane.connection_state.is_connecting_or_reconnecting();
         let pane_unread = !pane.is_active
             && ctx.update_hint_enabled
             && ctx.unread_sessions.contains(&pane.session_id);
@@ -1348,12 +1355,10 @@ fn render_sidebar_tab_node(
                         );
                     })
                     .child(
-                        div()
-                            .w(ui_rem(5.0))
-                            .h(ui_rem(5.0))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .bg(dot),
+                        StatusDot::new(dot)
+                            .size(5.0)
+                            .pulsing(("tabs-sb-pane-dot", pane_key), pane_dot_pulsing)
+                            .motion(motion),
                     )
                     .child(render_icon(pane_icon, 11.5, pane_icon_fg))
                     .child(

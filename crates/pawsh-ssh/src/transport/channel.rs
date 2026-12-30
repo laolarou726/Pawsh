@@ -31,13 +31,14 @@ use crate::transport::shell_integration::{
 };
 use crate::transport::x11::{X11ForwardingConfig, resolve_process_pty_env_vars_tagged};
 use crate::types::{
-    AuthPromptKind, AuthResponse, ProxyConfig, RemoteShellIntegrationMode, SshPluginEvent,
-    SshProfile, SshSessionWarning, SshSessionWarningKind,
+    AuthPromptKind, AuthResponse, ProxyConfig, RemoteShellIntegrationMode, SSH_TRANSPORT_ID,
+    SshPluginEvent, SshProfile, SshSessionWarning, SshSessionWarningKind,
 };
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pawsh_core::{
-    ConnectionState, SessionControlEvent, SessionId, SessionNotice, TerminalSize, TransportError,
+    ConnectionState, SessionControlEvent, SessionId, SessionNotice, SessionReconnectUpdate,
+    TerminalSize, TransportError,
 };
 use russh::client::{self, Config as RusshConfig, Handle};
 use russh::{ChannelMsg, Disconnect, SshId};
@@ -168,6 +169,11 @@ impl Drop for LiveSessionGuard {
             let _ = live.mark_closed();
         }
     }
+}
+
+enum SessionEndState {
+    Disconnected(Option<String>),
+    Failed(String),
 }
 
 pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
@@ -303,7 +309,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
     let mut active_gen = initial_gen;
     let mut is_first_connect = true;
 
-    let final_reason: Option<String> = 'session_loop: loop {
+    let final_state: SessionEndState = 'session_loop: loop {
         // Apply any queued resize/close commands accumulated while connecting.
         let mut user_closed_before_shell = false;
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -325,7 +331,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
         }
         if user_closed_before_shell || *cancel_rx.borrow() {
             active_gen.disconnect_lifo("closed by user").await;
-            break Some("closed by user".to_string());
+            break SessionEndState::Disconnected(Some("closed by user".to_string()));
         }
 
         // Open interactive PTY + shell (or RemoteCommand exec) channel on the active generation.
@@ -411,8 +417,20 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
                             );
                             continue;
                         }
-                        ReconnectOutcome::Cancelled => break Some("closed by user".to_string()),
-                        ReconnectOutcome::Failed(reason) => break Some(reason),
+                        ReconnectOutcome::CancelledByUser => {
+                            break SessionEndState::Disconnected(Some(
+                                "reconnect cancelled by user".to_string(),
+                            ));
+                        }
+                        ReconnectOutcome::TransportClosed => {
+                            break SessionEndState::Disconnected(Some(
+                                "closed by user".to_string(),
+                            ));
+                        }
+                        ReconnectOutcome::Failed(reason) => {
+                            *last_error.lock() = Some(reason.clone());
+                            break SessionEndState::Failed(reason);
+                        }
                     }
                 }
             };
@@ -451,7 +469,9 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
             };
             if !send_output_or_cancel(&output_tx, to_send, &mut cancel_rx).await {
                 active_gen.disconnect_lifo("closed by user").await;
-                break 'session_loop Some("closed by user".to_string());
+                break 'session_loop SessionEndState::Disconnected(Some(
+                    "closed by user".to_string(),
+                ));
             }
         }
 
@@ -504,7 +524,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
             PtyLoopOutcome::UserClosed => {
                 tracing::info!(%session_id, host = %profile.host, "SSH session closed by user");
                 active_gen.disconnect_lifo("closed by user").await;
-                break Some("closed by user".to_string());
+                break SessionEndState::Disconnected(Some("closed by user".to_string()));
             }
             PtyLoopOutcome::CleanExit(code) => {
                 tracing::info!(%session_id, host = %profile.host, exit_code = ?code, "SSH session exited");
@@ -513,12 +533,12 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
                     .lock()
                     .clone()
                     .or_else(|| code.map(|c| format!("exited with status {c}")));
-                break reason;
+                break SessionEndState::Disconnected(reason);
             }
             PtyLoopOutcome::ExitedBySignal(reason) => {
                 tracing::info!(%session_id, host = %profile.host, %reason, "SSH session exited by signal");
                 active_gen.disconnect_lifo("session closed").await;
-                break Some(reason);
+                break SessionEndState::Disconnected(Some(reason));
             }
             PtyLoopOutcome::Dropped { reason } => {
                 tracing::warn!(%session_id, host = %profile.host, reason = ?reason, "SSH connection dropped");
@@ -530,7 +550,9 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
                 let _ = live.clear_generation();
 
                 if !reconnect_policy.enabled {
-                    break reason.or_else(|| disconnect_reason.lock().clone());
+                    break SessionEndState::Disconnected(
+                        reason.or_else(|| disconnect_reason.lock().clone()),
+                    );
                 }
 
                 match run_reconnect_loop(
@@ -575,10 +597,18 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
                             attempts,
                         );
                     }
-                    ReconnectOutcome::Cancelled => break Some("closed by user".to_string()),
+                    ReconnectOutcome::CancelledByUser => {
+                        break SessionEndState::Disconnected(Some(
+                            "reconnect cancelled by user".to_string(),
+                        ));
+                    }
+                    ReconnectOutcome::TransportClosed => {
+                        break SessionEndState::Disconnected(Some("closed by user".to_string()));
+                    }
                     ReconnectOutcome::Failed(err_msg) => {
                         tracing::error!(%session_id, host = %profile.host, error = %err_msg, "SSH reconnect failed");
-                        break Some(err_msg);
+                        *last_error.lock() = Some(err_msg.clone());
+                        break SessionEndState::Failed(err_msg);
                     }
                 }
             }
@@ -633,10 +663,18 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
                             attempts,
                         );
                     }
-                    ReconnectOutcome::Cancelled => break Some("closed by user".to_string()),
+                    ReconnectOutcome::CancelledByUser => {
+                        break SessionEndState::Disconnected(Some(
+                            "reconnect cancelled by user".to_string(),
+                        ));
+                    }
+                    ReconnectOutcome::TransportClosed => {
+                        break SessionEndState::Disconnected(Some("closed by user".to_string()));
+                    }
                     ReconnectOutcome::Failed(err_msg) => {
                         tracing::error!(%session_id, host = %profile.host, error = %err_msg, "SSH manual reconnect failed");
-                        break Some(err_msg);
+                        *last_error.lock() = Some(err_msg.clone());
+                        break SessionEndState::Failed(err_msg);
                     }
                 }
             }
@@ -648,11 +686,18 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
     }
     auth_cache.clear();
 
-    let _ = control_tx.send(SessionControlEvent::StateChanged(
-        ConnectionState::Disconnected {
-            reason: final_reason,
-        },
-    ));
+    match final_state {
+        SessionEndState::Disconnected(reason) => {
+            let _ = control_tx.send(SessionControlEvent::StateChanged(
+                ConnectionState::Disconnected { reason },
+            ));
+        }
+        SessionEndState::Failed(error) => {
+            let _ = control_tx.send(SessionControlEvent::StateChanged(ConnectionState::Failed {
+                error,
+            }));
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1620,7 +1665,8 @@ enum ReconnectOutcome {
         downtime_ms: u64,
         attempts: u32,
     },
-    Cancelled,
+    CancelledByUser,
+    TransportClosed,
     Failed(String),
 }
 
@@ -1652,16 +1698,25 @@ async fn run_reconnect_loop(
     initial_detail: Option<String>,
 ) -> ReconnectOutcome {
     let downtime_start = Instant::now();
+    let max_attempts = (policy.max_attempts > 0).then_some(policy.max_attempts);
     let mut attempt: u32 = 0;
     let mut last_detail = initial_detail;
 
     loop {
         attempt = attempt.saturating_add(1);
         if !policy.allows_attempt(attempt) {
+            let attempts_done = attempt.saturating_sub(1);
             let reason = last_detail.unwrap_or_else(|| {
                 format!("reconnect exhausted after {} attempts", policy.max_attempts)
             });
-            emit_reconnect_failed(control_tx, session_id, &profile.host, &reason);
+            emit_reconnect_failed(
+                control_tx,
+                session_id,
+                &profile.host,
+                attempts_done,
+                max_attempts,
+                &reason,
+            );
             return ReconnectOutcome::Failed(reason);
         }
 
@@ -1674,18 +1729,29 @@ async fn run_reconnect_loop(
         let reason_text = last_detail
             .clone()
             .unwrap_or_else(|| "connection interrupted".to_string());
+        let next_retry_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX);
         let notice = ReconnectNotice {
             session_id,
             host: profile.host.clone(),
             state: ReconnectNoticeState::Reconnecting {
                 attempt,
-                next_retry_ms: u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX),
-                reason: reason_text,
+                next_retry_ms,
+                reason: reason_text.clone(),
             },
         };
         let notice_msg = notice.summary_message();
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Reconnecting { attempt },
+        ));
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            SessionReconnectUpdate::Reconnecting {
+                attempt,
+                max_attempts,
+                next_retry_ms,
+                reason: Some(reason_text.clone()),
+                can_cancel: true,
+            }
+            .into_plugin_event(SSH_TRANSPORT_ID, session_id),
         ));
         let _ = control_tx.send(SessionControlEvent::PluginEvent(
             SshPluginEvent::ReconnectNotice(notice).into_plugin_event(session_id),
@@ -1716,10 +1782,10 @@ async fn run_reconnect_loop(
                             }
                             Some(TransportCommand::CancelReconnect) => {
                                 emit_reconnect_cancelled(control_tx, session_id, &profile.host);
-                                return ReconnectOutcome::Failed("reconnect cancelled by user".to_string());
+                                return ReconnectOutcome::CancelledByUser;
                             }
                             Some(TransportCommand::Close) | None => {
-                                return ReconnectOutcome::Cancelled;
+                                return ReconnectOutcome::TransportClosed;
                             }
                             Some(TransportCommand::TriggerWakeProbe | TransportCommand::TriggerNetworkProbe) => {
                                 // Network just came back up; accelerate retry immediately!
@@ -1729,45 +1795,96 @@ async fn run_reconnect_loop(
                         }
                     }
                     () = wait_cancelled(cancel_rx) => {
-                        return ReconnectOutcome::Cancelled;
+                        return ReconnectOutcome::TransportClosed;
                     }
                 }
             }
             if skip_sleep {
                 tracing::debug!(%session_id, attempt, "accelerating SSH reconnect retry");
             }
+            // Signal active dialing now that backoff wait has ended or been skipped.
+            let _ = control_tx.send(SessionControlEvent::PluginEvent(
+                SessionReconnectUpdate::Reconnecting {
+                    attempt,
+                    max_attempts,
+                    next_retry_ms: 0,
+                    reason: Some(reason_text.clone()),
+                    can_cancel: true,
+                }
+                .into_plugin_event(SSH_TRANSPORT_ID, session_id),
+            ));
         }
 
         if *cancel_rx.borrow() {
-            return ReconnectOutcome::Cancelled;
+            return ReconnectOutcome::TransportClosed;
         }
 
         *disconnect_reason.lock() = None;
         let next_epoch = epoch.saturating_add(1);
         let attempt_timeout = connect_timeout.min(Duration::from_secs(10));
 
-        let attempt_result = establish_authenticated_generation(
-            EstablishParams {
-                session_id,
-                profile,
-                known_hosts,
-                credential_store,
-                credential_policy,
-                prompts,
-                jump_resolver,
-                fido2_provider,
-                connect_timeout: attempt_timeout,
-                output_tx,
-                control_tx,
-                disconnect_reason: Arc::clone(disconnect_reason),
-                remote_forwards: Arc::clone(remote_forwards),
-                auth_cache,
-                silent_mode: true,
-                epoch: next_epoch,
-            },
-            cancel_rx,
-        )
-        .await;
+        // Poll `cmd_rx` concurrently while dialing so user Cancel aborts a hung TCP dial
+        // immediately and keystrokes/resizes stay buffered without waiting for connect_timeout.
+        let (attempt_cancel_tx, mut attempt_cancel_rx) = watch::channel(*cancel_rx.borrow());
+        let attempt_result = {
+            let establish_fut = establish_authenticated_generation(
+                EstablishParams {
+                    session_id,
+                    profile,
+                    known_hosts,
+                    credential_store,
+                    credential_policy,
+                    prompts,
+                    jump_resolver,
+                    fido2_provider,
+                    connect_timeout: attempt_timeout,
+                    output_tx,
+                    control_tx,
+                    disconnect_reason: Arc::clone(disconnect_reason),
+                    remote_forwards: Arc::clone(remote_forwards),
+                    auth_cache,
+                    silent_mode: true,
+                    epoch: next_epoch,
+                },
+                &mut attempt_cancel_rx,
+            );
+            tokio::pin!(establish_fut);
+
+            loop {
+                tokio::select! {
+                    biased;
+                    res = &mut establish_fut => break res,
+                    () = wait_cancelled(cancel_rx) => {
+                        let _ = attempt_cancel_tx.send(true);
+                        return ReconnectOutcome::TransportClosed;
+                    }
+                    cmd = cmd_rx.recv() => {
+                        match cmd {
+                            Some(TransportCommand::Write(bytes)) => {
+                                append_bounded(pending_writes, &bytes, MAX_RECONNECT_INPUT_BUFFER);
+                            }
+                            Some(TransportCommand::Resize(sz)) => {
+                                *current_size = sz;
+                            }
+                            Some(TransportCommand::CancelReconnect) => {
+                                let _ = attempt_cancel_tx.send(true);
+                                emit_reconnect_cancelled(control_tx, session_id, &profile.host);
+                                return ReconnectOutcome::CancelledByUser;
+                            }
+                            Some(TransportCommand::Close) | None => {
+                                let _ = attempt_cancel_tx.send(true);
+                                return ReconnectOutcome::TransportClosed;
+                            }
+                            Some(
+                                TransportCommand::ReconnectNow
+                                | TransportCommand::TriggerWakeProbe
+                                | TransportCommand::TriggerNetworkProbe,
+                            ) => {}
+                        }
+                    }
+                }
+            }
+        };
 
         match attempt_result {
             Ok(generation) => {
@@ -1781,12 +1898,19 @@ async fn run_reconnect_loop(
                 };
             }
             Err(TransportError::Closed) => {
-                return ReconnectOutcome::Cancelled;
+                return ReconnectOutcome::TransportClosed;
             }
             Err(err @ (TransportError::HostKeyRejected(_) | TransportError::AuthFailed(_))) => {
                 // Non-recoverable without user intervention — avoid lockout loops.
                 let reason = err.to_string();
-                emit_reconnect_failed(control_tx, session_id, &profile.host, &reason);
+                emit_reconnect_failed(
+                    control_tx,
+                    session_id,
+                    &profile.host,
+                    attempt,
+                    max_attempts,
+                    &reason,
+                );
                 return ReconnectOutcome::Failed(reason);
             }
             Err(err) => {
@@ -1814,6 +1938,13 @@ fn emit_reconnected_notice(
     };
     let msg = notice.summary_message();
     let _ = control_tx.send(SessionControlEvent::PluginEvent(
+        SessionReconnectUpdate::Reconnected {
+            downtime_ms,
+            attempts,
+        }
+        .into_plugin_event(SSH_TRANSPORT_ID, session_id),
+    ));
+    let _ = control_tx.send(SessionControlEvent::PluginEvent(
         SshPluginEvent::ReconnectNotice(notice).into_plugin_event(session_id),
     ));
     let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::success(
@@ -1833,6 +1964,9 @@ fn emit_reconnect_cancelled(
     };
     let msg = notice.summary_message();
     let _ = control_tx.send(SessionControlEvent::PluginEvent(
+        SessionReconnectUpdate::Cancelled.into_plugin_event(SSH_TRANSPORT_ID, session_id),
+    ));
+    let _ = control_tx.send(SessionControlEvent::PluginEvent(
         SshPluginEvent::ReconnectNotice(notice).into_plugin_event(session_id),
     ));
     let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::info(msg, 3_000)));
@@ -1842,6 +1976,8 @@ fn emit_reconnect_failed(
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
     session_id: SessionId,
     host: &str,
+    attempts: u32,
+    max_attempts: Option<u32>,
     reason: &str,
 ) {
     let notice = ReconnectNotice {
@@ -1852,6 +1988,14 @@ fn emit_reconnect_failed(
         },
     };
     let msg = notice.summary_message();
+    let _ = control_tx.send(SessionControlEvent::PluginEvent(
+        SessionReconnectUpdate::Failed {
+            attempts,
+            max_attempts,
+            error: reason.to_string(),
+        }
+        .into_plugin_event(SSH_TRANSPORT_ID, session_id),
+    ));
     let _ = control_tx.send(SessionControlEvent::PluginEvent(
         SshPluginEvent::ReconnectNotice(notice).into_plugin_event(session_id),
     ));

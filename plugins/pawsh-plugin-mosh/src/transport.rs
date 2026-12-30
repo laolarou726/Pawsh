@@ -13,9 +13,9 @@ use bytes::{Bytes, BytesMut};
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
     CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,
-    DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId, SessionNotice, SessionTarget,
-    SessionTransport, TerminalSize, TransportControl, TransportError, TransportStreams,
-    plan_utf8_pty_locale_env,
+    DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId, SessionNotice,
+    SessionReconnectUpdate, SessionTarget, SessionTransport, TerminalSize, TransportControl,
+    TransportError, TransportStreams, plan_utf8_pty_locale_env,
 };
 use pawsh_plugin_api::TransportProvider;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -23,6 +23,7 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
+use std::time::Instant;
 use tokio::sync::mpsc;
 
 const PTY_READ_BUF_BYTES: usize = 64 * 1024;
@@ -41,6 +42,7 @@ pub struct MoshTransport {
     write_tx: Mutex<Option<std_mpsc::SyncSender<Vec<u8>>>>,
     control_tx: Mutex<Option<mpsc::UnboundedSender<SessionControlEvent>>>,
     child: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
+    roaming_started_at: Arc<Mutex<Option<Instant>>>,
     started: AtomicBool,
     closed: Arc<AtomicBool>,
 }
@@ -63,6 +65,7 @@ impl MoshTransport {
             write_tx: Mutex::new(None),
             control_tx: Mutex::new(None),
             child: Arc::new(Mutex::new(None)),
+            roaming_started_at: Arc::new(Mutex::new(None)),
             started: AtomicBool::new(false),
             closed: Arc::new(AtomicBool::new(false)),
         }
@@ -211,6 +214,7 @@ impl SessionTransport for MoshTransport {
         let closed_flag = Arc::clone(&self.closed);
         let predictor = Arc::clone(&self.predictor);
         let shared = Arc::clone(&self.shared);
+        let roaming_started = Arc::clone(&self.roaming_started_at);
         if let Err(err) = std::thread::Builder::new()
             .name(format!("pawsh-mosh-rd-{session_id}"))
             .spawn(move || {
@@ -221,6 +225,7 @@ impl SessionTransport for MoshTransport {
                     closed_flag,
                     predictor,
                     shared,
+                    roaming_started,
                     output_tx,
                     control_tx,
                 );
@@ -326,6 +331,12 @@ impl SessionTransport for MoshTransport {
                 };
                 self.publish_metrics(metrics);
                 if let Some(tx) = self.control_tx.lock().as_ref() {
+                    emit_mosh_roaming_state(
+                        self.session_id,
+                        tx,
+                        &self.roaming_started_at,
+                        "Mosh UDP session resuming after system wake",
+                    );
                     let _ = tx.send(SessionControlEvent::Notice(SessionNotice::info(
                         "Mosh UDP session resuming after system wake…",
                         2500,
@@ -334,7 +345,7 @@ impl SessionTransport for MoshTransport {
                 Ok(())
             }
             CONTROL_NETWORK_CHANGED => {
-                let online = control.downcast_ref::<bool>().copied().unwrap_or(true);
+                let online = parse_network_online_control(&control);
                 let metrics = {
                     let mut pred = self.predictor.lock();
                     pred.on_network_change(online, now);
@@ -342,6 +353,12 @@ impl SessionTransport for MoshTransport {
                 };
                 self.publish_metrics(metrics);
                 if let Some(tx) = self.control_tx.lock().as_ref() {
+                    let reason = if online {
+                        "Mosh UDP roaming across new network"
+                    } else {
+                        "Network offline — Mosh session roaming"
+                    };
+                    emit_mosh_roaming_state(self.session_id, tx, &self.roaming_started_at, reason);
                     let notice = if online {
                         SessionNotice::info("Mosh UDP roaming across new network…", 2500)
                     } else {
@@ -425,6 +442,7 @@ fn run_mosh_reader_loop(
     closed_flag: Arc<AtomicBool>,
     predictor: Arc<Mutex<PredictiveEchoEngine>>,
     shared: Arc<RwLock<MoshSharedState>>,
+    roaming_started_at: Arc<Mutex<Option<Instant>>>,
     output_tx: mpsc::Sender<Bytes>,
     control_tx: mpsc::UnboundedSender<SessionControlEvent>,
 ) {
@@ -441,12 +459,45 @@ fn run_mosh_reader_loop(
             Ok(n) => {
                 let chunk = slab.split_to(n).freeze();
                 let now = pawsh_core::time::unix_epoch_ms();
-                let metrics = {
+                let (prev_roaming, metrics) = {
                     let mut pred = predictor.lock();
+                    let prev = pred.snapshot(now).roaming_state;
                     pred.on_server_output(&chunk, now);
-                    pred.snapshot(now)
+                    (prev, pred.snapshot(now))
                 };
                 shared.write().session_telemetry.insert(session_id, metrics);
+                match (prev_roaming, metrics.roaming_state) {
+                    (
+                        RoamingState::Connected,
+                        RoamingState::Roaming | RoamingState::Reconnecting,
+                    ) => {
+                        emit_mosh_roaming_state(
+                            session_id,
+                            &control_tx,
+                            &roaming_started_at,
+                            "Mosh waiting for server contact",
+                        );
+                    }
+                    (
+                        RoamingState::Roaming | RoamingState::Reconnecting,
+                        RoamingState::Connected,
+                    ) => {
+                        let downtime_ms = roaming_started_at.lock().take().map_or(0, |started| {
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+                        });
+                        let _ = control_tx.send(SessionControlEvent::StateChanged(
+                            ConnectionState::Connected,
+                        ));
+                        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+                            SessionReconnectUpdate::Reconnected {
+                                downtime_ms,
+                                attempts: 1,
+                            }
+                            .into_plugin_event(SCHEME_MOSH, session_id),
+                        ));
+                    }
+                    _ => {}
+                }
                 if output_tx.blocking_send(chunk).is_err() {
                     break;
                 }
@@ -495,6 +546,46 @@ fn run_mosh_reader_loop(
     let _ = control_tx.send(SessionControlEvent::Exited { code: exit_code });
     let _ = control_tx.send(SessionControlEvent::StateChanged(
         ConnectionState::Disconnected { reason },
+    ));
+}
+
+fn parse_network_online_control(control: &TransportControl) -> bool {
+    if let Some(&online) = control.downcast_ref::<bool>() {
+        return online;
+    }
+    if let Some(s) = control.downcast_ref::<&str>() {
+        return !s.eq_ignore_ascii_case("offline");
+    }
+    if let Some(s) = control.downcast_ref::<String>() {
+        return !s.eq_ignore_ascii_case("offline");
+    }
+    true
+}
+
+fn emit_mosh_roaming_state(
+    session_id: SessionId,
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+    roaming_started_at: &Arc<Mutex<Option<Instant>>>,
+    reason: &str,
+) {
+    {
+        let mut slot = roaming_started_at.lock();
+        if slot.is_none() {
+            *slot = Some(Instant::now());
+        }
+    }
+    let _ = control_tx.send(SessionControlEvent::StateChanged(
+        ConnectionState::Reconnecting { attempt: 1 },
+    ));
+    let _ = control_tx.send(SessionControlEvent::PluginEvent(
+        SessionReconnectUpdate::Reconnecting {
+            attempt: 1,
+            max_attempts: None,
+            next_retry_ms: 0,
+            reason: Some(reason.to_string()),
+            can_cancel: false,
+        }
+        .into_plugin_event(SCHEME_MOSH, session_id),
     ));
 }
 
@@ -602,5 +693,60 @@ mod tests {
             shared.read().session_telemetry[&sid].roaming_state,
             RoamingState::Reconnecting
         );
+    }
+
+    #[test]
+    fn transport_control_parses_string_network_payload_and_emits_reconnect_state() {
+        let shared = Arc::new(RwLock::new(MoshSharedState::default()));
+        let sid = SessionId::new();
+        let profile = MoshProfile::new("roam2.example.com");
+        let cmd = MoshCommandSpec {
+            program: "mosh".to_string(),
+            args: vec!["--".to_string(), "roam2.example.com".to_string()],
+            uses_wsl: false,
+            display_command: "mosh -- roam2.example.com".to_string(),
+        };
+        let predictor =
+            PredictiveEchoEngine::new(MoshPredictMode::Adaptive, PredictionThresholds::default());
+        let transport = MoshTransport::new(
+            sid,
+            profile.to_session_target(),
+            cmd,
+            predictor,
+            Arc::clone(&shared),
+        );
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        *transport.control_tx.lock() = Some(ctrl_tx);
+
+        transport
+            .send_control(TransportControl::new(CONTROL_NETWORK_CHANGED, "offline"))
+            .unwrap();
+        assert_eq!(
+            shared.read().session_telemetry[&sid].roaming_state,
+            RoamingState::Roaming
+        );
+
+        let mut saw_state = false;
+        let mut saw_update = false;
+        while let Ok(ev) = ctrl_rx.try_recv() {
+            match ev {
+                SessionControlEvent::StateChanged(ConnectionState::Reconnecting { attempt: 1 }) => {
+                    saw_state = true;
+                }
+                SessionControlEvent::PluginEvent(pe) => {
+                    if let Some(SessionReconnectUpdate::Reconnecting {
+                        attempt: 1,
+                        can_cancel: false,
+                        ..
+                    }) = SessionReconnectUpdate::from_plugin_event(&pe)
+                    {
+                        saw_update = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_state, "expected StateChanged(Reconnecting)");
+        assert!(saw_update, "expected SessionReconnectUpdate::Reconnecting");
     }
 }
