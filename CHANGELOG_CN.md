@@ -8,6 +8,27 @@
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-30
+
+### 亮点
+
+面向 Pawsh 2.1 的偏好设置体系升级、分屏拖拽体验革新与全屏 TUI 滚轮修复版本：推出类 **Windows 贴靠风格的拖拽标签页到会话区直接分屏**（支持分屏窗格重新停靠、拖出成独立标签及跨窗口分屏停靠，全程零重启 PTY/SSH 会话）；将 **macOS 风格二级子菜单与实时一级概览头**全面推广至 15 个多分区内置插件，并重构 **关于** 及核心设置的一级概览页；全面**重组偏好设置分类与去重**（新增**AI 与代理**分组、将 **Pawsh MCP 服务器**迁入 **AI 助手 → 代理模式与 MCP**、将界面语言与关闭活跃会话行为迁入**工作区与窗口**并清理重复项）；彻底修复二级菜单与分组行在悬停/聚焦时的**圆角边缘溢出**问题；并根治 **`top` / `htop` 等全屏程序下的滚轮异常**——杜绝备用屏滚动穿透到历史输出，并修复 Windows ConPTY 下 X10 鼠标坐标编码越界导致快速滚动时误退出 `htop` 的严重问题。
+
+### 新增
+
+- **类 Windows 贴靠拖拽标签页分屏、窗格重排与跨窗口分屏停靠（`pawsh-core`、`pawsh-plugin-api`、`pawsh-ui`、`pawsh-app`、`pawsh.split_panes`、`pawsh.tabs`、`pawsh.ssh`）**：新增 `LayoutNode::split_pane_with_subtree`、穿透式 `PaneSlotRect` 窗格坐标探针、`TabDragPayload::Pane`、`HostAction::{DockTabIntoSplit, MovePaneIntoSplit, BreakPaneToTab}` 与 `TabOrganizationProvider::{migrate_sessions_to_tab, adopt_split_sessions}`；将非活动会话标签页或分屏窗格（窗格标题栏或标签树子窗格行）拖入任意可见会话区域时，实时呈现带弹簧动效的类 Windows 贴靠半屏预览浮层（支持左/右/上/下四向象限、对角迟滞、标题栏重排宽容带，并在分屏悬停期间自动抑制“新窗口”撕出提示），松手即以 50/50 无缝停靠或跨窗格/跨窗口重排，全程不重启 PTY/SSH 会话且完整保留未读水印与进度状态；拖回标签栏即可拆出为独立标签页，并在关闭分屏插件时自动静默门控。
+- **15 个内置插件接入 macOS 风格二级子菜单与实时一级概览（`pawsh-plugin-api`、`pawsh-ui`、`pawsh-app`、15 个内置插件）**：新增 `SettingsSubSectionDescriptor`、`SettingsBadgeTone` 及 `UiPlugin` 动态子菜单/一级概览头/焦点清理接口（`settings_tab_description`、`settings_sub_sections`、`render_settings_overview_header`、`render_settings_sub_section`、`clear_settings_input_focus`），完整保留**平铺**模式不变；为 `pawsh.ai`、`pawsh.cloud_sync`、`pawsh.notifications`、`pawsh.window_effects`、`pawsh.triggers`、`pawsh.vnc`、`pawsh.rdp`、`pawsh.ssh`、`pawsh.env_isolation`、`pawsh.intellisense`、`pawsh.motion`、`pawsh.highlighter`、`pawsh.recorder`、`pawsh.themes` 与 `pawsh.quick_launch` 共 15 个多分区插件上线二级子菜单、实时状态概览头、设置搜索直达子分区路由及子分区键盘焦点隔离，并确保 `Cmd+[` / `Alt+Left` 返回快捷键优先于插件文本框生效。
+
+### 变更
+
+- **“关于”页面与核心设置一级概览页重构（`pawsh-app`）**：在二级子菜单模式下重构**偏好设置 → 关于**一级页面，直接呈现应用身份卡片（版本、发布日期、运行平台/分发渠道、实时更新状态与检查/下载/安装按钮）、紧凑构建摘要（目标架构、更新通道、已启用插件数、MIT 许可、一键复制信息）及项目链接，并支持一级页面内搜索锚点高亮，将下钻菜单精简为**更新与发行说明**与**备份与重置**；同步为**终端**、**工作区与窗口**与**插件**一级概览页补齐实时摘要条与动态状态徽章（含异常插件告警徽章），全面消除泛化的“N 个分区”占位文案。
+- **偏好设置导航分组重组与重复项清理（`pawsh-app`、`pawsh.ai`、`pawsh.tabs`）**：将左侧导航统一为 7 个均衡的 `SettingsNavGroup` 分组（新增**AI 与代理**分组，并在禁用 `pawsh.ai` 或 `--no-default-features` 构建时提供核心 **AI 与 MCP** 回退页；将 `env_isolation` 归入**协议与安全**，将 `mux` 归入**终端工具**）；将 **Pawsh MCP 服务器**（`pawsh mcp`）从**工作区与窗口 → 集成**迁移至 **AI 助手 → 代理模式与 MCP**（同步去重搜索结果并更新 CLI/IPC/审批路径提示）；将**关闭活跃会话时的行为**与**界面语言**迁至**工作区与窗口**；将**粗体显示为高亮色**与**显示输出时间戳**从**光标**分区拆分为独立的**输出显示**分区；并移除**工作区与窗口**中重复的**系统提示音**及 `pawsh.tabs` 中重复的**活跃会话显示方式**设置项。
+
+### 修复
+
+- **分组二级菜单与设置行悬停 / 聚焦圆角边缘溢出修复（`pawsh-components`、`pawsh-app`、内置插件）**：新增 `GroupRowPosition`、`SettingsNavRow`、`ToggleRow::group_position` 及基于精确同心圆角（`R_outer - 1px`）的悬停背景与内嵌聚焦环，全面覆盖核心二级子菜单（`sub_menu.rs`）、`SplitButton`、OOBE 插件卡片、字体与配置列表、偏好设置左侧导航栏及各插件分组开关卡片，在开启动效与减弱动态效果（`LowEnd`/`Minimal`）下均彻底消除圆角容器四角穿帮。
+- **备用屏、`top` 与 `htop` 鼠标滚轮穿透历史及 ConPTY X10 异常退出修复（`pawsh-term`、`pawsh-app`）**：补全传统 `DECSET 47`/`1047`/`1048`、`DECSET 9`（X10 兼容）与 `DECSET 1015`（URXVT）模式处理、`DECRQM` 查询应答及无锁原子模式镜像；为终端引擎与窗格全部滚动路径加固 `ALT_SCREEN` 守卫，彻底禁止全屏程序下滚入主缓冲区历史记录；将 `DECSET 1007` 备用屏方向键转译（`\x1b[A`/`\x1b[B` 与 DECCKM `\x1bOA`/`\x1bOB`）扩展至主屏全屏 TUI（`APP_CURSOR && !SHOW_CURSOR`，如 Linux `procps-ng top`），且不误伤常规 Shell 或命令行进度动画；在 `ScrollAccumulator` 中改进像素轻滚累积与有界单次批量写入，修复 `htop` 轻滚无响应问题；并将传统 X10 滚轮坐标钳制在纯 7 位可打印 ASCII 范围（`1..=94`，`0x21..=0x7E`），彻底杜绝 Windows ConPTY 将 `>= 0x80` 字节扩展为 `U+FFFD` 造成协议失步并泄漏 `'q'` 键导致 `htop` 突然退出的问题。
+
 ## [2.1.1] - 2026-12-30
 
 ### 亮点
