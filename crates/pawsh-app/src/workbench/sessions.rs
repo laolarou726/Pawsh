@@ -32,8 +32,8 @@ use gpui_kit::{AppContext, Context, Entity, Window};
 use pawsh_components::TextEditState;
 use pawsh_core::{
     CONTROL_SILENT_RECONNECT, ConnectionState, DesktopSize, EnvironmentVisualStyle, LayoutNode,
-    PaneId, SessionId, SessionTarget, SpatialDirection, SplitDirection, TabId, TerminalInputEvent,
-    TerminalSize, TransportControl,
+    PaneId, SessionId, SessionReconnectUpdate, SessionTarget, SpatialDirection, SplitDirection,
+    TabId, TerminalInputEvent, TerminalSize, TransportControl,
 };
 use pawsh_plugin_api::{
     CommandInterceptDecision, HostEvent, ObserverInterest, TabOrganizationProvider,
@@ -1040,12 +1040,15 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((target, size, was_reconnecting)) =
+        let Some((target, size, can_accelerate_in_place)) =
             self.state.sessions.get(&session_id).map(|m| {
                 (
                     m.target.clone(),
                     m.size,
-                    m.connection_state.is_reconnecting(),
+                    should_accelerate_reconnect_in_place(
+                        &m.connection_state,
+                        m.reconnect_status.as_ref(),
+                    ),
                 )
             })
         else {
@@ -1062,9 +1065,11 @@ impl PawshWorkbench {
             return;
         };
 
-        // Fast-path: if the transport is already inside an active auto-reconnect backoff wait
-        // (e.g. SSH), accelerate the retry in-place so buffered keystrokes & auth cache survive.
-        if was_reconnecting
+        // Fast-path: only when the transport is running a managed in-place auto-reconnect loop
+        // (e.g. SSH backoff/dial with `can_cancel: true`), accelerate the retry in-place so
+        // buffered keystrokes & auth cache survive. Non-managed roaming transports like Mosh
+        // (`can_cancel: false`) fall through to `replace_transport` to spawn a fresh client.
+        if can_accelerate_in_place
             && !self.sessions.desktop_pane_views.contains_key(&pane_id)
             && !self.sessions.manager.is_desktop_session(session_id)
             && self
@@ -2109,5 +2114,77 @@ impl PawshWorkbench {
                 self.close_tab_by_id(id, window, cx);
             }
         }
+    }
+}
+
+/// Returns `true` only when a session is actively running a transport-managed, cancellable
+/// in-place auto-reconnect loop (e.g. SSH) that supports accelerating retries via
+/// [`CONTROL_SILENT_RECONNECT`] instead of requiring full transport replacement.
+pub(crate) const fn should_accelerate_reconnect_in_place(
+    state: &ConnectionState,
+    reconnect_status: Option<&SessionReconnectUpdate>,
+) -> bool {
+    state.is_reconnecting()
+        && matches!(
+            reconnect_status,
+            Some(SessionReconnectUpdate::Reconnecting {
+                can_cancel: true,
+                ..
+            })
+        )
+}
+
+#[cfg(test)]
+mod reconnect_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_fast_path_accelerates_managed_ssh_but_replaces_mosh_and_inactive_sessions() {
+        let ssh_reconnecting = SessionReconnectUpdate::Reconnecting {
+            attempt: 2,
+            max_attempts: Some(5),
+            next_retry_ms: 4_000,
+            reason: Some("connection reset".into()),
+            can_cancel: true,
+        };
+        assert!(should_accelerate_reconnect_in_place(
+            &ConnectionState::Reconnecting { attempt: 2 },
+            Some(&ssh_reconnecting),
+        ));
+
+        // Mosh roaming emits `can_cancel: false` — clicking "Reconnect Now" must fall through
+        // to `replace_transport` to spawn a fresh `mosh-client` rather than no-oping.
+        let mosh_roaming = SessionReconnectUpdate::Reconnecting {
+            attempt: 1,
+            max_attempts: None,
+            next_retry_ms: 0,
+            reason: Some("Network offline — Mosh session roaming".into()),
+            can_cancel: false,
+        };
+        assert!(!should_accelerate_reconnect_in_place(
+            &ConnectionState::Reconnecting { attempt: 1 },
+            Some(&mosh_roaming),
+        ));
+
+        // Without explicit managed reconnect metadata or when already inactive/connected,
+        // fall through to full transport replacement.
+        assert!(!should_accelerate_reconnect_in_place(
+            &ConnectionState::Reconnecting { attempt: 1 },
+            None,
+        ));
+        assert!(!should_accelerate_reconnect_in_place(
+            &ConnectionState::Disconnected { reason: None },
+            Some(&ssh_reconnecting),
+        ));
+        assert!(!should_accelerate_reconnect_in_place(
+            &ConnectionState::Failed {
+                error: "timeout".into(),
+            },
+            Some(&ssh_reconnecting),
+        ));
+        assert!(!should_accelerate_reconnect_in_place(
+            &ConnectionState::Connected,
+            None,
+        ));
     }
 }

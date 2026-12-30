@@ -12,10 +12,10 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
-    CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,
-    DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId, SessionNotice,
-    SessionReconnectUpdate, SessionTarget, SessionTransport, TerminalSize, TransportControl,
-    TransportError, TransportStreams, plan_utf8_pty_locale_env,
+    CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY,
+    SessionControlEvent, SessionId, SessionNotice, SessionReconnectUpdate, SessionTarget,
+    SessionTransport, TerminalSize, TransportControl, TransportError, TransportStreams,
+    plan_utf8_pty_locale_env,
 };
 use pawsh_plugin_api::TransportProvider;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -368,15 +368,9 @@ impl SessionTransport for MoshTransport {
                 }
                 Ok(())
             }
-            CONTROL_SILENT_RECONNECT => {
-                let metrics = {
-                    let mut pred = self.predictor.lock();
-                    pred.on_network_change(true, now);
-                    pred.snapshot(now)
-                };
-                self.publish_metrics(metrics);
-                Ok(())
-            }
+            // `CONTROL_SILENT_RECONNECT` intentionally falls through to `Unsupported`: Mosh wraps
+            // an external `mosh-client` process and cannot force a fresh handshake in-place, so
+            // manual "Reconnect Now" must replace the transport and respawn `mosh-client`.
             _ => Err(TransportError::Unsupported(format!(
                 "unsupported Mosh transport control '{}'",
                 control.kind
@@ -748,5 +742,18 @@ mod tests {
         }
         assert!(saw_state, "expected StateChanged(Reconnecting)");
         assert!(saw_update, "expected SessionReconnectUpdate::Reconnecting");
+
+        // Manual "Reconnect Now" (`CONTROL_SILENT_RECONNECT`) must return Unsupported so
+        // PawshWorkbench falls through to `replace_transport` and respawns `mosh-client`.
+        let err = transport
+            .send_control(TransportControl::new(
+                pawsh_core::CONTROL_SILENT_RECONNECT,
+                (),
+            ))
+            .expect_err("MoshTransport must reject CONTROL_SILENT_RECONNECT as Unsupported");
+        assert!(
+            matches!(err, TransportError::Unsupported(_)),
+            "expected TransportError::Unsupported, got: {err:?}"
+        );
     }
 }
