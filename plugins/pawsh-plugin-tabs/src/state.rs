@@ -586,6 +586,87 @@ impl TabsState {
         self.prune_empty_groups();
     }
 
+    /// Migrates live per-session metadata (tab ownership, unread hints, watermarks, OSC 9;4
+    /// progress) from `from_tab` to `to_tab` when sessions move across tabs during split-docking
+    /// or break-pane operations so subsequent `on_tab_closed(from_tab)` cleanup never wipes
+    /// metadata belonging to still-live sessions.
+    pub fn migrate_sessions_to_tab(
+        &mut self,
+        from_tab: TabId,
+        to_tab: TabId,
+        session_ids: &[SessionId],
+    ) {
+        if from_tab == to_tab || session_ids.is_empty() {
+            return;
+        }
+        let fallback_watermark = self.tab_watermarks.get(&from_tab).cloned();
+        let mut moved_unread = false;
+        for &sid in session_ids {
+            self.session_to_tab.insert(sid, to_tab);
+            if let Some(ref wm) = fallback_watermark {
+                self.session_watermarks
+                    .entry(sid)
+                    .or_insert_with(|| wm.clone());
+            }
+            if self.unread_sessions.contains(&sid) {
+                if self.active_tab == Some(to_tab) {
+                    self.unread_sessions.remove(&sid);
+                } else {
+                    moved_unread = true;
+                }
+            }
+        }
+        if moved_unread {
+            self.unread_tabs.insert(to_tab);
+        }
+        let from_still_unread = self
+            .session_to_tab
+            .iter()
+            .any(|(sid, &tid)| tid == from_tab && self.unread_sessions.contains(sid));
+        if !from_still_unread {
+            self.unread_tabs.remove(&from_tab);
+        }
+        for tid in [from_tab, to_tab] {
+            let next_prog = self
+                .session_to_tab
+                .iter()
+                .filter(|(_, t)| **t == tid)
+                .filter_map(|(sid, _)| self.session_progress.get(sid).copied())
+                .find(|p| p.state != TerminalProgressState::Hidden);
+            match next_prog {
+                Some(p) => {
+                    self.tab_progress.insert(tid, p);
+                }
+                None => {
+                    self.tab_progress.remove(&tid);
+                }
+            }
+        }
+    }
+
+    /// Registers sessions adopted into `target_tab` via cross-window split-drop, preserving an
+    /// optional carried watermark per adopted session without mutating `target_tab`'s own
+    /// tab-level watermark, pin, or group state.
+    pub fn adopt_split_sessions(
+        &mut self,
+        target_tab: TabId,
+        session_ids: &[SessionId],
+        watermark: Option<SessionWatermark>,
+    ) {
+        if session_ids.is_empty() {
+            return;
+        }
+        let clamped = watermark.map(|w| w.clamped());
+        for &sid in session_ids {
+            self.session_to_tab.insert(sid, target_tab);
+            if let Some(ref wm) = clamped {
+                self.session_watermarks
+                    .entry(sid)
+                    .or_insert_with(|| wm.clone());
+            }
+        }
+    }
+
     /// Cleans up state tied to a closed session. Returns `true` if visible tab progress changed.
     pub fn on_session_closed(&mut self, session_id: SessionId) -> bool {
         let owner_tab = self.session_to_tab.remove(&session_id);
@@ -1406,5 +1487,66 @@ mod tests {
         // Closing s1 removes tab progress completely.
         assert!(st.on_session_closed(s1));
         assert_eq!(st.progress_for_tab(tid), None);
+    }
+
+    #[test]
+    fn migrate_sessions_to_tab_preserves_watermarks_and_progress_across_tab_close() {
+        let mut st = TabsState::default();
+        let src_tab = TabId::new();
+        let dst_tab = TabId::new();
+        let s_src = SessionId::new();
+        let s_dst = SessionId::new();
+        st.on_tab_opened(src_tab, s_src);
+        st.on_tab_opened(dst_tab, s_dst);
+        st.active_tab = Some(dst_tab);
+
+        let wm = SessionWatermark {
+            enabled: true,
+            text: "PROD-DB".to_string(),
+            color: Some(RgbColor::new(239, 68, 68)),
+            opacity: 0.25,
+            font_scale: 1.0,
+        };
+        st.set_watermark(src_tab, None, &wm);
+        let prog = TerminalProgressUpdate {
+            state: TerminalProgressState::Normal,
+            progress: Some(64),
+        };
+        assert!(st.set_progress(Some(src_tab), s_src, prog));
+        assert!(st.mark_session_activity(s_src));
+        assert!(st.unread_tabs.contains(&src_tab));
+
+        // Migrate before closing src_tab (exact dock-tab-into-split sequence).
+        st.migrate_sessions_to_tab(src_tab, dst_tab, &[s_src]);
+        st.on_tab_closed(src_tab);
+
+        // Watermark & progress survived on s_src under dst_tab; unread cleared since dst_tab is active.
+        assert_eq!(st.session_to_tab.get(&s_src), Some(&dst_tab));
+        assert_eq!(
+            st.resolve_watermark(dst_tab, s_src)
+                .map(|resolved| resolved.text),
+            Some("PROD-DB".to_string())
+        );
+        assert_eq!(st.progress_for_tab(dst_tab), Some(prog));
+        assert!(!st.unread_sessions.contains(&s_src));
+        assert!(!st.unread_tabs.contains(&src_tab));
+
+        // Cross-window split adoption registers session ownership & carries watermark without
+        // overwriting target tab's own tab-level watermark.
+        let s_remote = SessionId::new();
+        let remote_wm = SessionWatermark {
+            enabled: true,
+            text: "STAGING".to_string(),
+            color: None,
+            opacity: 0.2,
+            font_scale: 1.0,
+        };
+        st.adopt_split_sessions(dst_tab, &[s_remote], Some(remote_wm));
+        assert_eq!(st.session_to_tab.get(&s_remote), Some(&dst_tab));
+        assert_eq!(
+            st.resolve_watermark(dst_tab, s_remote).map(|w| w.text),
+            Some("STAGING".to_string())
+        );
+        assert_eq!(st.resolve_watermark(dst_tab, s_dst), None);
     }
 }

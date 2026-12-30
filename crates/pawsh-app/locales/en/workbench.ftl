@@ -64,6 +64,10 @@ core-drag-badge_new_window = ↗ New Window
 core-drag-badge_move_to_window = ↘ Move Here
 core-drop_overlay-move_tab = Drop to move "{ $title }" into this window
 core-drop_overlay-move_group = Drop to move group "{ $name }" ({ $count }) into this window
+core-split_drop-left = Split Left
+core-split_drop-right = Split Right
+core-split_drop-top = Split Top
+core-split_drop-bottom = Split Bottom
 
 # Plugin tabs & standalone windows
 core-plugin_view-unavailable = This plugin view is no longer active.

@@ -134,4 +134,21 @@ impl TabOrganizationProvider for TabsOrganizationService {
     fn apply_adopted_tab_metadata(&self, meta: AdoptedTabOrgMetadata) {
         self.shared.write().apply_adopted_tab_metadata(meta);
     }
+
+    fn migrate_sessions_to_tab(&self, from_tab: TabId, to_tab: TabId, session_ids: &[SessionId]) {
+        self.shared
+            .write()
+            .migrate_sessions_to_tab(from_tab, to_tab, session_ids);
+    }
+
+    fn adopt_split_sessions(
+        &self,
+        target_tab: TabId,
+        session_ids: &[SessionId],
+        watermark: Option<SessionWatermark>,
+    ) {
+        self.shared
+            .write()
+            .adopt_split_sessions(target_tab, session_ids, watermark);
+    }
 }

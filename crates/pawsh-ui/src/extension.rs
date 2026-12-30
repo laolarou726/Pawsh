@@ -1920,6 +1920,13 @@ impl UiExtensionRegistry {
         out
     }
 
+    /// Returns `true` when at least one active UI plugin provides split-pane workspace layouts
+    /// (e.g. `pawsh.split_panes` is enabled and active).
+    #[inline]
+    pub fn has_workspace_layout(&self) -> bool {
+        !self.active_layout.is_empty()
+    }
+
     pub fn render_workspace_layout(
         &self,
         layout: &LayoutNode,

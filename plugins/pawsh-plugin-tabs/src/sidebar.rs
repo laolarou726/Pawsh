@@ -793,7 +793,9 @@ fn render_sidebar_group_header(
                 .on_drag(drag_payload, move |payload, _, _, cx| {
                     let (name, count) = match payload {
                         TabDragPayload::Group { name, count, .. } => (name.clone(), Some(*count)),
-                        TabDragPayload::Tab { title, .. } => (title.clone(), None),
+                        TabDragPayload::Tab { title, .. } | TabDragPayload::Pane { title, .. } => {
+                            (title.clone(), None)
+                        }
                     };
                     let hub = preview_hub.clone();
                     let detach = detach_label.clone();
@@ -825,6 +827,15 @@ fn render_sidebar_group_header(
                                 if *dragged == group_id {
                                     return;
                                 }
+                                let mid_y = f32::from(ev.bounds.origin.y)
+                                    + f32::from(ev.bounds.size.height) * 0.5;
+                                if f32::from(ev.event.position.y) >= mid_y {
+                                    DragDropIndicator::AfterGroup(group_id)
+                                } else {
+                                    DragDropIndicator::BeforeGroup(group_id)
+                                }
+                            }
+                            TabDragPayload::Pane { .. } => {
                                 let mid_y = f32::from(ev.bounds.origin.y)
                                     + f32::from(ev.bounds.size.height) * 0.5;
                                 if f32::from(ev.event.position.y) >= mid_y {
@@ -1152,10 +1163,7 @@ fn render_sidebar_tab_node(
                     select_sink(HostAction::SelectTab(tab_id), window, cx);
                 })
                 .on_drag(drag_payload, move |payload, _, _, cx| {
-                    let label = match payload {
-                        TabDragPayload::Tab { title, .. } => title.clone(),
-                        TabDragPayload::Group { name, .. } => name.clone(),
-                    };
+                    let label = payload.display_label().to_string();
                     let hub = preview_hub.clone();
                     let detach = detach_label.clone();
                     let dock = dock_label.clone();
@@ -1325,6 +1333,19 @@ fn render_sidebar_tab_node(
         };
         let pane_title = pane.title.clone();
         let pane_accent = theme.accent;
+        let pane_drag_payload = TabDragPayload::Pane {
+            source_window_id: ctx.window_id,
+            tab_id: pane_tab_id,
+            pane_id,
+            title: pane_title.clone(),
+            color: tab.color_tag.clone(),
+        };
+        let pane_preview_bg = ct.popover_bg;
+        let pane_preview_fg = ct.text;
+        let pane_preview_border = pane_accent.alpha(0.65);
+        let pane_preview_hub = ctx.preview_hub.clone();
+        let pane_detach_label = I18nUiExt::msg(ctx.i18n.as_ref(), TabsKey::DragBadgeNewWindow);
+        let pane_dock_label = I18nUiExt::msg(ctx.i18n.as_ref(), TabsKey::DragBadgeMoveToWindow);
 
         let p_row = with_hover_motion(
             ("tabs-sb-pane-hover", pane_key),
@@ -1353,6 +1374,20 @@ fn render_sidebar_tab_node(
                             window,
                             cx,
                         );
+                    })
+                    .on_drag(pane_drag_payload, move |payload, _, _, cx| {
+                        cx.new(|_| TabDragPreview {
+                            label: SharedString::from(payload.display_label().to_string()),
+                            accent: pane_accent,
+                            bg: pane_preview_bg,
+                            fg: pane_preview_fg,
+                            border: pane_preview_border,
+                            is_group: false,
+                            count: None,
+                            workspace_hub: pane_preview_hub.clone(),
+                            detach_label: pane_detach_label.clone(),
+                            dock_label: pane_dock_label.clone(),
+                        })
                     })
                     .child(
                         StatusDot::new(dot)
@@ -1484,6 +1519,9 @@ mod tests {
                 active_popover: None,
                 settings_open: false,
                 active_settings_tab: None,
+                active_settings_sub_section: None,
+                settings_highlight_anchor: None,
+                mcp_server_enabled: false,
                 reduce_motion: false,
                 commands: &self.commands,
                 quick_connect: &[],

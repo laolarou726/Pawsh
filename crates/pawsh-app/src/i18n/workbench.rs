@@ -68,6 +68,10 @@ pawsh_core::define_catalog! {
         DragBadgeMoveToWindow => "drag.badge_move_to_window",
         DropOverlayMoveTab => "drop_overlay.move_tab" (fn drop_overlay_move_tab(title)),
         DropOverlayMoveGroup => "drop_overlay.move_group" (fn drop_overlay_move_group(name, count)),
+        SplitDropLeft => "split_drop.left",
+        SplitDropRight => "split_drop.right",
+        SplitDropTop => "split_drop.top",
+        SplitDropBottom => "split_drop.bottom",
 
         // Plugin tabs & standalone windows
         PluginViewUnavailable => "plugin_view.unavailable",

@@ -210,6 +210,55 @@ impl LayoutNode {
         }
     }
 
+    /// Splits the leaf matching `target` into a 50/50 split placing `inserted` on the chosen
+    /// cardinal `side` of `target`.
+    ///
+    /// - [`SpatialDirection::Left`]: `Horizontal` split with `inserted` on the left (`first`)
+    /// - [`SpatialDirection::Right`]: `Horizontal` split with `inserted` on the right (`second`)
+    /// - [`SpatialDirection::Up`]: `Vertical` split with `inserted` on top (`first`)
+    /// - [`SpatialDirection::Down`]: `Vertical` split with `inserted` on bottom (`second`)
+    ///
+    /// Returns `Ok(())` if `target` was found and split, or `Err(inserted)` without mutating
+    /// the tree if `target` was absent.
+    pub fn split_pane_with_subtree(
+        &mut self,
+        target: PaneId,
+        side: SpatialDirection,
+        inserted: Self,
+    ) -> Result<(), Self> {
+        match self {
+            Self::Leaf {
+                pane_id,
+                session_id,
+            } if *pane_id == target => {
+                let existing = Self::Leaf {
+                    pane_id: *pane_id,
+                    session_id: *session_id,
+                };
+                let (direction, first, second) = match side {
+                    SpatialDirection::Left => (SplitDirection::Horizontal, inserted, existing),
+                    SpatialDirection::Right => (SplitDirection::Horizontal, existing, inserted),
+                    SpatialDirection::Up => (SplitDirection::Vertical, inserted, existing),
+                    SpatialDirection::Down => (SplitDirection::Vertical, existing, inserted),
+                };
+                *self = Self::Split {
+                    direction,
+                    ratio: 0.5,
+                    first: Box::new(first),
+                    second: Box::new(second),
+                };
+                Ok(())
+            }
+            Self::Leaf { .. } => Err(inserted),
+            Self::Split { first, second, .. } => {
+                match first.split_pane_with_subtree(target, side, inserted) {
+                    Ok(()) => Ok(()),
+                    Err(returned) => second.split_pane_with_subtree(target, side, returned),
+                }
+            }
+        }
+    }
+
     /// Removes `target` from the tree, collapsing its parent split if needed.
     ///
     /// Returns:
@@ -1094,5 +1143,64 @@ mod tests {
         assert_eq!(nested.pane_ids(), vec![p4, p1, p3, p2]);
         assert!(nested.rotate_counter_clockwise());
         assert_eq!(nested, nested_initial);
+    }
+
+    #[test]
+    fn split_pane_with_subtree_covers_all_four_sides_multi_pane_and_missing_target() {
+        let (p1, s1) = (PaneId::new(), SessionId::new());
+        let (p2, s2) = (PaneId::new(), SessionId::new());
+        let (p3, s3) = (PaneId::new(), SessionId::new());
+        let missing = PaneId::new();
+
+        // Missing target returns Err(inserted) without mutating tree.
+        let mut tree = LayoutNode::leaf(p1, s1);
+        let err = tree
+            .split_pane_with_subtree(missing, SpatialDirection::Right, LayoutNode::leaf(p2, s2))
+            .expect_err("missing target must return inserted subtree");
+        assert_eq!(err, LayoutNode::leaf(p2, s2));
+        assert_eq!(tree, LayoutNode::leaf(p1, s1));
+
+        // Left places inserted as first in Horizontal split.
+        let mut left_tree = LayoutNode::leaf(p1, s1);
+        left_tree
+            .split_pane_with_subtree(p1, SpatialDirection::Left, LayoutNode::leaf(p2, s2))
+            .expect("left split should succeed");
+        assert_eq!(left_tree.pane_ids(), vec![p2, p1]);
+        let lb = left_tree.compute_bounds();
+        assert!(lb[0].rect.x < lb[1].rect.x);
+
+        // Right places inserted as second in Horizontal split.
+        let mut right_tree = LayoutNode::leaf(p1, s1);
+        right_tree
+            .split_pane_with_subtree(p1, SpatialDirection::Right, LayoutNode::leaf(p2, s2))
+            .expect("right split should succeed");
+        assert_eq!(right_tree.pane_ids(), vec![p1, p2]);
+        let rb = right_tree.compute_bounds();
+        assert!(rb[0].rect.x < rb[1].rect.x);
+
+        // Up places inserted as first in Vertical split.
+        let mut up_tree = LayoutNode::leaf(p1, s1);
+        up_tree
+            .split_pane_with_subtree(p1, SpatialDirection::Up, LayoutNode::leaf(p2, s2))
+            .expect("up split should succeed");
+        assert_eq!(up_tree.pane_ids(), vec![p2, p1]);
+        let ub = up_tree.compute_bounds();
+        assert!(ub[0].rect.y < ub[1].rect.y);
+
+        // Down places a multi-pane subtree as second in Vertical split, preserving all leaves.
+        let mut sub = LayoutNode::leaf(p2, s2);
+        assert!(sub.split_pane(p2, SplitDirection::Horizontal, p3, s3));
+        let mut down_tree = LayoutNode::leaf(p1, s1);
+        down_tree
+            .split_pane_with_subtree(p1, SpatialDirection::Down, sub)
+            .expect("down subtree split should succeed");
+        assert_eq!(down_tree.pane_ids(), vec![p1, p2, p3]);
+        assert_eq!(down_tree.session_for_pane(p1), Some(s1));
+        assert_eq!(down_tree.session_for_pane(p2), Some(s2));
+        assert_eq!(down_tree.session_for_pane(p3), Some(s3));
+        let db = down_tree.compute_bounds();
+        assert!(db[0].rect.y < db[1].rect.y);
+        assert!(db[0].rect.y < db[2].rect.y);
+        assert!(db[1].rect.x < db[2].rect.x);
     }
 }

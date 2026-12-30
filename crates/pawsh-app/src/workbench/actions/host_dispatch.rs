@@ -244,6 +244,27 @@ impl PawshWorkbench {
                     cx.notify();
                 }
             }
+            HostAction::DockTabIntoSplit {
+                source_tab_id,
+                target_pane_id,
+                side,
+            } => {
+                self.dock_tab_into_pane_split(source_tab_id, target_pane_id, side, window, cx);
+            }
+            HostAction::MovePaneIntoSplit {
+                source_pane_id,
+                target_pane_id,
+                side,
+            } => {
+                self.move_pane_into_split(source_pane_id, target_pane_id, side, window, cx);
+            }
+            HostAction::BreakPaneToTab {
+                pane_id,
+                target_tab_id,
+                place_after,
+            } => {
+                self.break_pane_to_tab(pane_id, target_tab_id, place_after, window, cx);
+            }
             HostAction::OpenOverlay(id) => {
                 self.set_active_popover(None, cx);
                 self.set_active_overlay(Some(id), cx);
@@ -1150,6 +1171,7 @@ impl PawshWorkbench {
                         None,
                         None,
                         true,
+                        None,
                         window,
                         cx,
                     );

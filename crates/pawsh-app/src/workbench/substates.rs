@@ -89,6 +89,8 @@ pub struct LayoutState {
     pub(super) window_size_dirty: bool,
     pub(super) core_tab_drag_indicator: Option<TabDropIndicator>,
     pub(super) active_tab_drag: Option<window_drag::ActiveTabDragSession>,
+    pub(super) split_drop_preview: Option<window_drag::SplitDropPreview>,
+    pub(super) split_drop_motion: window_drag::SplitPreviewMotion,
     pub panel_dock_registry: Arc<PanelDockRegistry>,
     pub(super) last_drawer_animating: bool,
     pub(crate) plugin_blocks_terminal_ime: bool,

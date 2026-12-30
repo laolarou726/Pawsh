@@ -2,7 +2,7 @@ use crate::commands::CommandId;
 use pawsh_config::SidePanelDock;
 use pawsh_core::{
     CommandBlockId, ConnectionState, DesktopLiveSettings, Locale, LogLevel, Osc133Marker, PaneId,
-    PluginId, RgbColor, SessionId, SessionNotice, SessionTarget, SplitDirection,
+    PluginId, RgbColor, SessionId, SessionNotice, SessionTarget, SpatialDirection, SplitDirection,
     SystemHighContrast, TabId, TerminalSize, ThemeTone, TransportControl, TransportPluginEvent,
 };
 use serde::{Deserialize, Serialize};
@@ -863,6 +863,27 @@ pub enum HostAction {
     /// Safely promotes any secondary panes in multi-pane tabs to top-level tabs
     /// (invoked automatically when `pawsh.split_panes` is disabled so zero shells are killed).
     PromoteSplitsToTabs,
+    /// Docks an existing terminal/desktop tab (`source_tab_id`) into a 50/50 split adjacent to
+    /// `target_pane_id` along `side` without restarting any live sessions.
+    DockTabIntoSplit {
+        source_tab_id: TabId,
+        target_pane_id: PaneId,
+        side: SpatialDirection,
+    },
+    /// Moves an existing split pane (`source_pane_id`) into a 50/50 split adjacent to
+    /// `target_pane_id` along `side` without restarting its live session.
+    MovePaneIntoSplit {
+        source_pane_id: PaneId,
+        target_pane_id: PaneId,
+        side: SpatialDirection,
+    },
+    /// Breaks `pane_id` out of a multi-pane tab into a standalone tab, optionally positioned
+    /// before or after `target_tab_id`.
+    BreakPaneToTab {
+        pane_id: PaneId,
+        target_tab_id: Option<TabId>,
+        place_after: bool,
+    },
 
     // --- Overlays, Popovers & Core Preferences ---
     OpenOverlay(OverlayId),
@@ -1212,6 +1233,36 @@ impl fmt::Debug for HostAction {
                 .field("ratio", ratio)
                 .finish(),
             Self::PromoteSplitsToTabs => f.write_str("PromoteSplitsToTabs"),
+            Self::DockTabIntoSplit {
+                source_tab_id,
+                target_pane_id,
+                side,
+            } => f
+                .debug_struct("DockTabIntoSplit")
+                .field("source_tab_id", source_tab_id)
+                .field("target_pane_id", target_pane_id)
+                .field("side", side)
+                .finish(),
+            Self::MovePaneIntoSplit {
+                source_pane_id,
+                target_pane_id,
+                side,
+            } => f
+                .debug_struct("MovePaneIntoSplit")
+                .field("source_pane_id", source_pane_id)
+                .field("target_pane_id", target_pane_id)
+                .field("side", side)
+                .finish(),
+            Self::BreakPaneToTab {
+                pane_id,
+                target_tab_id,
+                place_after,
+            } => f
+                .debug_struct("BreakPaneToTab")
+                .field("pane_id", pane_id)
+                .field("target_tab_id", target_tab_id)
+                .field("place_after", place_after)
+                .finish(),
             Self::OpenOverlay(id) => f.debug_tuple("OpenOverlay").field(id).finish(),
             Self::CloseOverlay => f.write_str("CloseOverlay"),
             Self::ToggleOverlay(id) => f.debug_tuple("ToggleOverlay").field(id).finish(),

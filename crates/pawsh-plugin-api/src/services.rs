@@ -180,6 +180,17 @@ pub struct TabSlotRect {
     pub bottom: f32,
 }
 
+/// Measured visible split-pane geometry in window-local logical coordinates used for
+/// Windows-Snap-style drag-tab-to-split hit-testing and drop-preview rendering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneSlotRect {
+    pub pane_id: PaneId,
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
 /// Live visual state shown inside a floating tab drag preview pill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(
@@ -245,6 +256,9 @@ pub trait WorkspaceHub: Send + Sync {
     /// Publishes measured tab pill hit rectangles (window-local logical coordinates) for `window_id`.
     fn update_window_tab_slots(&self, _window_id: WindowId, _slots: Vec<TabSlotRect>) {}
 
+    /// Publishes measured visible pane hit rectangles (window-local logical coordinates) for `window_id`.
+    fn update_window_pane_slots(&self, _window_id: WindowId, _slots: Vec<PaneSlotRect>) {}
+
     /// Returns the live visual drag badge mode updated by the active tab drag tracker.
     fn active_tab_drag_visual_mode(&self) -> TabDragVisualMode {
         TabDragVisualMode::InWindow
@@ -283,8 +297,9 @@ pub struct TabOrgSnapshot {
     pub unread_sessions: Vec<SessionId>,
 }
 
-/// Shared drag-and-drop payload for reordering tabs and tab groups across the top tab strip
-/// and left sidebar views with zero cross-plugin compile-time dependencies.
+/// Shared drag-and-drop payload for reordering tabs, tab groups, and split panes across the
+/// top tab strip, split pane headers, and left sidebar views with zero cross-plugin compile-time
+/// dependencies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabDragPayload {
     Tab {
@@ -301,10 +316,17 @@ pub enum TabDragPayload {
         color: String,
         count: usize,
     },
+    Pane {
+        source_window_id: WindowId,
+        tab_id: TabId,
+        pane_id: PaneId,
+        title: String,
+        color: Option<String>,
+    },
 }
 
 impl TabDragPayload {
-    /// Returns the originating window ID for either a dragged tab or dragged group.
+    /// Returns the originating window ID for a dragged tab, group, or split pane.
     #[inline]
     pub const fn source_window_id(&self) -> WindowId {
         match self {
@@ -313,7 +335,19 @@ impl TabDragPayload {
             }
             | Self::Group {
                 source_window_id, ..
+            }
+            | Self::Pane {
+                source_window_id, ..
             } => *source_window_id,
+        }
+    }
+
+    /// Returns the human-readable title/name carried by this drag payload.
+    #[inline]
+    pub fn display_label(&self) -> &str {
+        match self {
+            Self::Tab { title, .. } | Self::Pane { title, .. } => title.as_str(),
+            Self::Group { name, .. } => name.as_str(),
         }
     }
 }
@@ -430,6 +464,28 @@ pub trait TabOrganizationProvider: Send + Sync {
 
     /// Restores pin, group, and watermark metadata for tabs adopted from another window.
     fn apply_adopted_tab_metadata(&self, _meta: AdoptedTabOrgMetadata) {}
+
+    /// Migrates live per-session metadata (tab ownership, unread hints, watermarks, OSC 9;4
+    /// progress) from `from_tab` to `to_tab` before closing or shrinking `from_tab` during
+    /// split-docking or break-pane operations.
+    fn migrate_sessions_to_tab(
+        &self,
+        _from_tab: TabId,
+        _to_tab: TabId,
+        _session_ids: &[SessionId],
+    ) {
+    }
+
+    /// Registers sessions adopted into `target_tab` via cross-window split-drop, carrying over
+    /// an optional watermark onto each adopted session without altering `target_tab`'s own
+    /// tab-level watermark, pin, or group state.
+    fn adopt_split_sessions(
+        &self,
+        _target_tab: TabId,
+        _session_ids: &[SessionId],
+        _watermark: Option<SessionWatermark>,
+    ) {
+    }
 }
 
 /// Core-registered read-only terminal session inspection service consumed by `pawsh.search`

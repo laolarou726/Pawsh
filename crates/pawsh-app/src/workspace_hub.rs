@@ -17,11 +17,12 @@ use pawsh_config::{
     WorkspaceState,
 };
 use pawsh_core::{
-    PaneId, RgbColor, SessionControlEvent, SessionId, SystemHighContrast, TabId, WindowId,
+    PaneId, RgbColor, SessionControlEvent, SessionId, SpatialDirection, SystemHighContrast, TabId,
+    WindowId,
 };
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{
-    AdoptedTabOrgMetadata, BroadcastTargetInfo, TabDragVisualMode, TabSlotRect,
+    AdoptedTabOrgMetadata, BroadcastTargetInfo, PaneSlotRect, TabDragVisualMode, TabSlotRect,
     TerminalProgressUpdate, WorkspaceHub, WorkspaceWindowInfo,
 };
 use pawsh_term::worker::SessionWorkerHandle;
@@ -63,6 +64,8 @@ pub struct DetachedTabTransfer {
     pub tab_org: Option<AdoptedTabOrgMetadata>,
     pub target_tab_id: Option<TabId>,
     pub place_after: bool,
+    /// Optional split-pane drop destination inside the target window's active tab.
+    pub target_split: Option<(PaneId, SpatialDirection)>,
 }
 
 impl DetachedTabTransfer {
@@ -86,6 +89,7 @@ impl DetachedTabTransfer {
             tab_org: None,
             target_tab_id,
             place_after,
+            target_split: None,
         }
     }
 }
@@ -103,6 +107,8 @@ pub struct CrossWindowDragPreview {
     pub place_after: bool,
     pub insertion_x: Option<f32>,
     pub over_titlebar: bool,
+    /// Optional Windows-Snap split-pane target when hovering a session pane in the target window.
+    pub split_target: Option<(PaneSlotRect, SpatialDirection)>,
 }
 
 /// Cross-window adoption request sent by a target window when a tab dragged from `source_window_id`
@@ -167,6 +173,7 @@ struct HubInner {
     window_order: Vec<WindowId>,
     window_meta: HashMap<WindowId, (String, usize)>,
     window_tab_slots: HashMap<WindowId, Vec<TabSlotRect>>,
+    window_pane_slots: HashMap<WindowId, Vec<PaneSlotRect>>,
     by_window: HashMap<WindowId, Vec<WindowSessionEntry>>,
     workers: HashMap<SessionId, SessionWorkerHandle>,
     control_router: Option<ControlRouterState>,
@@ -296,6 +303,7 @@ impl WorkspaceHubState {
         guard.by_window.remove(&window_id);
         guard.window_meta.remove(&window_id);
         guard.window_tab_slots.remove(&window_id);
+        guard.window_pane_slots.remove(&window_id);
         guard.window_order.retain(|id| *id != window_id);
         guard.adopt_requests.remove(&window_id);
         guard.incoming_tabs.remove(&window_id);
@@ -316,6 +324,24 @@ impl WorkspaceHubState {
         self.inner
             .read()
             .window_tab_slots
+            .get(&window_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Updates measured visible split-pane hit rectangles published by `window_id`.
+    pub fn update_window_pane_slots(&self, window_id: WindowId, slots: Vec<PaneSlotRect>) {
+        self.inner
+            .write()
+            .window_pane_slots
+            .insert(window_id, slots);
+    }
+
+    /// Returns measured visible split-pane hit rectangles published by `window_id`.
+    pub fn window_pane_slots(&self, window_id: WindowId) -> Vec<PaneSlotRect> {
+        self.inner
+            .read()
+            .window_pane_slots
             .get(&window_id)
             .cloned()
             .unwrap_or_default()
@@ -589,6 +615,13 @@ impl WorkspaceHub for WorkspaceHubState {
 
     fn update_window_tab_slots(&self, window_id: WindowId, slots: Vec<TabSlotRect>) {
         self.inner.write().window_tab_slots.insert(window_id, slots);
+    }
+
+    fn update_window_pane_slots(&self, window_id: WindowId, slots: Vec<PaneSlotRect>) {
+        self.inner
+            .write()
+            .window_pane_slots
+            .insert(window_id, slots);
     }
 
     fn active_tab_drag_visual_mode(&self) -> TabDragVisualMode {

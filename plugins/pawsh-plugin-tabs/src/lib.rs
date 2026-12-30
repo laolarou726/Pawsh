@@ -760,6 +760,24 @@ impl TabsUiPlugin {
                         HostAction::NotifyPluginUi,
                     ];
                 }
+                if let TabDragPayload::Pane {
+                    source_window_id,
+                    pane_id,
+                    ..
+                } = payload
+                {
+                    if source_window_id == target_window_id {
+                        return vec![
+                            HostAction::BreakPaneToTab {
+                                pane_id,
+                                target_tab_id: Some(target_tab_id),
+                                place_after: effective_after,
+                            },
+                            HostAction::NotifyPluginUi,
+                        ];
+                    }
+                    return vec![HostAction::NotifyPluginUi];
+                }
                 let order = st.known_tab_order.clone();
                 let next_order = match payload {
                     TabDragPayload::Tab { tab_id, .. } => {
@@ -771,6 +789,7 @@ impl TabsUiPlugin {
                         effective_after,
                         &order,
                     ),
+                    TabDragPayload::Pane { .. } => order,
                 };
                 vec![
                     HostAction::ReorderTabs(next_order),
@@ -804,6 +823,30 @@ impl TabsUiPlugin {
                         HostAction::NotifyPluginUi,
                     ];
                 }
+                if let TabDragPayload::Pane {
+                    source_window_id,
+                    pane_id,
+                    ..
+                } = payload
+                {
+                    if source_window_id == target_window_id {
+                        let members = st.group_member_tabs(target_group_id, &st.known_tab_order);
+                        let anchor = if effective_after {
+                            members.last().copied()
+                        } else {
+                            members.first().copied()
+                        };
+                        return vec![
+                            HostAction::BreakPaneToTab {
+                                pane_id,
+                                target_tab_id: anchor,
+                                place_after: effective_after,
+                            },
+                            HostAction::NotifyPluginUi,
+                        ];
+                    }
+                    return vec![HostAction::NotifyPluginUi];
+                }
                 let order = st.known_tab_order.clone();
                 let next_order = match payload {
                     TabDragPayload::Tab { tab_id, .. } => {
@@ -815,6 +858,7 @@ impl TabsUiPlugin {
                         effective_after,
                         &order,
                     ),
+                    TabDragPayload::Pane { .. } => order,
                 };
                 vec![
                     HostAction::ReorderTabs(next_order),
@@ -868,6 +912,21 @@ impl TabsUiPlugin {
                             ];
                         }
                     }
+                    TabDragPayload::Pane {
+                        source_window_id,
+                        pane_id,
+                        ..
+                    } if source_window_id == target_window_id => {
+                        return vec![
+                            HostAction::BreakPaneToTab {
+                                pane_id,
+                                target_tab_id: None,
+                                place_after: true,
+                            },
+                            HostAction::NotifyPluginUi,
+                        ];
+                    }
+                    TabDragPayload::Pane { .. } => {}
                 }
                 vec![HostAction::NotifyPluginUi]
             }

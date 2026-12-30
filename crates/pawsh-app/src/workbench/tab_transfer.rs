@@ -1,5 +1,6 @@
 //! Cross-window tab drag-and-drop, tab detachment to new windows, and live session adoption.
 
+use super::state::{WorkspaceTab, layout_leaves};
 use super::workspace_persistence::resolve_startup_window_size;
 use super::{
     PawshWorkbench, WorkbenchStartupMode, all_workbench_windows, backdrop_blur,
@@ -15,7 +16,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext, BorrowAppContext, Bounds, Context, DisplayId, DragMoveEvent,
     Pixels, Point, Window,
 };
-use pawsh_core::{PaneId, SessionId, TabId, WindowId};
+use pawsh_core::{LayoutNode, PaneId, SessionId, SpatialDirection, TabId, WindowId};
 use pawsh_plugin_api::{
     AdoptedTabGroupInfo, AdoptedTabOrgMetadata, HostEvent, PluginHost, TabDragPayload,
     TabDragVisualMode, TabOrganizationProvider, TerminalProgressState, TerminalProgressUpdate,
@@ -56,11 +57,34 @@ impl PawshWorkbench {
                     .map(|t| t.id)
                     .collect()
             }
+            TabDragPayload::Pane {
+                tab_id, pane_id, ..
+            } => self
+                .state
+                .tabs
+                .iter()
+                .find(|t| {
+                    t.id == *tab_id && !t.is_plugin_view() && t.layout.contains_pane(*pane_id)
+                })
+                .map_or_else(Vec::new, |t| vec![t.id]),
         }
     }
 
     /// Returns `true` if `payload` can be torn off into a brand-new window (leaves >= 1 tab open).
     pub(super) fn can_detach_payload_to_new_window(&self, payload: &TabDragPayload) -> bool {
+        if let TabDragPayload::Pane {
+            tab_id, pane_id, ..
+        } = payload
+        {
+            return self
+                .state
+                .tabs
+                .iter()
+                .find(|t| {
+                    t.id == *tab_id && !t.is_plugin_view() && t.layout.contains_pane(*pane_id)
+                })
+                .is_some_and(|t| t.layout.pane_count() > 1 || self.state.tabs.len() > 1);
+        }
         let moving = self.transferable_tabs_for_payload(payload);
         !moving.is_empty() && moving.len() < self.state.tabs.len()
     }
@@ -72,7 +96,126 @@ impl PawshWorkbench {
         match payload {
             TabDragPayload::Tab { title, .. } => (title.clone(), moving_ids.len().max(1), false),
             TabDragPayload::Group { name, .. } => (name.clone(), moving_ids.len().max(1), true),
+            TabDragPayload::Pane { title, .. } => (title.clone(), 1, false),
         }
+    }
+
+    /// Evaluates whether dragging `payload` at `pos` inside THIS window hovers a valid split-pane
+    /// drop half (`Left`, `Right`, `Up`, or `Down`).
+    pub(super) fn resolve_local_split_drop_preview(
+        &self,
+        payload: &TabDragPayload,
+        origin_pos: Point<Pixels>,
+        pos: Point<Pixels>,
+        previous: Option<window_drag::SplitDropPreview>,
+        window: &Window,
+    ) -> Option<window_drag::SplitDropPreview> {
+        if !self.services.ui_extensions.has_workspace_layout()
+            || self.overlays.last_has_interactive_overlay
+        {
+            return None;
+        }
+        let active_tab = self.state.active_tab_ref()?;
+        if active_tab.is_plugin_view() {
+            return None;
+        }
+
+        let (excluded_pane, titlebar_guard) = match payload {
+            TabDragPayload::Tab { tab_id, .. } => {
+                if *tab_id == active_tab.id {
+                    return None;
+                }
+                if !self
+                    .state
+                    .tabs
+                    .iter()
+                    .any(|t| t.id == *tab_id && !t.is_plugin_view())
+                {
+                    return None;
+                }
+                let src_chrome = self.current_chrome_layout();
+                let src_tb_h = self
+                    .chrome
+                    .theme
+                    .ui_scale()
+                    .to_px_f32(src_chrome.titlebar_height());
+                (
+                    None,
+                    Some(window_drag::TitlebarSplitGuard {
+                        origin_pos,
+                        viewport_size: window.viewport_size(),
+                        titlebar_at_bottom: src_chrome.titlebar_at_bottom(),
+                        titlebar_height: src_tb_h,
+                    }),
+                )
+            }
+            TabDragPayload::Pane {
+                tab_id, pane_id, ..
+            } => {
+                let src_tab = self
+                    .state
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == *tab_id && !t.is_plugin_view())?;
+                if !src_tab.layout.contains_pane(*pane_id) {
+                    return None;
+                }
+                if *tab_id == active_tab.id && active_tab.layout.pane_count() <= 1 {
+                    return None;
+                }
+                (Some(*pane_id), None)
+            }
+            TabDragPayload::Group { .. } => return None,
+        };
+
+        let panes = self
+            .services
+            .workspace_hub
+            .window_pane_slots(self.state.window_id);
+        window_drag::hit_test_pane_split_zone(pos, &panes, excluded_pane, previous, titlebar_guard)
+    }
+
+    /// Evaluates whether dragging `payload` over another Pawsh window's session viewport hovers a
+    /// valid split-pane drop half in that target window.
+    pub(super) fn resolve_cross_window_split_target(
+        &self,
+        payload: &TabDragPayload,
+        target_hit: &window_drag::CrossWindowHit,
+        over_titlebar: bool,
+        cx: &Context<Self>,
+    ) -> Option<window_drag::SplitDropPreview> {
+        if over_titlebar
+            || matches!(payload, TabDragPayload::Group { .. })
+            || self.transferable_tabs_for_payload(payload).is_empty()
+        {
+            return None;
+        }
+        let wb_entity = workbench_from_window(target_hit.target_handle, cx)?;
+        let wb_ref = wb_entity.read(cx);
+        if !wb_ref.services.ui_extensions.has_workspace_layout()
+            || wb_ref.overlays.last_has_interactive_overlay
+            || wb_ref
+                .state
+                .active_tab_ref()
+                .is_none_or(WorkspaceTab::is_plugin_view)
+        {
+            return None;
+        }
+        let prev = self
+            .services
+            .workspace_hub
+            .cross_window_drag_preview_for(target_hit.target_window_id)
+            .and_then(|p| p.split_target)
+            .map(|(pane_rect, side)| window_drag::SplitDropPreview {
+                target_pane_id: pane_rect.pane_id,
+                side,
+                pane_rect,
+            });
+        let panes = self
+            .services
+            .workspace_hub
+            .window_pane_slots(target_hit.target_window_id);
+        window_drag::hit_test_pane_split_zone(target_hit.target_local_pos, &panes, None, prev, None)
     }
 
     fn defer_notify_window_by_id(target_window_id: WindowId, cx: &mut Context<Self>) {
@@ -109,6 +252,8 @@ impl PawshWorkbench {
     pub(super) fn cancel_active_tab_drag(&mut self, cx: &mut Context<Self>) {
         self.layout.active_tab_drag = None;
         self.layout.core_tab_drag_indicator = None;
+        self.layout.split_drop_preview = None;
+        self.layout.split_drop_motion.reset();
         self.services
             .workspace_hub
             .set_tab_drag_visual_mode(TabDragVisualMode::InWindow);
@@ -151,73 +296,102 @@ impl PawshWorkbench {
         let hit =
             window_drag::hit_test_other_workbench_window(self.state.window_id, pos, window, cx);
 
-        let (resolved_slot, visual_mode, next_preview) = if let Some(ref target_hit) = hit {
-            let slots = self
-                .services
-                .workspace_hub
-                .window_tab_slots(target_hit.target_window_id);
-            let (target_bottom, target_tb_h) = workbench_from_window(target_hit.target_handle, cx)
-                .map_or_else(
-                    || {
-                        let fallback_scale = pawsh_ui::UiScale::from_window(window);
-                        (false, fallback_scale.to_px_f32(pawsh_ui::TITLEBAR_HEIGHT))
-                    },
-                    |wb| {
-                        let wb_ref = wb.read(cx);
-                        let cl = wb_ref.current_chrome_layout();
-                        (
-                            cl.titlebar_at_bottom(),
-                            wb_ref
-                                .chrome
-                                .theme
-                                .ui_scale()
-                                .to_px_f32(cl.titlebar_height()),
-                        )
-                    },
+        let (resolved_slot, visual_mode, next_preview, next_local_split) =
+            if let Some(ref target_hit) = hit {
+                let slots = self
+                    .services
+                    .workspace_hub
+                    .window_tab_slots(target_hit.target_window_id);
+                let (target_bottom, target_tb_h) =
+                    workbench_from_window(target_hit.target_handle, cx).map_or_else(
+                        || {
+                            let fallback_scale = pawsh_ui::UiScale::from_window(window);
+                            (false, fallback_scale.to_px_f32(pawsh_ui::TITLEBAR_HEIGHT))
+                        },
+                        |wb| {
+                            let wb_ref = wb.read(cx);
+                            let cl = wb_ref.current_chrome_layout();
+                            (
+                                cl.titlebar_at_bottom(),
+                                wb_ref
+                                    .chrome
+                                    .theme
+                                    .ui_scale()
+                                    .to_px_f32(cl.titlebar_height()),
+                            )
+                        },
+                    );
+                let slot = window_drag::resolve_tab_drop_slot_for_bar(
+                    target_hit.target_local_pos,
+                    target_hit.target_viewport_size,
+                    &slots,
+                    target_bottom,
+                    target_tb_h,
                 );
-            let slot = window_drag::resolve_tab_drop_slot_for_bar(
-                target_hit.target_local_pos,
-                target_hit.target_viewport_size,
-                &slots,
-                target_bottom,
-                target_tb_h,
-            );
-            let (label, tab_count, is_group) =
-                Self::resolve_drag_preview_label_and_count(&payload, &moving_ids);
-            let preview = crate::workspace_hub::CrossWindowDragPreview {
-                source_window_id: self.state.window_id,
-                target_window_id: target_hit.target_window_id,
-                label,
-                tab_count,
-                is_group,
-                target_tab_id: slot.target_tab_id,
-                place_after: slot.place_after,
-                insertion_x: slot.insertion_x,
-                over_titlebar: slot.over_titlebar,
-            };
-            (Some(slot), TabDragVisualMode::DockIntoWindow, Some(preview))
-        } else {
-            let src_chrome = self.current_chrome_layout();
-            let src_tb_h = self
-                .chrome
-                .theme
-                .ui_scale()
-                .to_px_f32(src_chrome.titlebar_height());
-            let mode = if self.can_detach_payload_to_new_window(&payload)
-                && window_drag::should_tear_off_tab_drag_for_bar(
+                let split_target = self
+                    .resolve_cross_window_split_target(&payload, target_hit, slot.over_titlebar, cx)
+                    .map(|s| (s.pane_rect, s.side));
+                let (label, tab_count, is_group) =
+                    Self::resolve_drag_preview_label_and_count(&payload, &moving_ids);
+                let preview = crate::workspace_hub::CrossWindowDragPreview {
+                    source_window_id: self.state.window_id,
+                    target_window_id: target_hit.target_window_id,
+                    label,
+                    tab_count,
+                    is_group,
+                    target_tab_id: slot.target_tab_id,
+                    place_after: slot.place_after,
+                    insertion_x: slot.insertion_x,
+                    over_titlebar: slot.over_titlebar,
+                    split_target,
+                };
+                (
+                    Some(slot),
+                    TabDragVisualMode::DockIntoWindow,
+                    Some(preview),
+                    None,
+                )
+            } else {
+                let local_split = self.resolve_local_split_drop_preview(
+                    &payload,
                     origin_pos,
                     pos,
-                    window.viewport_size(),
-                    src_chrome.titlebar_at_bottom(),
-                    src_tb_h,
-                ) {
-                TabDragVisualMode::DetachNewWindow
-            } else {
-                TabDragVisualMode::InWindow
+                    self.layout.split_drop_preview,
+                    window,
+                );
+                let mode = if local_split.is_some() {
+                    TabDragVisualMode::InWindow
+                } else {
+                    let src_chrome = self.current_chrome_layout();
+                    let src_tb_h = self
+                        .chrome
+                        .theme
+                        .ui_scale()
+                        .to_px_f32(src_chrome.titlebar_height());
+                    if self.can_detach_payload_to_new_window(&payload)
+                        && window_drag::should_tear_off_tab_drag_for_bar(
+                            origin_pos,
+                            pos,
+                            window.viewport_size(),
+                            src_chrome.titlebar_at_bottom(),
+                            src_tb_h,
+                        )
+                    {
+                        TabDragVisualMode::DetachNewWindow
+                    } else {
+                        TabDragVisualMode::InWindow
+                    }
+                };
+                (None, mode, None, local_split)
             };
-            (None, mode, None)
-        };
 
+        if self.layout.split_drop_preview != next_local_split {
+            self.layout.split_drop_preview = next_local_split;
+            if next_local_split.is_none() {
+                self.layout.split_drop_motion.reset();
+            }
+            cx.notify();
+        }
         self.services
             .workspace_hub
             .set_tab_drag_visual_mode(visual_mode);
@@ -225,7 +399,7 @@ impl PawshWorkbench {
             .services
             .workspace_hub
             .set_cross_window_drag_preview(next_preview);
-        if hit.is_some() {
+        if hit.is_some() || next_local_split.is_some() {
             self.clear_local_tab_drag_indicator(window, cx);
         }
         if preview_changed {
@@ -258,6 +432,8 @@ impl PawshWorkbench {
         let Some(session) = self.layout.active_tab_drag.take() else {
             return;
         };
+        let prev_split = self.layout.split_drop_preview.take();
+        self.layout.split_drop_motion.reset();
         self.layout.core_tab_drag_indicator = None;
         self.services
             .workspace_hub
@@ -309,15 +485,55 @@ impl PawshWorkbench {
                 target_bottom,
                 target_tb_h,
             );
+            let target_split = self
+                .resolve_cross_window_split_target(
+                    &session.payload,
+                    &target_hit,
+                    slot.over_titlebar,
+                    cx,
+                )
+                .map(|s| (s.target_pane_id, s.side));
             self.transfer_payload_to_window(
                 &session.payload,
                 target_hit.target_window_id,
                 Some(target_hit.target_handle),
                 slot.target_tab_id,
                 slot.place_after,
+                target_split,
                 window,
                 cx,
             );
+            return;
+        }
+
+        if let Some(local_split) = self.resolve_local_split_drop_preview(
+            &session.payload,
+            session.origin_pos,
+            release_pos,
+            prev_split,
+            window,
+        ) {
+            match &session.payload {
+                TabDragPayload::Tab { tab_id, .. } => {
+                    self.dock_tab_into_pane_split(
+                        *tab_id,
+                        local_split.target_pane_id,
+                        local_split.side,
+                        window,
+                        cx,
+                    );
+                }
+                TabDragPayload::Pane { pane_id, .. } => {
+                    self.move_pane_into_split(
+                        *pane_id,
+                        local_split.target_pane_id,
+                        local_split.side,
+                        window,
+                        cx,
+                    );
+                }
+                TabDragPayload::Group { .. } => {}
+            }
             return;
         }
 
@@ -509,11 +725,134 @@ impl PawshWorkbench {
             tab_org: tab_org_meta,
             target_tab_id,
             place_after,
+            target_split: None,
         })
     }
 
-    /// Tears off a single tab or tab group into a newly spawned `PawshWorkbench` window owning
-    /// the live sessions, optionally anchored at `placement`.
+    /// Extracts a single live split pane (or its sole-pane tab) into a [`DetachedTabTransfer`]
+    /// without closing any PTY/SSH session or the remaining panes of the parent tab.
+    pub(super) fn extract_live_pane_transfer(
+        &mut self,
+        pane_id: PaneId,
+        target_tab_id: Option<TabId>,
+        place_after: bool,
+        target_split: Option<(PaneId, SpatialDirection)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<DetachedTabTransfer> {
+        let tab_idx = self
+            .state
+            .tabs
+            .iter()
+            .position(|t| !t.is_plugin_view() && t.layout.contains_pane(pane_id))?;
+        if self.state.tabs[tab_idx].layout.pane_count() <= 1 {
+            let tab_id = self.state.tabs[tab_idx].id;
+            let mut transfer = self.extract_live_tabs_transfer(
+                &[tab_id],
+                None,
+                target_tab_id,
+                place_after,
+                window,
+                cx,
+            )?;
+            transfer.target_split = target_split;
+            return Some(transfer);
+        }
+
+        let source_tab_id = self.state.tabs[tab_idx].id;
+        let carried_watermark = self
+            .services
+            .plugin_host
+            .services()
+            .get::<Arc<dyn TabOrganizationProvider>>()
+            .and_then(|provider| provider.resolve_tab_watermark(source_tab_id));
+
+        let placeholder = LayoutNode::leaf(pane_id, SessionId::new());
+        let old_layout = std::mem::replace(&mut self.state.tabs[tab_idx].layout, placeholder);
+        let (extracted, remaining) = match old_layout.extract_pane(pane_id) {
+            Ok((extracted, Some(remaining))) => (extracted, remaining),
+            Ok((extracted, None)) => {
+                self.state.tabs[tab_idx].layout =
+                    LayoutNode::leaf(extracted.pane_id, extracted.session_id);
+                return None;
+            }
+            Err(restored) => {
+                self.state.tabs[tab_idx].layout = restored;
+                return None;
+            }
+        };
+        self.state.tabs[tab_idx].layout = remaining;
+        if self.state.tabs[tab_idx].focused_pane == pane_id
+            && let Some((next_focus, _)) = layout_leaves(&self.state.tabs[tab_idx].layout)
+                .first()
+                .copied()
+        {
+            self.state.tabs[tab_idx].focused_pane = next_focus;
+        }
+
+        let pid = extracted.pane_id;
+        let sid = extracted.session_id;
+        self.sessions.observer_bridge.detach_session(sid);
+        self.sessions.pane_views.remove(&pid);
+        if let Some(desktop) = self.sessions.desktop_pane_views.remove(&pid) {
+            desktop.update(cx, |p, cx| p.release_gpu_resources(window, cx));
+        }
+        self.sessions.workers_map.write().remove(&sid);
+        self.overlays.search_overlay_store.remove(sid);
+        self.sessions.command_line_tracker.remove_session(sid);
+        if self.state.zoomed_pane == Some(pid) {
+            self.state.zoomed_pane = None;
+        }
+
+        let mut sessions = HashMap::new();
+        let mut title = "Shell".to_string();
+        let mut progress = None;
+        if let (Some(meta), Some((worker, dirty_slot))) = (
+            self.state.sessions.remove(&sid),
+            self.sessions.manager.detach_session(sid),
+        ) {
+            title.clone_from(&meta.title);
+            progress = meta.progress;
+            sessions.insert(
+                sid,
+                DetachedSessionBundle {
+                    meta,
+                    worker,
+                    dirty_slot,
+                },
+            );
+        }
+
+        let tab = WorkspaceTab::single_pane(title, pid, sid);
+        let active_tab_id = tab.id;
+        let tab_org = carried_watermark.map(|wm| AdoptedTabOrgMetadata {
+            pinned_tabs: Vec::new(),
+            group: None,
+            group_tabs: Vec::new(),
+            tab_watermarks: vec![(active_tab_id, wm)],
+        });
+        self.state.recompute_all_tab_progress();
+        self.sync_workspace_hub();
+        self.sync_all_pane_focus_and_visibility(cx);
+        self.sync_window_title(window);
+        self.sync_taskbar_progress(window);
+        self.bump_shared_ui_revision(cx);
+        cx.notify();
+
+        Some(DetachedTabTransfer {
+            source_window_id: self.state.window_id,
+            tabs: vec![DetachedTabEntry { tab, progress }],
+            active_tab_id,
+            sessions,
+            tab_org,
+            target_tab_id,
+            place_after,
+            target_split,
+        })
+    }
+
+    /// Tears off a single tab, tab group, or split pane into a newly spawned `PawshWorkbench`
+    /// window owning the live sessions, optionally anchored at `placement`.
     pub(super) fn detach_payload_to_new_window(
         &mut self,
         payload: &TabDragPayload,
@@ -521,17 +860,33 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let moving_ids = self.transferable_tabs_for_payload(payload);
-        if moving_ids.is_empty() || moving_ids.len() >= self.state.tabs.len() {
+        if !self.can_detach_payload_to_new_window(payload) {
             return;
         }
-        let dragged_group_id = match payload {
-            TabDragPayload::Group { group_id, .. } => Some(*group_id),
-            TabDragPayload::Tab { .. } => None,
+        let transfer = match payload {
+            TabDragPayload::Pane { pane_id, .. } => {
+                self.extract_live_pane_transfer(*pane_id, None, true, None, window, cx)
+            }
+            TabDragPayload::Tab { .. } | TabDragPayload::Group { .. } => {
+                let moving_ids = self.transferable_tabs_for_payload(payload);
+                if moving_ids.is_empty() || moving_ids.len() >= self.state.tabs.len() {
+                    return;
+                }
+                let dragged_group_id = match payload {
+                    TabDragPayload::Group { group_id, .. } => Some(*group_id),
+                    TabDragPayload::Tab { .. } | TabDragPayload::Pane { .. } => None,
+                };
+                self.extract_live_tabs_transfer(
+                    &moving_ids,
+                    dragged_group_id,
+                    None,
+                    true,
+                    window,
+                    cx,
+                )
+            }
         };
-        let Some(transfer) =
-            self.extract_live_tabs_transfer(&moving_ids, dragged_group_id, None, true, window, cx)
-        else {
+        let Some(transfer) = transfer else {
             return;
         };
         self.spawn_window_for_transfer(transfer, placement, window, cx);
@@ -634,10 +989,10 @@ impl PawshWorkbench {
         self.schedule_workspace_state_save(window, cx);
     }
 
-    /// Moves a tab or tab group live from THIS window directly into `target_window_id`.
+    /// Moves a tab, tab group, or split pane live from THIS window directly into `target_window_id`.
     #[allow(
         clippy::too_many_arguments,
-        reason = "cross-window tab transfer threads drag payload, target window/tab, placement, and GPUI context"
+        reason = "cross-window tab transfer threads drag payload, target window/tab/split, placement, and GPUI context"
     )]
     pub(super) fn transfer_payload_to_window(
         &mut self,
@@ -646,28 +1001,46 @@ impl PawshWorkbench {
         target_handle: Option<AnyWindowHandle>,
         target_tab_id: Option<TabId>,
         place_after: bool,
+        target_split: Option<(PaneId, SpatialDirection)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if target_window_id == self.state.window_id {
             return;
         }
-        let moving_ids = self.transferable_tabs_for_payload(payload);
-        if moving_ids.is_empty() {
-            return;
-        }
-        let dragged_group_id = match payload {
-            TabDragPayload::Group { group_id, .. } => Some(*group_id),
-            TabDragPayload::Tab { .. } => None,
+        let transfer = match payload {
+            TabDragPayload::Pane { pane_id, .. } => self.extract_live_pane_transfer(
+                *pane_id,
+                target_tab_id,
+                place_after,
+                target_split,
+                window,
+                cx,
+            ),
+            TabDragPayload::Tab { .. } | TabDragPayload::Group { .. } => {
+                let moving_ids = self.transferable_tabs_for_payload(payload);
+                if moving_ids.is_empty() {
+                    return;
+                }
+                let dragged_group_id = match payload {
+                    TabDragPayload::Group { group_id, .. } => Some(*group_id),
+                    TabDragPayload::Tab { .. } | TabDragPayload::Pane { .. } => None,
+                };
+                self.extract_live_tabs_transfer(
+                    &moving_ids,
+                    dragged_group_id,
+                    target_tab_id,
+                    place_after,
+                    window,
+                    cx,
+                )
+                .map(|mut t| {
+                    t.target_split = target_split;
+                    t
+                })
+            }
         };
-        let Some(transfer) = self.extract_live_tabs_transfer(
-            &moving_ids,
-            dragged_group_id,
-            target_tab_id,
-            place_after,
-            window,
-            cx,
-        ) else {
+        let Some(transfer) = transfer else {
             return;
         };
 
@@ -833,13 +1206,132 @@ impl PawshWorkbench {
 
     pub(super) fn adopt_detached_tab(
         &mut self,
-        transfer: DetachedTabTransfer,
+        mut transfer: DetachedTabTransfer,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if transfer.tabs.is_empty() {
             return;
         }
+
+        // Cross-window split-drop: splice the incoming single tab/pane directly into the target
+        // pane inside this window's active tab when split layouts are active and target pane exists.
+        if let Some((target_pane_id, side)) = transfer.target_split
+            && transfer.tabs.len() == 1
+            && self.services.ui_extensions.has_workspace_layout()
+            && let Some(active_id) = self
+                .state
+                .active_tab_ref()
+                .filter(|t| !t.is_plugin_view() && t.layout.contains_pane(target_pane_id))
+                .map(|t| t.id)
+        {
+            let mut entry = transfer.tabs.remove(0);
+            let source_tab_id = entry.tab.id;
+            let docked_focus = entry.tab.focused_pane;
+            let leaves = entry.tab.terminal_leaves();
+            let source_layout = entry.tab.layout;
+
+            let splice_res =
+                if let Some(active_tab) = self.state.tabs.iter_mut().find(|t| t.id == active_id) {
+                    active_tab
+                        .layout
+                        .split_pane_with_subtree(target_pane_id, side, source_layout)
+                } else {
+                    Err(source_layout)
+                };
+
+            match splice_res {
+                Ok(()) => {
+                    if let Some(active_tab) = self.state.tabs.iter_mut().find(|t| t.id == active_id)
+                    {
+                        active_tab.focused_pane = docked_focus;
+                    }
+                    self.state.zoomed_pane = None;
+
+                    let mut bundles = transfer.sessions;
+                    for (sid, bundle) in &bundles {
+                        self.state.sessions.insert(*sid, bundle.meta.clone());
+                    }
+                    for (pid, sid) in &leaves {
+                        if let Some(bundle) = bundles.remove(sid) {
+                            self.mount_adopted_pane(
+                                active_id,
+                                *pid,
+                                *sid,
+                                bundle,
+                                *pid == docked_focus,
+                                true,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+
+                    if let Some(provider) = self
+                        .services
+                        .plugin_host
+                        .services()
+                        .get::<Arc<dyn TabOrganizationProvider>>()
+                    {
+                        let carried_wm = transfer.tab_org.as_ref().and_then(|meta| {
+                            meta.tab_watermarks
+                                .iter()
+                                .find_map(|(tid, wm)| (*tid == source_tab_id).then(|| wm.clone()))
+                        });
+                        let sids: Vec<SessionId> = leaves.iter().map(|(_, sid)| *sid).collect();
+                        provider.adopt_split_sessions(active_id, &sids, carried_wm);
+                    }
+
+                    self.state.recompute_all_tab_progress();
+                    self.sync_all_session_watermarks(cx);
+                    self.sync_workspace_hub();
+                    self.sync_all_pane_focus_and_visibility(cx);
+                    self.sync_window_title(window);
+                    self.sync_taskbar_progress(window);
+                    self.layout.focus_handle.focus(window, cx);
+
+                    let mut follow = VecDeque::new();
+                    for (pid, sid) in leaves {
+                        if let Some(prog) = self.state.sessions.get(&sid).and_then(|m| m.progress)
+                            && prog.state != TerminalProgressState::Hidden
+                        {
+                            self.broadcast_host_event(
+                                &HostEvent::TerminalProgressChanged {
+                                    session_id: sid,
+                                    pane_id: Some(pid),
+                                    tab_id: Some(active_id),
+                                    progress: prog,
+                                },
+                                &mut follow,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    self.broadcast_host_event(
+                        &HostEvent::ActivePaneChanged(docked_focus),
+                        &mut follow,
+                        window,
+                        cx,
+                    );
+                    if !follow.is_empty() {
+                        self.dispatch_host_actions(follow.into(), window, cx);
+                    }
+                    window.activate_window();
+                    self.schedule_workspace_state_save(window, cx);
+                    self.bump_shared_ui_revision(cx);
+                    cx.notify();
+                    return;
+                }
+                Err(returned_layout) => {
+                    // Target pane disappeared before adoption; restore entry and fall back to
+                    // standard standalone-tab adoption so zero live sessions are lost.
+                    entry.tab.layout = returned_layout;
+                    transfer.tabs.insert(0, entry);
+                }
+            }
+        }
+
         let insert_base = transfer
             .target_tab_id
             .and_then(|tid| self.state.tabs.iter().position(|t| t.id == tid))

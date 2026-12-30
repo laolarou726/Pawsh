@@ -1955,25 +1955,53 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         let active_id = self.state.active_tab;
-        let Some(tab_idx) = self.state.tabs.iter().position(|t| t.id == active_id) else {
+        let Some(focused) = self
+            .state
+            .tabs
+            .iter()
+            .find(|t| t.id == active_id && !t.is_plugin_view() && t.layout.pane_count() > 1)
+            .map(|t| t.focused_pane)
+        else {
             return;
         };
-        if self.state.tabs[tab_idx].is_plugin_view()
-            || self.state.tabs[tab_idx].layout.pane_count() <= 1
-        {
-            return;
-        }
+        self.break_pane_to_tab(focused, Some(active_id), true, window, cx);
+    }
 
-        let focused = self.state.tabs[tab_idx].focused_pane;
-        let placeholder = LayoutNode::leaf(focused, SessionId::new());
+    /// Breaks `pane_id` out of a multi-pane tab into a standalone tab positioned relative to
+    /// `target_tab_id` (or at the end of the tab strip when `target_tab_id` is `None` and
+    /// `place_after` is `true`), preserving live PTY/SSH sessions and per-session metadata.
+    pub(super) fn break_pane_to_tab(
+        &mut self,
+        pane_id: PaneId,
+        target_tab_id: Option<TabId>,
+        place_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let tab_idx = self.state.tabs.iter().position(|t| {
+            !t.is_plugin_view() && t.layout.pane_count() > 1 && t.layout.contains_pane(pane_id)
+        })?;
+        let source_tab_id = self.state.tabs[tab_idx].id;
+
+        let placeholder = LayoutNode::leaf(pane_id, SessionId::new());
         let old_layout = std::mem::replace(&mut self.state.tabs[tab_idx].layout, placeholder);
-        let Some((extracted, Some(remaining))) = old_layout.remove_and_extract(focused) else {
-            return;
+        let (extracted, remaining) = match old_layout.extract_pane(pane_id) {
+            Ok((extracted, Some(remaining))) => (extracted, remaining),
+            Ok((extracted, None)) => {
+                self.state.tabs[tab_idx].layout =
+                    LayoutNode::leaf(extracted.pane_id, extracted.session_id);
+                return None;
+            }
+            Err(restored) => {
+                self.state.tabs[tab_idx].layout = restored;
+                return None;
+            }
         };
         self.state.tabs[tab_idx].layout = remaining;
-        if let Some((next_focus, _)) = layout_leaves(&self.state.tabs[tab_idx].layout)
-            .first()
-            .copied()
+        if self.state.tabs[tab_idx].focused_pane == pane_id
+            && let Some((next_focus, _)) = layout_leaves(&self.state.tabs[tab_idx].layout)
+                .first()
+                .copied()
         {
             self.state.tabs[tab_idx].focused_pane = next_focus;
         }
@@ -1985,15 +2013,45 @@ impl PawshWorkbench {
             .map_or_else(|| "Shell".to_string(), |m| m.title.clone());
         let new_tab = WorkspaceTab::single_pane(title, extracted.pane_id, extracted.session_id);
         let new_tab_id = new_tab.id;
-        self.state.tabs.insert(tab_idx + 1, new_tab);
+
+        let insert_idx = target_tab_id
+            .and_then(|tid| self.state.tabs.iter().position(|t| t.id == tid))
+            .map_or_else(
+                || {
+                    if place_after {
+                        self.state.tabs.len()
+                    } else {
+                        (tab_idx + 1).min(self.state.tabs.len())
+                    }
+                },
+                |idx| {
+                    if place_after {
+                        (idx + 1).min(self.state.tabs.len())
+                    } else {
+                        idx
+                    }
+                },
+            );
+        self.state.tabs.insert(insert_idx, new_tab);
         self.state.active_tab = new_tab_id;
         self.state.zoomed_pane = None;
 
+        if let Some(provider) = self
+            .services
+            .plugin_host
+            .services()
+            .get::<Arc<dyn TabOrganizationProvider>>()
+        {
+            provider.migrate_sessions_to_tab(source_tab_id, new_tab_id, &[extracted.session_id]);
+        }
+
         self.state.recompute_all_tab_progress();
+        self.sync_all_session_watermarks(cx);
         self.sync_all_pane_focus_and_visibility(cx);
         self.sync_workspace_hub();
         self.sync_window_title(window);
         self.sync_taskbar_progress(window);
+        self.layout.focus_handle.focus(window, cx);
 
         let mut follow = VecDeque::new();
         self.broadcast_host_event(
@@ -2017,6 +2075,316 @@ impl PawshWorkbench {
         self.schedule_workspace_state_save(window, cx);
         self.bump_shared_ui_revision(cx);
         cx.notify();
+        Some(new_tab_id)
+    }
+
+    /// Docks an existing terminal/desktop tab (`source_tab_id`, single-pane or multi-pane) into a
+    /// 50/50 split adjacent to `target_pane_id` along `side` without restarting any live sessions
+    /// or pushing the docked tab into closed-tab history.
+    pub(super) fn dock_tab_into_pane_split(
+        &mut self,
+        source_tab_id: TabId,
+        target_pane_id: PaneId,
+        side: SpatialDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.services.ui_extensions.has_workspace_layout() {
+            return false;
+        }
+        let Some(target_tab_id) = self.state.tabs.iter().find_map(|t| {
+            (!t.is_plugin_view() && t.layout.contains_pane(target_pane_id)).then_some(t.id)
+        }) else {
+            return false;
+        };
+        if source_tab_id == target_tab_id {
+            return false;
+        }
+        let Some(source_idx) = self
+            .state
+            .tabs
+            .iter()
+            .position(|t| t.id == source_tab_id && !t.is_plugin_view())
+        else {
+            return false;
+        };
+
+        let mut source_tab = self.state.tabs.remove(source_idx);
+        let docked_focus = source_tab.focused_pane;
+        let moved_sessions: Vec<SessionId> = source_tab
+            .terminal_leaves()
+            .into_iter()
+            .map(|(_, sid)| sid)
+            .collect();
+        let source_layout = source_tab.layout;
+
+        let Some(target_tab) = self.state.tabs.iter_mut().find(|t| t.id == target_tab_id) else {
+            return false;
+        };
+        if let Err(returned_layout) =
+            target_tab
+                .layout
+                .split_pane_with_subtree(target_pane_id, side, source_layout)
+        {
+            // Target pane vanished unexpectedly; restore source tab untouched.
+            source_tab.layout = returned_layout;
+            self.state
+                .tabs
+                .insert(source_idx.min(self.state.tabs.len()), source_tab);
+            return false;
+        }
+        target_tab.focused_pane = docked_focus;
+        let prev_active = self.state.active_tab;
+        self.state.active_tab = target_tab_id;
+        self.state.zoomed_pane = None;
+        self.state.tab_progress.remove(&source_tab_id);
+
+        // Migrate per-session metadata BEFORE emitting `TabClosed(source_tab_id)` so `pawsh.tabs`
+        // preserves watermarks and OSC 9;4 progress for the still-live docked sessions.
+        if let Some(provider) = self
+            .services
+            .plugin_host
+            .services()
+            .get::<Arc<dyn TabOrganizationProvider>>()
+        {
+            provider.migrate_sessions_to_tab(source_tab_id, target_tab_id, &moved_sessions);
+        }
+
+        self.state.recompute_all_tab_progress();
+        self.sync_all_session_watermarks(cx);
+        self.sync_workspace_hub();
+        self.sync_all_pane_focus_and_visibility(cx);
+        self.sync_window_title(window);
+        self.sync_taskbar_progress(window);
+        self.layout.focus_handle.focus(window, cx);
+
+        let mut follow = VecDeque::new();
+        self.broadcast_host_event(
+            &HostEvent::TabClosed {
+                tab_id: source_tab_id,
+            },
+            &mut follow,
+            window,
+            cx,
+        );
+        if prev_active != target_tab_id {
+            self.broadcast_host_event(
+                &HostEvent::ActiveTabChanged(target_tab_id),
+                &mut follow,
+                window,
+                cx,
+            );
+        }
+        self.broadcast_host_event(
+            &HostEvent::ActivePaneChanged(docked_focus),
+            &mut follow,
+            window,
+            cx,
+        );
+        if !follow.is_empty() {
+            self.dispatch_host_actions(follow.into(), window, cx);
+        }
+        self.schedule_workspace_state_save(window, cx);
+        self.bump_shared_ui_revision(cx);
+        cx.notify();
+        true
+    }
+
+    /// Moves an existing split pane (`source_pane_id`) to a 50/50 split adjacent to
+    /// `target_pane_id` along `side` — supporting both in-tab re-docking and cross-tab moves
+    /// without restarting any live sessions.
+    pub(super) fn move_pane_into_split(
+        &mut self,
+        source_pane_id: PaneId,
+        target_pane_id: PaneId,
+        side: SpatialDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.services.ui_extensions.has_workspace_layout() || source_pane_id == target_pane_id {
+            return false;
+        }
+        let Some(source_tab_id) = self.tab_id_for_pane(source_pane_id) else {
+            return false;
+        };
+        let Some(target_tab_id) = self.tab_id_for_pane(target_pane_id) else {
+            return false;
+        };
+
+        if source_tab_id == target_tab_id {
+            let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == source_tab_id) else {
+                return false;
+            };
+            if tab.layout.pane_count() <= 1 {
+                return false;
+            }
+            let placeholder = LayoutNode::leaf(source_pane_id, SessionId::new());
+            let old_layout = std::mem::replace(&mut tab.layout, placeholder);
+            let (extracted, mut remaining) = match old_layout.extract_pane(source_pane_id) {
+                Ok((extracted, Some(remaining))) => (extracted, remaining),
+                Ok((extracted, None)) => {
+                    tab.layout = LayoutNode::leaf(extracted.pane_id, extracted.session_id);
+                    return false;
+                }
+                Err(restored) => {
+                    tab.layout = restored;
+                    return false;
+                }
+            };
+            let leaf = LayoutNode::leaf(extracted.pane_id, extracted.session_id);
+            if let Err(returned_leaf) =
+                remaining.split_pane_with_subtree(target_pane_id, side, leaf)
+            {
+                tab.layout = LayoutNode::Split {
+                    direction: SplitDirection::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(remaining),
+                    second: Box::new(returned_leaf),
+                };
+                return false;
+            }
+            tab.layout = remaining;
+            tab.focused_pane = source_pane_id;
+            let prev_active = self.state.active_tab;
+            self.state.active_tab = target_tab_id;
+            self.state.zoomed_pane = None;
+
+            self.sync_workspace_hub();
+            self.sync_all_pane_focus_and_visibility(cx);
+            self.sync_window_title(window);
+            self.sync_taskbar_progress(window);
+            self.layout.focus_handle.focus(window, cx);
+
+            let mut follow = VecDeque::new();
+            if prev_active != target_tab_id {
+                self.broadcast_host_event(
+                    &HostEvent::ActiveTabChanged(target_tab_id),
+                    &mut follow,
+                    window,
+                    cx,
+                );
+            }
+            self.broadcast_host_event(
+                &HostEvent::ActivePaneChanged(source_pane_id),
+                &mut follow,
+                window,
+                cx,
+            );
+            if !follow.is_empty() {
+                self.dispatch_host_actions(follow.into(), window, cx);
+            }
+            self.schedule_workspace_state_save(window, cx);
+            self.bump_shared_ui_revision(cx);
+            cx.notify();
+            return true;
+        }
+
+        // Cross-tab pane move: if source tab only holds this single pane, dock the whole tab.
+        let source_pane_count = self
+            .state
+            .tabs
+            .iter()
+            .find(|t| t.id == source_tab_id)
+            .map_or(0, |t| t.layout.pane_count());
+        if source_pane_count <= 1 {
+            return self.dock_tab_into_pane_split(source_tab_id, target_pane_id, side, window, cx);
+        }
+
+        // Source tab has >= 2 panes: extract just `source_pane_id` and splice it into `target_tab_id`.
+        let Some(src_tab) = self.state.tabs.iter_mut().find(|t| t.id == source_tab_id) else {
+            return false;
+        };
+        let placeholder = LayoutNode::leaf(source_pane_id, SessionId::new());
+        let old_layout = std::mem::replace(&mut src_tab.layout, placeholder);
+        let (extracted, remaining) = match old_layout.extract_pane(source_pane_id) {
+            Ok((extracted, Some(remaining))) => (extracted, remaining),
+            Ok((extracted, None)) => {
+                src_tab.layout = LayoutNode::leaf(extracted.pane_id, extracted.session_id);
+                return false;
+            }
+            Err(restored) => {
+                src_tab.layout = restored;
+                return false;
+            }
+        };
+        src_tab.layout = remaining;
+        if src_tab.focused_pane == source_pane_id
+            && let Some((next_focus, _)) = layout_leaves(&src_tab.layout).first().copied()
+        {
+            src_tab.focused_pane = next_focus;
+        }
+
+        let leaf = LayoutNode::leaf(extracted.pane_id, extracted.session_id);
+        let splice_res =
+            if let Some(dst_tab) = self.state.tabs.iter_mut().find(|t| t.id == target_tab_id) {
+                dst_tab
+                    .layout
+                    .split_pane_with_subtree(target_pane_id, side, leaf)
+            } else {
+                Err(leaf)
+            };
+        if let Err(returned_leaf) = splice_res {
+            // Re-attach returned leaf back to source tab so no live pane is ever lost.
+            if let Some(src_tab) = self.state.tabs.iter_mut().find(|t| t.id == source_tab_id) {
+                let prev = std::mem::replace(
+                    &mut src_tab.layout,
+                    LayoutNode::leaf(source_pane_id, extracted.session_id),
+                );
+                src_tab.layout = LayoutNode::Split {
+                    direction: SplitDirection::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(prev),
+                    second: Box::new(returned_leaf),
+                };
+            }
+            return false;
+        }
+        if let Some(dst_tab) = self.state.tabs.iter_mut().find(|t| t.id == target_tab_id) {
+            dst_tab.focused_pane = source_pane_id;
+        }
+        let prev_active = self.state.active_tab;
+        self.state.active_tab = target_tab_id;
+        self.state.zoomed_pane = None;
+
+        if let Some(provider) = self
+            .services
+            .plugin_host
+            .services()
+            .get::<Arc<dyn TabOrganizationProvider>>()
+        {
+            provider.migrate_sessions_to_tab(source_tab_id, target_tab_id, &[extracted.session_id]);
+        }
+
+        self.state.recompute_all_tab_progress();
+        self.sync_all_session_watermarks(cx);
+        self.sync_workspace_hub();
+        self.sync_all_pane_focus_and_visibility(cx);
+        self.sync_window_title(window);
+        self.sync_taskbar_progress(window);
+        self.layout.focus_handle.focus(window, cx);
+
+        let mut follow = VecDeque::new();
+        if prev_active != target_tab_id {
+            self.broadcast_host_event(
+                &HostEvent::ActiveTabChanged(target_tab_id),
+                &mut follow,
+                window,
+                cx,
+            );
+        }
+        self.broadcast_host_event(
+            &HostEvent::ActivePaneChanged(source_pane_id),
+            &mut follow,
+            window,
+            cx,
+        );
+        if !follow.is_empty() {
+            self.dispatch_host_actions(follow.into(), window, cx);
+        }
+        self.schedule_workspace_state_save(window, cx);
+        self.bump_shared_ui_revision(cx);
+        cx.notify();
+        true
     }
 
     pub(super) fn tab_id_for_pane(&self, pane_id: PaneId) -> Option<TabId> {

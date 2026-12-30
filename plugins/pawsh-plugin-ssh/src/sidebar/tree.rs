@@ -403,7 +403,9 @@ fn render_ssh_tree_group_header(
                 .on_drag(drag_payload, move |payload, _, _, cx| {
                     let (name, count) = match payload {
                         TabDragPayload::Group { name, count, .. } => (name.clone(), Some(*count)),
-                        TabDragPayload::Tab { title, .. } => (title.clone(), None),
+                        TabDragPayload::Tab { title, .. } | TabDragPayload::Pane { title, .. } => {
+                            (title.clone(), None)
+                        }
                     };
                     let hub = preview_hub.clone();
                     let detach = detach_label.clone();
@@ -435,6 +437,15 @@ fn render_ssh_tree_group_header(
                                 if *dragged == group_id {
                                     return;
                                 }
+                                let mid_y = f32::from(ev.bounds.origin.y)
+                                    + f32::from(ev.bounds.size.height) * 0.5;
+                                if f32::from(ev.event.position.y) >= mid_y {
+                                    TabDropIndicator::AfterGroup(group_id)
+                                } else {
+                                    TabDropIndicator::BeforeGroup(group_id)
+                                }
+                            }
+                            TabDragPayload::Pane { .. } => {
                                 let mid_y = f32::from(ev.bounds.origin.y)
                                     + f32::from(ev.bounds.size.height) * 0.5;
                                 if f32::from(ev.event.position.y) >= mid_y {
@@ -653,10 +664,7 @@ fn render_tree_tab_branch(
                     select_sink(HostAction::SelectTab(tab_id), window, cx);
                 })
                 .on_drag(drag_payload, move |payload, _, _, cx| {
-                    let label = match payload {
-                        TabDragPayload::Tab { title, .. } => title.clone(),
-                        TabDragPayload::Group { name, .. } => name.clone(),
-                    };
+                    let label = payload.display_label().to_string();
                     let hub = preview_hub.clone();
                     let detach = detach_label.clone();
                     let dock = dock_label.clone();

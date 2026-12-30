@@ -1507,6 +1507,8 @@ impl PawshWorkbench {
                 window_size_dirty: false,
                 core_tab_drag_indicator: None,
                 active_tab_drag: None,
+                split_drop_preview: None,
+                split_drop_motion: window_drag::SplitPreviewMotion::new(),
                 panel_dock_registry,
                 last_drawer_animating: false,
                 plugin_blocks_terminal_ime: false,

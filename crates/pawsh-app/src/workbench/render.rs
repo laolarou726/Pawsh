@@ -283,6 +283,23 @@ impl Render for PawshWorkbench {
                 .tick_with_cx(window, cx, &self.chrome.motion);
         }
 
+        let local_split_anim = if let Some(preview) = self.layout.split_drop_preview {
+            let geom = window_drag::compute_split_preview_rects(preview.pane_rect, preview.side);
+            let (card, op) =
+                self.layout
+                    .split_drop_motion
+                    .tick(geom.card, &self.chrome.motion, window, cx);
+            let dragged_title = self
+                .layout
+                .active_tab_drag
+                .as_ref()
+                .map(|s| s.payload.display_label().to_string());
+            Some((preview.pane_rect, preview.side, card, op, dragged_title))
+        } else {
+            self.layout.split_drop_motion.reset();
+            None
+        };
+
         let i18n: &Arc<I18nSnapshot> = &self.chrome.cached_i18n;
         let view = WorkspaceRenderView {
             window_id: self.state.window_id,
@@ -602,6 +619,9 @@ impl Render for PawshWorkbench {
 
         let workspace_area: AnyElement = if let Some(active_tab) = self.state.active_tab_ref() {
             if let Some(pv) = &active_tab.plugin_view {
+                self.services
+                    .workspace_hub
+                    .update_window_pane_slots(self.state.window_id, Vec::new());
                 let active_tab_id = active_tab.id;
                 let close_tab_sink = sink.clone();
                 let plugin_el = ui_ext_ref
@@ -670,30 +690,36 @@ impl Render for PawshWorkbench {
 
                 if let Some(el) = layout_el {
                     el
-                } else if let Some(sid) =
-                    active_tab.layout.session_for_pane(active_tab.focused_pane)
-                {
-                    div()
-                        .size_full()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .child(render_leaf_with_overlays(
-                            active_tab.focused_pane,
-                            sid,
-                            true,
-                        ))
-                        .into_any_element()
                 } else {
-                    div()
-                        .size_full()
-                        .bg(self.chrome.theme.term_bg)
-                        .into_any_element()
+                    self.services
+                        .workspace_hub
+                        .update_window_pane_slots(self.state.window_id, Vec::new());
+                    if let Some(sid) = active_tab.layout.session_for_pane(active_tab.focused_pane) {
+                        div()
+                            .size_full()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .child(render_leaf_with_overlays(
+                                active_tab.focused_pane,
+                                sid,
+                                true,
+                            ))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .size_full()
+                            .bg(self.chrome.theme.term_bg)
+                            .into_any_element()
+                    }
                 }
             }
         } else {
+            self.services
+                .workspace_hub
+                .update_window_pane_slots(self.state.window_id, Vec::new());
             div()
                 .size_full()
                 .bg(self.chrome.theme.term_bg)
@@ -1686,6 +1712,20 @@ impl Render for PawshWorkbench {
                         .w(bw)
                         .bg(border_color),
                 );
+        }
+
+        if let Some((pane_rect, side, card, op, dragged_title)) = (!has_interactive_overlay)
+            .then_some(local_split_anim)
+            .flatten()
+        {
+            root = root.child(window_drag::render_split_drop_overlay(
+                pane_rect,
+                side,
+                Some(card),
+                op,
+                dragged_title.as_deref(),
+                &view,
+            ));
         }
 
         if let Some(modal) = settings_modal {

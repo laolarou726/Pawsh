@@ -197,10 +197,7 @@ pub(super) fn render_plugin_tab_row(
                 );
             })
             .on_drag(drag_payload, move |payload, _, _, cx| {
-                let label = match payload {
-                    TabDragPayload::Tab { title, .. } => title.clone(),
-                    TabDragPayload::Group { name, .. } => name.clone(),
-                };
+                let label = payload.display_label().to_string();
                 let hub = preview_hub.clone();
                 let detach = detach_label.clone();
                 let dock = dock_label.clone();
@@ -522,10 +519,7 @@ pub(super) fn render_active_session_row(
 
             wrapper = wrapper
                 .on_drag(drag_payload, move |payload, _, _, cx| {
-                    let label = match payload {
-                        TabDragPayload::Tab { title, .. } => title.clone(),
-                        TabDragPayload::Group { name, .. } => name.clone(),
-                    };
+                    let label = payload.display_label().to_string();
                     let hub = preview_hub.clone();
                     let detach = detach_label.clone();
                     let dock = dock_label.clone();

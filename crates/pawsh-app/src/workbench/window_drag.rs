@@ -20,8 +20,9 @@ use gpui_kit::{
     AnyElement, App, Bounds, DisplayId, FontWeight, IntoElement, ParentElement, Pixels, Point,
     Size, Styled, Window, div, point, px, size,
 };
-use pawsh_core::{TabId, WindowId};
-use pawsh_plugin_api::{TabDragPayload, TabSlotRect};
+use pawsh_core::{PaneId, SpatialDirection, TabId, WindowId};
+use pawsh_motion::{MotionPolicy, SpringPreset, SpringValue};
+use pawsh_plugin_api::{PaneSlotRect, TabDragPayload, TabSlotRect};
 use pawsh_ui::WorkspaceRenderView;
 use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::ui_rem;
@@ -34,6 +35,10 @@ const CASCADE_STEP_PX: f32 = 36.0;
 const TITLEBAR_DROP_BAND_EXTRA_PX: f32 = 18.0;
 const TEAR_OFF_OUTSIDE_MARGIN_PX: f32 = 6.0;
 const TEAR_OFF_PULL_DOWN_PX: f32 = 72.0;
+const SPLIT_ZONE_HYSTERESIS: f32 = 0.02;
+const TITLEBAR_SPLIT_FORGIVENESS_PX: f32 = 14.0;
+const SPLIT_PREVIEW_OUTER_INSET_PX: f32 = 6.0;
+const SPLIT_PREVIEW_SEAM_INSET_PX: f32 = 3.0;
 
 /// Hit-test result identifying another live Pawsh window directly under the pointer.
 #[derive(Clone, Debug)]
@@ -57,7 +62,7 @@ pub struct ResolvedTabDropSlot {
     pub over_titlebar: bool,
 }
 
-/// Active tab/group drag tracked on the originating `PawshWorkbench` window.
+/// Active tab/group/pane drag tracked on the originating `PawshWorkbench` window.
 #[derive(Clone, Debug)]
 pub struct ActiveTabDragSession {
     pub payload: TabDragPayload,
@@ -65,6 +70,296 @@ pub struct ActiveTabDragSession {
     pub last_pos: Point<Pixels>,
     pub last_target: Option<CrossWindowHit>,
     pub last_slot: Option<ResolvedTabDropSlot>,
+}
+
+/// Live split drop-zone target resolved when dragging a tab or split pane over a visible pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplitDropPreview {
+    pub target_pane_id: PaneId,
+    pub side: SpatialDirection,
+    pub pane_rect: PaneSlotRect,
+}
+
+/// Titlebar reorder forgiveness band preventing accidental split overlays while quickly
+/// reordering tabs horizontally near the tab bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitlebarSplitGuard {
+    pub origin_pos: Point<Pixels>,
+    pub viewport_size: Size<Pixels>,
+    pub titlebar_at_bottom: bool,
+    pub titlebar_height: f32,
+}
+
+/// Computed logical rectangles for the Windows-Snap-style split preview overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SplitPreviewGeometry {
+    /// Inset translucent preview card covering the target half of the hovered pane.
+    pub card: Bounds<Pixels>,
+    /// Crisp 2px accent seam along the exact future split boundary.
+    pub seam: Bounds<Pixels>,
+}
+
+/// Smooth spring-driven rect & opacity state for Windows-11-Snap-style split preview morphing.
+pub struct SplitPreviewMotion {
+    active: bool,
+    x: SpringValue,
+    y: SpringValue,
+    w: SpringValue,
+    h: SpringValue,
+    opacity: SpringValue,
+}
+
+impl Default for SplitPreviewMotion {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SplitPreviewMotion {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            active: false,
+            x: SpringValue::new(0.0, SpringPreset::Snappy),
+            y: SpringValue::new(0.0, SpringPreset::Snappy),
+            w: SpringValue::new(0.0, SpringPreset::Snappy),
+            h: SpringValue::new(0.0, SpringPreset::Snappy),
+            opacity: SpringValue::new(0.0, SpringPreset::Snappy),
+        }
+    }
+
+    /// Resets animation state when no split preview is shown so the next hover snaps directly
+    /// to its initial target rect and fades in cleanly instead of flying in from `(0, 0)`.
+    pub fn reset(&mut self) {
+        if self.active {
+            self.active = false;
+            self.opacity.snap(0.0);
+        }
+    }
+
+    /// Retargets and advances the animated preview card rectangle and opacity for this frame.
+    pub fn tick(
+        &mut self,
+        target_card: Bounds<Pixels>,
+        policy: &MotionPolicy,
+        window: &Window,
+        cx: &App,
+    ) -> (Bounds<Pixels>, f32) {
+        let tx = f32::from(target_card.origin.x);
+        let ty = f32::from(target_card.origin.y);
+        let tw = f32::from(target_card.size.width);
+        let th = f32::from(target_card.size.height);
+        let animate = policy.should_animate_overlay() && !cx.reduce_motion();
+
+        if !animate {
+            self.active = true;
+            self.x.snap(tx);
+            self.y.snap(ty);
+            self.w.snap(tw);
+            self.h.snap(th);
+            self.opacity.snap(1.0);
+            return (target_card, 1.0);
+        }
+
+        let now = cx.background_executor().now();
+        if self.active {
+            self.x.set_target(tx, policy, now);
+            self.y.set_target(ty, policy, now);
+            self.w.set_target(tw, policy, now);
+            self.h.set_target(th, policy, now);
+        } else {
+            self.active = true;
+            self.x.snap(tx);
+            self.y.snap(ty);
+            self.w.snap(tw);
+            self.h.snap(th);
+            self.opacity.snap(0.0);
+        }
+        self.opacity.set_target(1.0, policy, now);
+
+        let cx_val = self.x.tick_with_cx(window, cx, policy);
+        let cy_val = self.y.tick_with_cx(window, cx, policy);
+        let cw_val = self.w.tick_with_cx(window, cx, policy).max(4.0);
+        let ch_val = self.h.tick_with_cx(window, cx, policy).max(4.0);
+        let op = self
+            .opacity
+            .tick_with_cx(window, cx, policy)
+            .clamp(0.0, 1.0);
+        (
+            Bounds::new(point(px(cx_val), px(cy_val)), size(px(cw_val), px(ch_val))),
+            op,
+        )
+    }
+}
+
+/// Hit-tests `pos` against measured visible `panes` and resolves which cardinal split half
+/// (`Left`, `Right`, `Up`, `Down`) of the hovered pane should receive the dropped session.
+///
+/// Uses X-diagonal nearest-edge partitioning in normalized `[0, 1] × [0, 1]` pane space with
+/// `0.02` hysteresis on the same pane to prevent diagonal flicker, plus an optional titlebar
+/// forgiveness band so quick horizontal tab reordering never flashes the split overlay.
+#[must_use]
+pub fn hit_test_pane_split_zone(
+    pos: Point<Pixels>,
+    panes: &[PaneSlotRect],
+    excluded_pane: Option<PaneId>,
+    previous: Option<SplitDropPreview>,
+    titlebar_guard: Option<TitlebarSplitGuard>,
+) -> Option<SplitDropPreview> {
+    let mx = f32::from(pos.x);
+    let my = f32::from(pos.y);
+
+    if let Some(guard) = titlebar_guard {
+        let origin_y = f32::from(guard.origin_pos.y);
+        let vh = f32::from(guard.viewport_size.height);
+        let tb_h = guard.titlebar_height.max(1.0);
+        if guard.titlebar_at_bottom {
+            let started_in_bar = origin_y >= vh - tb_h - 12.0;
+            if started_in_bar && my >= vh - tb_h - TITLEBAR_SPLIT_FORGIVENESS_PX {
+                return None;
+            }
+        } else {
+            let started_in_bar = origin_y <= tb_h + 12.0;
+            if started_in_bar && my <= tb_h + TITLEBAR_SPLIT_FORGIVENESS_PX {
+                return None;
+            }
+        }
+    }
+
+    let rect = panes.iter().copied().find(|r| {
+        r.right > r.left + 1.0
+            && r.bottom > r.top + 1.0
+            && mx >= r.left
+            && mx <= r.right
+            && my >= r.top
+            && my <= r.bottom
+    })?;
+
+    if excluded_pane == Some(rect.pane_id) {
+        return None;
+    }
+
+    let w = (rect.right - rect.left).max(1.0);
+    let h = (rect.bottom - rect.top).max(1.0);
+    let u = ((mx - rect.left) / w).clamp(0.0, 1.0);
+    let v = ((my - rect.top) / h).clamp(0.0, 1.0);
+
+    let dist_for = |side: SpatialDirection| match side {
+        SpatialDirection::Left => u,
+        SpatialDirection::Right => 1.0 - u,
+        SpatialDirection::Up => v,
+        SpatialDirection::Down => 1.0 - v,
+    };
+
+    let candidates = [
+        SpatialDirection::Left,
+        SpatialDirection::Right,
+        SpatialDirection::Up,
+        SpatialDirection::Down,
+    ];
+    let mut best_side = SpatialDirection::Left;
+    let mut best_dist = dist_for(best_side);
+    for side in candidates.into_iter().skip(1) {
+        let d = dist_for(side);
+        if d < best_dist {
+            best_dist = d;
+            best_side = side;
+        }
+    }
+
+    let side = if let Some(prev) = previous
+        && prev.target_pane_id == rect.pane_id
+        && prev.side != best_side
+        && dist_for(prev.side) - best_dist < SPLIT_ZONE_HYSTERESIS
+    {
+        prev.side
+    } else {
+        best_side
+    };
+
+    Some(SplitDropPreview {
+        target_pane_id: rect.pane_id,
+        side,
+        pane_rect: rect,
+    })
+}
+
+/// Computes the inset preview card and future split-divider seam bounds for `side` inside
+/// `pane_rect`.
+#[must_use]
+pub fn compute_split_preview_rects(
+    pane_rect: PaneSlotRect,
+    side: SpatialDirection,
+) -> SplitPreviewGeometry {
+    let w = (pane_rect.right - pane_rect.left).max(0.0);
+    let h = (pane_rect.bottom - pane_rect.top).max(0.0);
+    let half_w = w * 0.5;
+    let half_h = h * 0.5;
+    let outer = SPLIT_PREVIEW_OUTER_INSET_PX
+        .min(half_w * 0.15)
+        .min(half_h * 0.15);
+    let seam_in = SPLIT_PREVIEW_SEAM_INSET_PX.min(outer);
+
+    match side {
+        SpatialDirection::Left => SplitPreviewGeometry {
+            card: Bounds::new(
+                point(px(pane_rect.left + outer), px(pane_rect.top + outer)),
+                size(
+                    px((half_w - outer - seam_in).max(4.0)),
+                    px((h - 2.0 * outer).max(4.0)),
+                ),
+            ),
+            seam: Bounds::new(
+                point(px(pane_rect.left + half_w - 1.0), px(pane_rect.top + outer)),
+                size(px(2.0), px((h - 2.0 * outer).max(4.0))),
+            ),
+        },
+        SpatialDirection::Right => SplitPreviewGeometry {
+            card: Bounds::new(
+                point(
+                    px(pane_rect.left + half_w + seam_in),
+                    px(pane_rect.top + outer),
+                ),
+                size(
+                    px((half_w - outer - seam_in).max(4.0)),
+                    px((h - 2.0 * outer).max(4.0)),
+                ),
+            ),
+            seam: Bounds::new(
+                point(px(pane_rect.left + half_w - 1.0), px(pane_rect.top + outer)),
+                size(px(2.0), px((h - 2.0 * outer).max(4.0))),
+            ),
+        },
+        SpatialDirection::Up => SplitPreviewGeometry {
+            card: Bounds::new(
+                point(px(pane_rect.left + outer), px(pane_rect.top + outer)),
+                size(
+                    px((w - 2.0 * outer).max(4.0)),
+                    px((half_h - outer - seam_in).max(4.0)),
+                ),
+            ),
+            seam: Bounds::new(
+                point(px(pane_rect.left + outer), px(pane_rect.top + half_h - 1.0)),
+                size(px((w - 2.0 * outer).max(4.0)), px(2.0)),
+            ),
+        },
+        SpatialDirection::Down => SplitPreviewGeometry {
+            card: Bounds::new(
+                point(
+                    px(pane_rect.left + outer),
+                    px(pane_rect.top + half_h + seam_in),
+                ),
+                size(
+                    px((w - 2.0 * outer).max(4.0)),
+                    px((half_h - outer - seam_in).max(4.0)),
+                ),
+            ),
+            seam: Bounds::new(
+                point(px(pane_rect.left + outer), px(pane_rect.top + half_h - 1.0)),
+                size(px((w - 2.0 * outer).max(4.0)), px(2.0)),
+            ),
+        },
+    }
 }
 
 /// Maps a target-window-local pointer position and its measured tab pill rectangles into a
@@ -726,6 +1021,145 @@ pub fn resolve_cascaded_window_placement_with_default_size(
     (bounds, display_id)
 }
 
+/// Renders the non-interactive Windows-Snap-style split drop-zone preview over a hovered pane
+/// while dragging a session tab or split pane.
+///
+/// Painted as an `.absolute().inset_0()` layer so hovering causes zero layout shift / zero
+/// terminal SIGWINCH resizes.
+pub fn render_split_drop_overlay(
+    pane_rect: PaneSlotRect,
+    side: SpatialDirection,
+    animated_card: Option<Bounds<Pixels>>,
+    opacity: f32,
+    dragged_title: Option<&str>,
+    view: &WorkspaceRenderView<'_>,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let accent = theme.accent;
+    let hc = theme.palette.high_contrast;
+    let op = opacity.clamp(0.0, 1.0);
+    let geom = compute_split_preview_rects(pane_rect, side);
+    let card = animated_card.unwrap_or(geom.card);
+
+    let pane_w = (pane_rect.right - pane_rect.left).max(0.0);
+    let pane_h = (pane_rect.bottom - pane_rect.top).max(0.0);
+    let card_w = f32::from(card.size.width);
+    let card_h = f32::from(card.size.height);
+
+    let (icon, label_key) = match side {
+        SpatialDirection::Left => (IconName::PanelLeft, WorkbenchKey::SplitDropLeft),
+        SpatialDirection::Right => (IconName::PanelRight, WorkbenchKey::SplitDropRight),
+        SpatialDirection::Up => (IconName::PanelTop, WorkbenchKey::SplitDropTop),
+        SpatialDirection::Down => (IconName::PanelBottom, WorkbenchKey::SplitDropBottom),
+    };
+    let label = view.msg(label_key);
+
+    let card_fill_alpha = if hc {
+        0.24
+    } else if theme.palette.is_light {
+        0.14
+    } else {
+        0.17
+    };
+    let card_border_alpha = if hc { 0.95 } else { 0.85 };
+    let frame_border_alpha = if hc { 0.65 } else { 0.30 };
+    let frame_wash_alpha = if hc { 0.06 } else { 0.03 };
+    let seam_alpha = if hc { 0.95 } else { 0.78 };
+    let show_subtitle =
+        card_w >= 200.0 && card_h >= 120.0 && dragged_title.is_some_and(|t| !t.trim().is_empty());
+
+    let mut badge_inner = div()
+        .px(ui_rem(12.0))
+        .py(ui_rem(7.0))
+        .rounded(ui_rem(theme.components.radius_md))
+        .bg(theme.components.popover_bg.alpha(0.94))
+        .border_1()
+        .border_color(accent.alpha(if hc { 0.85 } else { 0.55 }))
+        .shadow(theme.components.control_shadow())
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(ui_rem(2.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(ui_rem(7.0))
+                .child(render_icon(icon, ICON_INLINE, accent))
+                .child(
+                    div()
+                        .text_size(ui_rem(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .whitespace_nowrap()
+                        .child(label),
+                ),
+        );
+
+    if show_subtitle && let Some(title) = dragged_title {
+        badge_inner = badge_inner.child(
+            div()
+                .max_w(px((card_w - 48.0).clamp(96.0, 260.0)))
+                .text_size(ui_rem(11.0))
+                .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .truncate()
+                .child(title.to_string()),
+        );
+    }
+
+    let mut card_div = div()
+        .absolute()
+        .left(card.origin.x)
+        .top(card.origin.y)
+        .w(card.size.width)
+        .h(card.size.height)
+        .rounded(ui_rem(theme.components.radius_lg.max(8.0)))
+        .bg(accent.alpha(card_fill_alpha))
+        .border_2()
+        .border_color(accent.alpha(card_border_alpha))
+        .shadow(theme.components.control_shadow())
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center();
+    if card_w >= 88.0 && card_h >= 44.0 {
+        card_div = card_div.child(badge_inner);
+    }
+
+    div()
+        .absolute()
+        .inset_0()
+        .opacity(op)
+        // Subtle outline around the specific hovered pane so multi-split targets are unmistakable.
+        .child(
+            div()
+                .absolute()
+                .left(px(pane_rect.left))
+                .top(px(pane_rect.top))
+                .w(px(pane_w))
+                .h(px(pane_h))
+                .border_1()
+                .border_color(accent.alpha(frame_border_alpha))
+                .bg(accent.alpha(frame_wash_alpha)),
+        )
+        // Crisp 2px accent seam along the exact future split boundary.
+        .child(
+            div()
+                .absolute()
+                .left(geom.seam.origin.x)
+                .top(geom.seam.origin.y)
+                .w(geom.seam.size.width)
+                .h(geom.seam.size.height)
+                .rounded_full()
+                .bg(accent.alpha(seam_alpha)),
+        )
+        // Translucent Windows-Snap half-pane drop preview card.
+        .child(card_div)
+        .into_any_element()
+}
+
 /// Renders the non-interactive visual drop-target overlay on a Pawsh window while a tab or group
 /// dragged from another window hovers over it.
 pub fn render_cross_window_drop_overlay(
@@ -741,6 +1175,26 @@ pub fn render_cross_window_drop_overlay(
     } else {
         view.chrome_metrics().titlebar_h
     };
+
+    if !preview.over_titlebar
+        && let Some((pane_rect, side)) = preview.split_target
+    {
+        return div()
+            .absolute()
+            .inset_0()
+            .border_2()
+            .border_color(accent.alpha(0.55))
+            .child(render_split_drop_overlay(
+                pane_rect,
+                side,
+                None,
+                1.0,
+                Some(preview.label.as_str()),
+                view,
+            ))
+            .into_any_element();
+    }
+
     let mut overlay = div()
         .absolute()
         .inset_0()
@@ -1086,5 +1540,215 @@ mod tests {
         assert_eq!(f32::from(from_max.size.height), DEFAULT_NEW_WINDOW_HEIGHT);
         assert_eq!(f32::from(from_max.origin.x), 36.0);
         assert_eq!(f32::from(from_max.origin.y), 36.0);
+    }
+
+    #[test]
+    fn hit_test_pane_split_zone_resolves_quadrants_multi_pane_hysteresis_and_guards() {
+        let p_left = PaneId::new();
+        let p_right = PaneId::new();
+        let left_rect = PaneSlotRect {
+            pane_id: p_left,
+            left: 0.0,
+            top: 40.0,
+            right: 500.0,
+            bottom: 640.0,
+        };
+        let right_rect = PaneSlotRect {
+            pane_id: p_right,
+            left: 506.0,
+            top: 40.0,
+            right: 1006.0,
+            bottom: 640.0,
+        };
+        let panes = [left_rect, right_rect];
+
+        // All 4 X-diagonal quadrants inside `left_rect` (w=500, h=600, center=(250, 340)):
+        let left_hit =
+            hit_test_pane_split_zone(point(px(60.0), px(340.0)), &panes, None, None, None)
+                .expect("left zone");
+        assert_eq!(left_hit.target_pane_id, p_left);
+        assert_eq!(left_hit.side, SpatialDirection::Left);
+
+        let right_hit =
+            hit_test_pane_split_zone(point(px(440.0), px(340.0)), &panes, None, None, None)
+                .expect("right zone");
+        assert_eq!(right_hit.target_pane_id, p_left);
+        assert_eq!(right_hit.side, SpatialDirection::Right);
+
+        let top_hit =
+            hit_test_pane_split_zone(point(px(250.0), px(90.0)), &panes, None, None, None)
+                .expect("top zone");
+        assert_eq!(top_hit.target_pane_id, p_left);
+        assert_eq!(top_hit.side, SpatialDirection::Up);
+
+        let bottom_hit =
+            hit_test_pane_split_zone(point(px(250.0), px(590.0)), &panes, None, None, None)
+                .expect("bottom zone");
+        assert_eq!(bottom_hit.target_pane_id, p_left);
+        assert_eq!(bottom_hit.side, SpatialDirection::Down);
+
+        // Multi-pane disambiguation hits `right_rect`.
+        let second_hit =
+            hit_test_pane_split_zone(point(px(900.0), px(340.0)), &panes, None, None, None)
+                .expect("right pane hit");
+        assert_eq!(second_hit.target_pane_id, p_right);
+        assert_eq!(second_hit.side, SpatialDirection::Right);
+
+        // Excluded pane prevents self-split.
+        assert_eq!(
+            hit_test_pane_split_zone(point(px(60.0), px(340.0)), &panes, Some(p_left), None, None),
+            None
+        );
+
+        // Out-of-bounds (titlebar or divider gap) returns None.
+        assert_eq!(
+            hit_test_pane_split_zone(point(px(250.0), px(18.0)), &panes, None, None, None),
+            None
+        );
+        assert_eq!(
+            hit_test_pane_split_zone(point(px(503.0), px(340.0)), &panes, None, None, None),
+            None
+        );
+
+        // Diagonal hysteresis holds previous side within `0.02` margin near the 45° diagonal.
+        // At u=0.205, v=0.200 -> d_top=0.200 vs d_left=0.205 (diff=0.005 < 0.02): stays Left.
+        let near_diag = point(px(0.205 * 500.0), px(40.0 + 0.200 * 600.0));
+        let held = hit_test_pane_split_zone(near_diag, &panes, None, Some(left_hit), None)
+            .expect("hysteresis hit");
+        assert_eq!(held.side, SpatialDirection::Left);
+
+        // Moving decisively past hysteresis (`u=0.24, v=0.20`, diff=0.04 >= 0.02) switches to Up.
+        let past_diag = point(px(0.24 * 500.0), px(40.0 + 0.20 * 600.0));
+        let switched = hit_test_pane_split_zone(past_diag, &panes, None, Some(left_hit), None)
+            .expect("switched hit");
+        assert_eq!(switched.side, SpatialDirection::Up);
+
+        // Titlebar forgiveness band suppresses split preview within 14px below top titlebar
+        // when drag originated in titlebar, but allows drags originating in a sidebar.
+        let vp = size(px(1200.0), px(700.0));
+        let top_guard = TitlebarSplitGuard {
+            origin_pos: point(px(120.0), px(18.0)),
+            viewport_size: vp,
+            titlebar_at_bottom: false,
+            titlebar_height: 38.0,
+        };
+        assert_eq!(
+            hit_test_pane_split_zone(
+                point(px(250.0), px(48.0)),
+                &panes,
+                None,
+                None,
+                Some(top_guard)
+            ),
+            None
+        );
+        assert!(
+            hit_test_pane_split_zone(
+                point(px(250.0), px(60.0)),
+                &panes,
+                None,
+                None,
+                Some(top_guard)
+            )
+            .is_some()
+        );
+
+        let sidebar_guard = TitlebarSplitGuard {
+            origin_pos: point(px(80.0), px(220.0)),
+            viewport_size: vp,
+            titlebar_at_bottom: false,
+            titlebar_height: 38.0,
+        };
+        assert!(
+            hit_test_pane_split_zone(
+                point(px(250.0), px(44.0)),
+                &panes,
+                None,
+                None,
+                Some(sidebar_guard),
+            )
+            .is_some()
+        );
+
+        // Bottom titlebar forgiveness band suppresses split preview within 14px above bottom bar.
+        let bottom_pane = [PaneSlotRect {
+            pane_id: p_left,
+            left: 0.0,
+            top: 0.0,
+            right: 1000.0,
+            bottom: 662.0,
+        }];
+        let bottom_guard = TitlebarSplitGuard {
+            origin_pos: point(px(120.0), px(684.0)),
+            viewport_size: vp,
+            titlebar_at_bottom: true,
+            titlebar_height: 38.0,
+        };
+        assert_eq!(
+            hit_test_pane_split_zone(
+                point(px(250.0), px(655.0)),
+                &bottom_pane,
+                None,
+                None,
+                Some(bottom_guard),
+            ),
+            None
+        );
+        assert!(
+            hit_test_pane_split_zone(
+                point(px(250.0), px(640.0)),
+                &bottom_pane,
+                None,
+                None,
+                Some(bottom_guard),
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn compute_split_preview_rects_covers_all_four_sides_and_clamps_tiny_panes() {
+        let pane = PaneSlotRect {
+            pane_id: PaneId::new(),
+            left: 100.0,
+            top: 50.0,
+            right: 500.0,
+            bottom: 350.0,
+        };
+        let left = compute_split_preview_rects(pane, SpatialDirection::Left);
+        let right = compute_split_preview_rects(pane, SpatialDirection::Right);
+        let up = compute_split_preview_rects(pane, SpatialDirection::Up);
+        let down = compute_split_preview_rects(pane, SpatialDirection::Down);
+
+        assert!(f32::from(left.card.origin.x) >= pane.left);
+        assert!(f32::from(left.card.origin.x + left.card.size.width) <= 300.0);
+        assert!(f32::from(right.card.origin.x) >= 300.0);
+        assert!(f32::from(right.card.origin.x + right.card.size.width) <= pane.right);
+        assert_eq!(left.seam, right.seam);
+
+        assert!(f32::from(up.card.origin.y) >= pane.top);
+        assert!(f32::from(up.card.origin.y + up.card.size.height) <= 200.0);
+        assert!(f32::from(down.card.origin.y) >= 200.0);
+        assert!(f32::from(down.card.origin.y + down.card.size.height) <= pane.bottom);
+        assert_eq!(up.seam, down.seam);
+
+        // Tiny pane never produces negative or zero dimensions.
+        let tiny = PaneSlotRect {
+            pane_id: PaneId::new(),
+            left: 10.0,
+            top: 10.0,
+            right: 26.0,
+            bottom: 26.0,
+        };
+        for side in [
+            SpatialDirection::Left,
+            SpatialDirection::Right,
+            SpatialDirection::Up,
+            SpatialDirection::Down,
+        ] {
+            let g = compute_split_preview_rects(tiny, side);
+            assert!(f32::from(g.card.size.width) >= 4.0);
+            assert!(f32::from(g.card.size.height) >= 4.0);
+        }
     }
 }

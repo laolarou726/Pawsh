@@ -60,6 +60,10 @@ core-drag-badge_new_window = ↗ 新窗口
 core-drag-badge_move_to_window = ↘ 移至此窗口
 core-drop_overlay-move_tab = 松开以将 “{ $title }” 移至此窗口
 core-drop_overlay-move_group = 松开以将分组 “{ $name }”（{ $count }）移至此窗口
+core-split_drop-left = 向左分屏
+core-split_drop-right = 向右分屏
+core-split_drop-top = 向上分屏
+core-split_drop-bottom = 向下分屏
 
 # Plugin tabs & standalone windows
 core-plugin_view-unavailable = 该插件视图已停用或不可用。

@@ -314,23 +314,41 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
                         window,
                         cx,
                     );
-                    if let TabDragPayload::Tab {
-                        source_window_id,
-                        tab_id,
-                        ..
-                    } = payload
-                    {
-                        if *source_window_id != window_id {
+                    match payload {
+                        TabDragPayload::Tab {
+                            source_window_id,
+                            tab_id,
+                            ..
+                        } => {
+                            if *source_window_id != window_id {
+                                strip_drop_sink(
+                                    HostAction::InvokeCommand(CommandId::new(format!(
+                                        "core.tabs.adopt:{source_window_id}:{tab_id}:none:1"
+                                    ))),
+                                    window,
+                                    cx,
+                                );
+                            } else if let Some(next_order) = move_tab_to_end(&ordered_ids, *tab_id)
+                            {
+                                strip_drop_sink(HostAction::ReorderTabs(next_order), window, cx);
+                            }
+                        }
+                        TabDragPayload::Pane {
+                            source_window_id,
+                            pane_id,
+                            ..
+                        } if *source_window_id == window_id => {
                             strip_drop_sink(
-                                HostAction::InvokeCommand(CommandId::new(format!(
-                                    "core.tabs.adopt:{source_window_id}:{tab_id}:none:1"
-                                ))),
+                                HostAction::BreakPaneToTab {
+                                    pane_id: *pane_id,
+                                    target_tab_id: None,
+                                    place_after: true,
+                                },
                                 window,
                                 cx,
                             );
-                        } else if let Some(next_order) = move_tab_to_end(&ordered_ids, *tab_id) {
-                            strip_drop_sink(HostAction::ReorderTabs(next_order), window, cx);
                         }
+                        TabDragPayload::Group { .. } | TabDragPayload::Pane { .. } => {}
                     }
                 });
 
@@ -533,7 +551,17 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
                     cx,
                 );
                 if payload.source_window_id() == spacer_window_id {
-                    if let (Some(provider), Some(&last_tab_id)) =
+                    if let TabDragPayload::Pane { pane_id, .. } = payload {
+                        spacer_drop_sink(
+                            HostAction::BreakPaneToTab {
+                                pane_id: *pane_id,
+                                target_tab_id: None,
+                                place_after: true,
+                            },
+                            window,
+                            cx,
+                        );
+                    } else if let (Some(provider), Some(&last_tab_id)) =
                         (&spacer_tab_org, spacer_ordered_ids.last())
                     {
                         for action in provider.drop_on_tab(
@@ -875,10 +903,7 @@ fn render_tab_pill(
             mid_close_sink(HostAction::CloseTab(tab_id), window, cx);
         })
         .on_drag(drag_payload, move |payload, _, _, cx| {
-            let label = match payload {
-                TabDragPayload::Tab { title, .. } => title.clone(),
-                TabDragPayload::Group { name, .. } => name.clone(),
-            };
+            let label = payload.display_label().to_string();
             cx.new(|_| CoreTabDragPreview {
                 label: SharedString::from(label),
                 accent: preview_accent,
@@ -928,26 +953,43 @@ fn render_tab_pill(
                 window,
                 cx,
             );
-            if let TabDragPayload::Tab {
-                source_window_id: src_win,
-                tab_id: dragged_id,
-                ..
-            } = payload
-            {
-                if *src_win != source_window_id {
+            match payload {
+                TabDragPayload::Tab {
+                    source_window_id: src_win,
+                    tab_id: dragged_id,
+                    ..
+                } => {
+                    if *src_win != source_window_id {
+                        drop_sink(
+                            HostAction::InvokeCommand(CommandId::new(format!(
+                                "core.tabs.adopt:{src_win}:{dragged_id}:{tab_id}:{}",
+                                usize::from(place_after),
+                            ))),
+                            window,
+                            cx,
+                        );
+                    } else if let Some(next_order) =
+                        reorder_tab_relative(&ordered_ids, *dragged_id, tab_id, place_after)
+                    {
+                        drop_sink(HostAction::ReorderTabs(next_order), window, cx);
+                    }
+                }
+                TabDragPayload::Pane {
+                    source_window_id: src_win,
+                    pane_id,
+                    ..
+                } if *src_win == source_window_id => {
                     drop_sink(
-                        HostAction::InvokeCommand(CommandId::new(format!(
-                            "core.tabs.adopt:{src_win}:{dragged_id}:{tab_id}:{}",
-                            usize::from(place_after),
-                        ))),
+                        HostAction::BreakPaneToTab {
+                            pane_id: *pane_id,
+                            target_tab_id: Some(tab_id),
+                            place_after,
+                        },
                         window,
                         cx,
                     );
-                } else if let Some(next_order) =
-                    reorder_tab_relative(&ordered_ids, *dragged_id, tab_id, place_after)
-                {
-                    drop_sink(HostAction::ReorderTabs(next_order), window, cx);
                 }
+                TabDragPayload::Group { .. } | TabDragPayload::Pane { .. } => {}
             }
         })
         .child(pill)

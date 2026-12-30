@@ -12,15 +12,18 @@ use crate::{
     CMD_SWAP_RIGHT, CMD_SWAP_UP,
 };
 use gpui_kit::{
-    AnyElement, AppContext, Bounds, BoxShadow, Context, Empty, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, point, px, rgba,
+    AnyElement, AppContext, Bounds, BoxShadow, Context, Empty, FontWeight, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, rgba,
 };
 use pawsh_core::{
     ConnectionState, ExtractedPane, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, SessionId,
     SessionTarget, SpatialDirection, SplitDirection, TabId,
 };
-use pawsh_plugin_api::{CommandId, CommandSpec, HostAction};
+use pawsh_plugin_api::{
+    CommandId, CommandSpec, HostAction, PaneSlotRect, TabDragPayload, TabDragVisualMode,
+    WorkspaceHub,
+};
 use pawsh_ui::components::{
     Badge, ButtonVariant, ControlSize, Icon, IconButton, IconSource, StatusDot, Tone,
 };
@@ -33,6 +36,9 @@ use pawsh_ui::{
     ActiveSessionSummary, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
     TabSummary, WorkspaceRenderView, status_dot_color, status_label_shared,
 };
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
 
 /// Active drag state for a 1px split divider inside a specific tab and binary tree path.
 #[derive(Clone, Debug)]
@@ -49,6 +55,81 @@ struct EmptyDragPreview;
 impl Render for EmptyDragPreview {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         Empty
+    }
+}
+
+/// Floating translucent ghost preview displayed under the cursor while dragging a split pane header
+/// to re-dock into another split zone, break out to a tab, or move across windows.
+struct PaneDragPreview {
+    label: SharedString,
+    accent: Hsla,
+    bg: Hsla,
+    fg: Hsla,
+    border: Hsla,
+    workspace_hub: Option<Arc<dyn WorkspaceHub>>,
+    detach_label: SharedString,
+    dock_label: SharedString,
+}
+
+impl Render for PaneDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut pill = div()
+            .px(ui_rem(10.0))
+            .py(ui_rem(4.0))
+            .rounded(ui_rem(7.0))
+            .bg(self.bg.alpha(0.92))
+            .border_1()
+            .border_color(self.border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(ui_rem(6.0))
+            .child(
+                div()
+                    .w(ui_rem(7.0))
+                    .h(ui_rem(7.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(self.accent),
+            )
+            .child(
+                div()
+                    .max_w(ui_rem(180.0))
+                    .min_w(ui_rem(0.0))
+                    .text_size(ui_rem(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(self.fg)
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(self.label.clone()),
+            );
+
+        if let Some(badge_label) =
+            self.workspace_hub
+                .as_ref()
+                .and_then(|hub| match hub.active_tab_drag_visual_mode() {
+                    TabDragVisualMode::InWindow => None,
+                    TabDragVisualMode::DetachNewWindow => Some(self.detach_label.clone()),
+                    TabDragVisualMode::DockIntoWindow => Some(self.dock_label.clone()),
+                })
+        {
+            pill = pill.child(
+                div()
+                    .px(ui_rem(5.0))
+                    .py(ui_rem(1.0))
+                    .rounded_full()
+                    .bg(self.accent.alpha(0.24))
+                    .border_1()
+                    .border_color(self.accent.alpha(0.45))
+                    .text_size(ui_rem(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.fg)
+                    .whitespace_nowrap()
+                    .child(badge_label),
+            );
+        }
+
+        pill
     }
 }
 
@@ -228,49 +309,86 @@ pub fn render_split_workspace_layout(
     render_leaf: &mut dyn FnMut(PaneId, SessionId, bool) -> AnyElement,
 ) -> AnyElement {
     let total_panes = layout.pane_count();
+    let workspace_hub: Option<Arc<dyn WorkspaceHub>> = view
+        .services
+        .get::<Arc<dyn WorkspaceHub>>()
+        .map(|outer| Arc::clone(&*outer));
+    let pane_slots: Rc<RefCell<Vec<PaneSlotRect>>> =
+        Rc::new(RefCell::new(Vec::with_capacity(total_panes)));
 
     // Zoomed single-pane mode: display only the zoomed pane with an unzoom banner/control
     // (no outer multi-pane focus ring when zoomed to full viewport).
-    if let Some(zoom_id) = view.zoomed_pane
+    let tree_el = if let Some(zoom_id) = view.zoomed_pane
         && let Some(session_id) = layout.session_for_pane(zoom_id)
     {
-        return render_leaf_pane(
+        render_leaf_pane(
             zoom_id,
             session_id,
             focused_pane,
             true,
             false,
             true,
+            &pane_slots,
             view,
             sink,
             render_leaf,
-        );
-    }
+        )
+    } else {
+        let multi_pane = total_panes > 1;
+        let mut path = Vec::new();
+        render_node(
+            layout,
+            focused_pane,
+            multi_pane,
+            multi_pane,
+            &pane_slots,
+            view,
+            sink,
+            render_leaf,
+            1,
+            &mut path,
+        )
+    };
 
-    let multi_pane = total_panes > 1;
-    let mut path = Vec::new();
-    render_node(
-        layout,
-        focused_pane,
-        multi_pane,
-        multi_pane,
-        view,
-        sink,
-        render_leaf,
-        1,
-        &mut path,
-    )
+    let Some(hub) = workspace_hub else {
+        return tree_el;
+    };
+    let target_window_id = view.window_id;
+    let flush_slots = Rc::clone(&pane_slots);
+    div()
+        .size_full()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex()
+        .flex_col()
+        .relative()
+        .child(tree_el)
+        .child(
+            canvas(
+                move |_, _, _| {
+                    let measured = std::mem::take(&mut *flush_slots.borrow_mut());
+                    hub.update_window_pane_slots(target_window_id, measured);
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .w(px(0.0))
+            .h(px(0.0)),
+        )
+        .into_any_element()
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "recursive layout tree renderer threads focus, header flags, view, sink, leaf callback, key, and path"
+    reason = "recursive layout tree renderer threads focus, header flags, slot recorder, view, sink, leaf callback, key, and path"
 )]
 fn render_node(
     node: &LayoutNode,
     focused_pane: PaneId,
     show_header: bool,
     multi_pane: bool,
+    pane_slots: &Rc<RefCell<Vec<PaneSlotRect>>>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
     render_leaf: &mut dyn FnMut(PaneId, SessionId, bool) -> AnyElement,
@@ -288,6 +406,7 @@ fn render_node(
             show_header,
             multi_pane,
             false,
+            pane_slots,
             view,
             sink,
             render_leaf,
@@ -308,6 +427,7 @@ fn render_node(
                 focused_pane,
                 show_header,
                 multi_pane,
+                pane_slots,
                 view,
                 sink,
                 render_leaf,
@@ -322,6 +442,7 @@ fn render_node(
                 focused_pane,
                 show_header,
                 multi_pane,
+                pane_slots,
                 view,
                 sink,
                 render_leaf,
@@ -501,7 +622,7 @@ fn resolve_leaf_meta<'a>(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "leaf pane renderer threads pane/session ids, focus/zoom flags, view, sink, and leaf callback"
+    reason = "leaf pane renderer threads pane/session ids, focus/zoom flags, slot recorder, view, sink, and leaf callback"
 )]
 fn render_leaf_pane(
     pane_id: PaneId,
@@ -510,6 +631,7 @@ fn render_leaf_pane(
     show_header: bool,
     multi_pane: bool,
     is_zoomed: bool,
+    pane_slots: &Rc<RefCell<Vec<PaneSlotRect>>>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
     render_leaf: &mut dyn FnMut(PaneId, SessionId, bool) -> AnyElement,
@@ -596,7 +718,26 @@ fn render_leaf_pane(
             content_wrapper.child(div().absolute().inset_0().bg(theme.unfocused_pane_veil));
     }
 
-    container.child(content_wrapper).into_any_element()
+    let slot_sink = Rc::clone(pane_slots);
+    let slot_probe = canvas(
+        move |bounds, _, _| {
+            slot_sink.borrow_mut().push(PaneSlotRect {
+                pane_id,
+                left: f32::from(bounds.origin.x),
+                top: f32::from(bounds.origin.y),
+                right: f32::from(bounds.origin.x + bounds.size.width),
+                bottom: f32::from(bounds.origin.y + bounds.size.height),
+            });
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0();
+
+    container
+        .child(content_wrapper)
+        .child(slot_probe)
+        .into_any_element()
 }
 
 #[allow(
@@ -774,6 +915,27 @@ fn render_pane_header(
 
     let focus_target = if is_focused { 1.0 } else { 0.0 };
     let header_h = chrome.pane_header_h;
+    let can_drag_pane = multi_pane && !is_zoomed;
+    let pane_drag_payload = can_drag_pane.then(|| TabDragPayload::Pane {
+        source_window_id: view.window_id,
+        tab_id: view.active_tab,
+        pane_id,
+        title: title_text.to_string(),
+        color: None,
+    });
+    let preview_hub = can_drag_pane
+        .then(|| {
+            view.services
+                .get::<Arc<dyn WorkspaceHub>>()
+                .map(|outer| Arc::clone(&*outer))
+        })
+        .flatten();
+    let preview_accent = theme.accent;
+    let preview_bg = components.popover_bg;
+    let preview_fg = components.text;
+    let preview_border = preview_accent.alpha(0.65);
+    let detach_label = SharedString::from(view.i18n.t("core.drag.badge_new_window"));
+    let dock_label = SharedString::from(view.i18n.t("core.drag.badge_move_to_window"));
     let header_body = with_motion_value(
         ("pane-hdr-focus", pane_key),
         div(),
@@ -830,33 +992,50 @@ fn render_pane_header(
                 );
             }
 
-            div().w_full().flex_shrink_0().child(
-                root.id(("pane-hdr", pane_key))
-                    .h(ui_rem(header_h))
-                    .w_full()
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .px(ui_rem(8.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(ui_rem(6.0))
-                    .bg(header_bg)
-                    .border_b_1()
-                    .border_color(divider_color)
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                        cx.stop_propagation();
-                        if ev.click_count >= 2 {
-                            focus_hdr(HostAction::TogglePaneZoom(pane_id), window, cx);
-                        } else {
-                            focus_hdr(HostAction::FocusPane(pane_id), window, cx);
-                        }
+            let mut hdr = root
+                .id(("pane-hdr", pane_key))
+                .h(ui_rem(header_h))
+                .w_full()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .px(ui_rem(8.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(6.0))
+                .bg(header_bg)
+                .border_b_1()
+                .border_color(divider_color)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    if ev.click_count >= 2 {
+                        focus_hdr(HostAction::TogglePaneZoom(pane_id), window, cx);
+                    } else {
+                        focus_hdr(HostAction::FocusPane(pane_id), window, cx);
+                    }
+                });
+
+            if let Some(drag_payload) = pane_drag_payload {
+                hdr = hdr.on_drag(drag_payload, move |payload, _, _, cx| {
+                    cx.new(|_| PaneDragPreview {
+                        label: SharedString::from(payload.display_label().to_string()),
+                        accent: preview_accent,
+                        bg: preview_bg,
+                        fg: preview_fg,
+                        border: preview_border,
+                        workspace_hub: preview_hub.clone(),
+                        detach_label: detach_label.clone(),
+                        dock_label: dock_label.clone(),
                     })
-                    .child(left)
-                    .child(controls),
-            )
+                });
+            }
+
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .child(hdr.child(left).child(controls))
         },
     )
     .channel(MotionChannel::Control);
