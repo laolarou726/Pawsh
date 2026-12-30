@@ -590,6 +590,31 @@ impl RecorderUiPlugin {
                 self.shared.write().inputs.focused = focus;
                 vec![HostAction::NotifyPluginUi]
             }
+            RecorderMessage::SetInputText { focus, text } => {
+                {
+                    let mut st = self.shared.write();
+                    st.inputs.focused = Some(focus);
+                    st.inputs.field_mut(focus).set_text(text.clone());
+                }
+                match focus {
+                    RecorderInputFocus::ReplayFilePath => {
+                        let trimmed = text.trim();
+                        if trimmed.is_empty() {
+                            vec![HostAction::NotifyPluginUi]
+                        } else {
+                            let path = expand_tilde_path(trimmed);
+                            self.load_recording_file(&path, window, cx)
+                        }
+                    }
+                    RecorderInputFocus::ExportDir
+                    | RecorderInputFocus::ExportTemplate
+                    | RecorderInputFocus::CastTemplate
+                    | RecorderInputFocus::LogTemplate => self.flush_focused_config_input(),
+                    RecorderInputFocus::NewHostPattern | RecorderInputFocus::NewCustomRegex => {
+                        vec![HostAction::NotifyPluginUi]
+                    }
+                }
+            }
             RecorderMessage::SetSelection {
                 focus,
                 anchor,
@@ -1727,5 +1752,35 @@ mod tests {
         assert!(shared.read().session_errors.is_empty());
         assert!(shared.read().active_toast.is_none());
         assert!(shared.read().feedback.is_none());
+    }
+
+    #[test]
+    fn export_dir_field_flushes_picked_directory_into_config() {
+        let shared = Arc::new(RwLock::new(RecorderState::default()));
+        let service = Arc::new(RecorderService::new(Arc::clone(&shared)));
+        let ui = RecorderUiPlugin {
+            shared: Arc::clone(&shared),
+            service,
+            playback_task: None,
+            refresh_task: None,
+            last_active_session: None,
+            last_palette: ThemePalette::core_default(),
+        };
+
+        {
+            let mut st = shared.write();
+            st.inputs.focused = Some(RecorderInputFocus::ExportDir);
+            st.inputs
+                .field_mut(RecorderInputFocus::ExportDir)
+                .set_text("/var/tmp/pawsh-recordings");
+        }
+        let actions = ui.flush_focused_config_input();
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. })),
+            "updating export_dir must persist recorder config"
+        );
+        assert_eq!(shared.read().config.export_dir, "/var/tmp/pawsh-recordings");
     }
 }

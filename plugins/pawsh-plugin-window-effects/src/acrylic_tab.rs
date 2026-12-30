@@ -18,8 +18,9 @@ use pawsh_ui::components::{
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, MotionPolicy, ResolvedTheme,
-    SliderPickHandler, Tone, WorkspaceRenderView, rgb_to_hsla,
+    SliderPickHandler, Tone, WorkspaceRenderView, browse_file_input_row, rgb_to_hsla,
 };
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Text input focus and edit buffers passed from `WindowEffectsUiPlugin` into the Acrylic tab.
@@ -300,6 +301,26 @@ fn render_wallpaper_section(
             );
         });
 
+    let path_browse_sink = Rc::clone(sink);
+    let path_row = browse_file_input_row(
+        "wallpaper-path",
+        path_input,
+        None,
+        i18n,
+        ct,
+        move |chosen, window, cx| {
+            path_browse_sink(
+                ACTIONS.message(WindowEffectsMessage::SetBackgroundImagePath(Some(
+                    PathBuf::from(chosen),
+                ))),
+                window,
+                cx,
+            );
+        },
+    )
+    .size(ControlSize::Sm)
+    .motion(motion);
+
     let fit_items: Vec<SegmentedItem> = BackgroundFitMode::ALL
         .iter()
         .map(|&mode| {
@@ -474,7 +495,7 @@ fn render_wallpaper_section(
                                 .text_color(ct.text)
                                 .child(i18n.msg_shared(WindowEffectsKey::WallpaperPathTitle)),
                         )
-                        .child(path_input),
+                        .child(path_row),
                 )
                 .child(
                     div()

@@ -406,6 +406,10 @@ impl SftpUiPlugin {
                 self.shared.set_input_selection(key, anchor, cursor);
                 vec![HostAction::NotifyPluginUi]
             }
+            SftpUiMsg::SetInputText { key, text } => {
+                self.shared.set_input_text(key, text);
+                vec![HostAction::NotifyPluginUi]
+            }
             SftpUiMsg::CancelInput(key) => {
                 self.shared.cancel_input(key);
                 vec![HostAction::NotifyPluginUi]
@@ -5589,5 +5593,49 @@ mod tests {
             window.draw(cx).clear(cx);
         })
         .unwrap();
+    }
+
+    #[test]
+    fn set_input_text_updates_active_local_path_inputs_and_ignores_inactive() {
+        let shared = Arc::new(SftpSharedState::new());
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let key = SftpInstanceKey::Standalone;
+
+        // No-op when no active input bar is open
+        let _ = ui.process_message(SftpUiMsg::SetInputText {
+            key,
+            text: "/should/be/ignored".into(),
+        });
+        assert_eq!(shared.ensure_instance(key).input_buffer, "");
+
+        // LocalPath, UploadLocalPath, and ExternalEditor modes all update input_edit & input_buffer
+        for (mode, picked) in [
+            (SftpActiveInput::LocalPath, "/Users/dev/projects"),
+            (
+                SftpActiveInput::UploadLocalPath,
+                "/Users/dev/archive.tar.gz",
+            ),
+            (SftpActiveInput::ExternalEditor, "/usr/bin/code"),
+        ] {
+            let _ = ui.process_message(SftpUiMsg::FocusInput {
+                key,
+                input: mode,
+                initial: String::new(),
+            });
+            let actions = ui.process_message(SftpUiMsg::SetInputText {
+                key,
+                text: picked.to_string(),
+            });
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| matches!(a, HostAction::NotifyPluginUi))
+            );
+            let snap = shared.ensure_instance(key);
+            assert_eq!(snap.input_edit.text(), picked);
+            assert_eq!(snap.input_buffer, picked);
+            assert!(shared.focused_input().is_some());
+        }
     }
 }

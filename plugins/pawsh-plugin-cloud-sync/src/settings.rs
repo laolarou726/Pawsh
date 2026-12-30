@@ -19,7 +19,10 @@ use pawsh_ui::components::{
     ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView};
+use pawsh_ui::{
+    HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView,
+    browse_dir_input_row,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -1686,11 +1689,12 @@ fn render_provider_fields(
             .flex()
             .flex_col()
             .gap(ui_rem(8.0))
-            .child(render_text_field(
+            .child(render_dir_field(
                 view.msg(CloudSyncKey::FieldFolderPath),
                 CloudSyncInputFocus::FolderPath,
                 view.msg(CloudSyncKey::PlaceholderFolderPath),
                 inputs,
+                view,
                 theme,
                 motion,
                 sink,
@@ -1706,6 +1710,109 @@ fn render_provider_fields(
             ))
             .into_any_element(),
     }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "directory field renderer takes label, focus target, placeholder, input state, view, theme, motion, and action sink"
+)]
+fn render_dir_field(
+    label: impl Into<SharedString>,
+    focus: CloudSyncInputFocus,
+    placeholder: impl Into<SharedString>,
+    inputs: &CloudSyncInputs,
+    view: &WorkspaceRenderView<'_>,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+    let is_focused = inputs.focused == Some(focus);
+    let field = inputs.field_ref(focus);
+    let (anchor, cursor) = (field.selection_anchor(), field.cursor());
+    let f_sink = Rc::clone(sink);
+    let s_sink = Rc::clone(sink);
+    let b_sink = Rc::clone(sink);
+
+    let input = TextInput::new(
+        ("cloud-sync-field", focus.idx()),
+        field.text().to_string(),
+        ct,
+    )
+    .selection(anchor, cursor)
+    .placeholder(placeholder.into())
+    .focused(is_focused)
+    .size(ControlSize::Md)
+    .motion(motion)
+    .on_focus(move |window, cx| {
+        f_sink(
+            HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::FocusInput(Some(focus))),
+            window,
+            cx,
+        );
+    })
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        s_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                CloudSyncMessage::SetSelection {
+                    focus,
+                    anchor,
+                    cursor,
+                },
+            ),
+            window,
+            cx,
+        );
+    });
+
+    let input_row = browse_dir_input_row(
+        format!("cloud-sync-dir-{}", focus.idx()),
+        input,
+        None,
+        view.i18n.as_ref(),
+        ct,
+        move |chosen, window, cx| {
+            b_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    CloudSyncMessage::SetInputText {
+                        focus,
+                        text: chosen,
+                    },
+                ),
+                window,
+                cx,
+            );
+        },
+    )
+    .size(ControlSize::Md)
+    .motion(motion);
+
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(4.0))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .min_h(ui_rem(18.0))
+                .flex()
+                .items_center()
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if is_focused {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                })
+                .child(label.into()),
+        )
+        .child(input_row)
+        .into_any_element()
 }
 
 #[allow(

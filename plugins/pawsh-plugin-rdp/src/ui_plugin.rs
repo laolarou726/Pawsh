@@ -614,6 +614,10 @@ pub enum RdpUiMsg {
     CloseConnectModal,
     ResetDraft,
     FocusInput(Option<RdpInputFocus>),
+    SetFieldText {
+        focus: RdpInputFocus,
+        text: String,
+    },
     SetSelection {
         focus: RdpInputFocus,
         anchor: Option<usize>,
@@ -938,6 +942,14 @@ impl RdpUiPlugin {
             }
             RdpUiMsg::FocusInput(focus) => {
                 self.focused_input = focus;
+                vec![HostAction::NotifyPluginUi]
+            }
+            RdpUiMsg::SetFieldText { focus, text } => {
+                self.focused_input = Some(focus);
+                if let Some(edit) = self.focused_edit_mut() {
+                    edit.set_text(text);
+                }
+                self.draft.validation_error = None;
                 vec![HostAction::NotifyPluginUi]
             }
             RdpUiMsg::SetSelection {
@@ -2562,5 +2574,25 @@ mod tests {
             ui_fail.last_gateway_keychain_error().is_none(),
             "stale error completion after CloseConnectModal must be ignored"
         );
+    }
+
+    #[test]
+    fn set_field_text_updates_drive_path_and_clears_validation_error() {
+        let shared = Arc::new(RwLock::new(RdpSharedState::new()));
+        let mut ui = RdpUiPlugin::new(Arc::clone(&shared));
+        ui.draft.validation_error = Some("rdp.error.invalid");
+
+        let actions = ui.process_message(RdpUiMsg::SetFieldText {
+            focus: RdpInputFocus::DraftDrivePath,
+            text: "/Users/alice/SharedDrive".to_string(),
+        });
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+        assert_eq!(ui.draft.drive_local_path.text(), "/Users/alice/SharedDrive");
+        assert_eq!(ui.focused_input, Some(RdpInputFocus::DraftDrivePath));
+        assert!(ui.draft.validation_error.is_none());
     }
 }

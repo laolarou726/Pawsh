@@ -233,22 +233,39 @@ pub fn render_settings_tab(
     };
     let sink_scope = Rc::clone(sink);
 
+    let sink_export_browse = Rc::clone(sink);
+    let export_dir_row = pawsh_ui::browse_dir_input_row(
+        "recorder-input-export-dir",
+        build_text_field(
+            "recorder-input-export-dir",
+            RecorderInputFocus::ExportDir,
+            &snap.inputs,
+            view.msg(RecorderKey::PlaceholderExportDir),
+            ct,
+            motion,
+            sink,
+        ),
+        None,
+        view.i18n.as_ref(),
+        ct,
+        move |chosen, window, cx| {
+            sink_export_browse(
+                ACTIONS.message(RecorderMessage::SetInputText {
+                    focus: RecorderInputFocus::ExportDir,
+                    text: chosen,
+                }),
+                window,
+                cx,
+            );
+        },
+    )
+    .size(ControlSize::Sm)
+    .motion(motion);
+
     let export_card = Card::new(ct)
         .gap(10.0)
         .motion(motion)
-        .child(labeled_input(
-            view.msg(RecorderKey::FieldExportDir),
-            build_text_field(
-                "recorder-input-export-dir",
-                RecorderInputFocus::ExportDir,
-                &snap.inputs,
-                view.msg(RecorderKey::PlaceholderExportDir),
-                ct,
-                motion,
-                sink,
-            ),
-            ct,
-        ))
+        .child(FormField::new(view.msg(RecorderKey::FieldExportDir), ct).child(export_dir_row))
         .child(labeled_input(
             view.msg(RecorderKey::FieldExportTemplate),
             build_text_field(

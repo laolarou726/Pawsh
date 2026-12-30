@@ -796,6 +796,13 @@ impl PawshWorkbench {
                         .audio_bell_path_input
                         .collapse_selection();
                 }
+                if let TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Custom(path)) = other
+                    && !path.as_os_str().is_empty()
+                {
+                    self.state.terminal_ui.audio_bell_path_input =
+                        TextEditState::new(path.to_string_lossy().into_owned());
+                    self.state.terminal_ui.audio_bell_path_focused = false;
+                }
                 if apply_terminal_advanced_action(&mut self.state.config.terminal, other) {
                     persist = true;
                     update_panes = true;

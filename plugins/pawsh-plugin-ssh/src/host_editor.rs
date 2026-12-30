@@ -23,8 +23,8 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    FormField, HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, labeled_input,
-    rgb_to_hsla,
+    FormField, HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, browse_file_input_row,
+    browse_multiple_files_input_row, labeled_input, rgb_to_hsla,
 };
 use std::path::Path;
 use std::rc::Rc;
@@ -69,14 +69,15 @@ pub fn render_host_editor_modal(
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(render_text_field(
+            .child(render_path_field(
                 view.msg(SshKey::EditorFieldIdentityFile),
                 HostDraftField::IdentityFile,
                 &draft.identity_file,
                 SharedString::new_static("~/.ssh/id_ed25519"),
+                false,
                 ui_state,
                 invalid_field,
-                theme,
+                view,
                 motion,
                 sink,
             ))
@@ -132,14 +133,15 @@ pub fn render_host_editor_modal(
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(render_text_field(
+                .child(render_path_field(
                     view.msg(SshKey::EditorFieldSkPath),
                     HostDraftField::IdentityFile,
                     &draft.identity_file,
                     view.msg(SshKey::EditorPlaceholderSkPath),
+                    false,
                     ui_state,
                     invalid_field,
-                    theme,
+                    view,
                     motion,
                     sink,
                 ))
@@ -177,14 +179,15 @@ pub fn render_host_editor_modal(
             sink,
         ));
     if draft.agent_choice == HostAgentChoice::CustomPath {
-        agent_section = agent_section.child(render_text_field(
+        agent_section = agent_section.child(render_path_field(
             view.msg(SshKey::EditorFieldCustomAgent),
             HostDraftField::CustomAgentPath,
             &draft.custom_agent_path,
             view.msg(SshKey::EditorPlaceholderCustomAgent),
+            false,
             ui_state,
             invalid_field,
-            theme,
+            view,
             motion,
             sink,
         ));
@@ -322,14 +325,15 @@ pub fn render_host_editor_modal(
         ));
 
     openssh_section = openssh_section
-        .child(render_text_field(
+        .child(render_path_field(
             view.msg(SshKey::EditorFieldCertificateFiles),
             HostDraftField::CertificateFiles,
             &draft.certificate_files,
             view.msg(SshKey::EditorPlaceholderCertificateFiles),
+            true,
             ui_state,
             invalid_field,
-            theme,
+            view,
             motion,
             sink,
         ))
@@ -963,6 +967,101 @@ fn render_text_field(
         });
 
     labeled_input(label, input, ct).into_any_element()
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "host editor path field renderer accepts label, field, value, placeholder, multi-file flag, UI state, validation state, view, motion, and sink"
+)]
+fn render_path_field(
+    label: impl Into<SharedString>,
+    field: HostDraftField,
+    value: &str,
+    placeholder: impl Into<SharedString>,
+    multiple_files: bool,
+    ui_state: &SshUiState,
+    invalid_field: Option<HostDraftField>,
+    view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let focus = SshInputFocus::HostDraft(field);
+    let is_focused = ui_state.focused_input == Some(focus);
+    let is_invalid = invalid_field == Some(field);
+    let (sel_anchor, sel_cursor) = ui_state.input_selection(focus);
+    let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
+    let browse_sink = Rc::clone(sink);
+
+    let input = TextInput::new(("ssh-host-field", field as usize), value.to_string(), ct)
+        .selection(sel_anchor, sel_cursor)
+        .placeholder(placeholder.into())
+        .focused(is_focused)
+        .invalid(is_invalid)
+        .size(ControlSize::Md)
+        .motion(motion)
+        .on_focus(move |window, cx| {
+            focus_sink(
+                ACTIONS.message(SshUiMessage::FocusInput(Some(focus))),
+                window,
+                cx,
+            );
+        })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sel_sink(
+                ACTIONS.message(SshUiMessage::SetInputSelection {
+                    focus,
+                    anchor,
+                    cursor,
+                }),
+                window,
+                cx,
+            );
+        });
+
+    let id_prefix = format!("ssh-host-path-{}", field as usize);
+    let row = if multiple_files {
+        browse_multiple_files_input_row(
+            id_prefix,
+            input,
+            None,
+            view.i18n,
+            ct,
+            move |chosen, window, cx| {
+                browse_sink(
+                    ACTIONS.message(SshUiMessage::SetHostDraftField {
+                        field,
+                        value: chosen,
+                    }),
+                    window,
+                    cx,
+                );
+            },
+        )
+    } else {
+        browse_file_input_row(
+            id_prefix,
+            input,
+            None,
+            view.i18n,
+            ct,
+            move |chosen, window, cx| {
+                browse_sink(
+                    ACTIONS.message(SshUiMessage::SetHostDraftField {
+                        field,
+                        value: chosen,
+                    }),
+                    window,
+                    cx,
+                );
+            },
+        )
+    }
+    .size(ControlSize::Md)
+    .motion(motion);
+
+    FormField::new(label, ct).child(row).into_any_element()
 }
 
 #[allow(

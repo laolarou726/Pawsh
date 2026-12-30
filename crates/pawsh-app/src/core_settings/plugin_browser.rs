@@ -16,10 +16,9 @@ use pawsh_components::{
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::{MotionPolicy, SmoothScrollExt};
-use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
-use pawsh_ui::ui_rem;
+use pawsh_ui::{I18nUiExt, browse_file_or_dir_input_row, ui_rem};
 use rustc_hash::FxHasher;
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
@@ -287,6 +286,7 @@ pub enum PluginBrowserAction {
         cursor: usize,
     },
     ClearInstallSource,
+    SetInstallSource(String),
     StageFromInput,
     StageFromCatalog(String),
     ToggleInstalledCapability {
@@ -1367,8 +1367,64 @@ fn render_local_or_url_installer(
     let focus_cb = Rc::clone(on_action);
     let sel_cb = Rc::clone(on_action);
     let clear_cb = Rc::clone(on_action);
+    let browse_cb = Rc::clone(on_action);
     let stage_cb = Rc::clone(on_action);
     let has_input = !browser.install_source_input.text().trim().is_empty();
+
+    let source_input = TextInput::new(
+        "ext-plugin-install-source",
+        browser.install_source_input.text().to_string(),
+        comp,
+    )
+    .state(&browser.install_source_input)
+    .placeholder(i18n.msg_shared(ExternalPluginKey::ExtPluginsInstallSourcePlaceholder))
+    .focused(browser.install_source_focused)
+    .size(ControlSize::Sm)
+    .clear_icon(IconName::Close)
+    .motion(motion)
+    .on_focus(move |window, cx| {
+        focus_cb(
+            CorePluginsAction::Browser(PluginBrowserAction::FocusInstallSource),
+            window,
+            cx,
+        );
+    })
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        sel_cb(
+            CorePluginsAction::Browser(PluginBrowserAction::SetInstallSourceSelection {
+                anchor,
+                cursor,
+            }),
+            window,
+            cx,
+        );
+    })
+    .on_clear(move |window, cx| {
+        clear_cb(
+            CorePluginsAction::Browser(PluginBrowserAction::ClearInstallSource),
+            window,
+            cx,
+        );
+    });
+
+    let source_row = browse_file_or_dir_input_row(
+        "ext-plugin-install-source",
+        source_input,
+        None,
+        None,
+        i18n,
+        comp,
+        move |chosen, window, cx| {
+            browse_cb(
+                CorePluginsAction::Browser(PluginBrowserAction::SetInstallSource(chosen)),
+                window,
+                cx,
+            );
+        },
+    )
+    .size(ControlSize::Sm)
+    .disabled(browser.busy_staging)
+    .motion(motion);
 
     div()
         .id("ext-plugins-local-installer-scroll")
@@ -1388,44 +1444,7 @@ fn render_local_or_url_installer(
                         .text_color(theme.text)
                         .child(i18n.msg_shared(ExternalPluginKey::ExtPluginsInstallSourceLabel)),
                 )
-                .child(
-                    TextInput::new(
-                        "ext-plugin-install-source",
-                        browser.install_source_input.text().to_string(),
-                        comp,
-                    )
-                    .state(&browser.install_source_input)
-                    .placeholder(
-                        i18n.msg_shared(ExternalPluginKey::ExtPluginsInstallSourcePlaceholder),
-                    )
-                    .focused(browser.install_source_focused)
-                    .size(ControlSize::Sm)
-                    .clear_icon(IconName::Close)
-                    .motion(motion)
-                    .on_focus(move |window, cx| {
-                        focus_cb(
-                            CorePluginsAction::Browser(PluginBrowserAction::FocusInstallSource),
-                            window,
-                            cx,
-                        );
-                    })
-                    .on_selection_change(move |anchor, cursor, window, cx| {
-                        sel_cb(
-                            CorePluginsAction::Browser(
-                                PluginBrowserAction::SetInstallSourceSelection { anchor, cursor },
-                            ),
-                            window,
-                            cx,
-                        );
-                    })
-                    .on_clear(move |window, cx| {
-                        clear_cb(
-                            CorePluginsAction::Browser(PluginBrowserAction::ClearInstallSource),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
+                .child(source_row)
                 .child(
                     div().w_full().flex().justify_end().child(
                         Button::new(

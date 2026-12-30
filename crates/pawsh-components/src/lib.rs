@@ -17,6 +17,7 @@ pub mod input;
 pub mod kit_theme;
 pub mod navigation;
 pub mod overlay;
+pub mod path_input;
 pub mod scale;
 pub mod segmented;
 pub mod slider;
@@ -67,6 +68,7 @@ pub use overlay::{
     CollapsibleSection, DrawerContainer, DrawerDock, ListRow, Modal, Popover, Toast, Tooltip,
     TooltipView,
 };
+pub use path_input::{PathInputRow, PathPickerMode};
 pub use scale::{AnchoredOverlayRect, BASE_UI_REM_PX, UiScale, ViewportScaleMetrics, ui_rem};
 pub use segmented::{
     SegmentChangeHandler, SegmentedColors, SegmentedControl, SegmentedItem, SegmentedOption,

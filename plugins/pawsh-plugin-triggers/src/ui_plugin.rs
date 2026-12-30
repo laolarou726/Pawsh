@@ -681,6 +681,26 @@ impl TriggersUiPlugin {
                 TriggersMessage::FocusField(field) => {
                     guard.focused_field = field;
                 }
+                TriggersMessage::SetFieldText { field, text } => {
+                    guard.focused_field = Some(field);
+                    match field {
+                        TriggerEditField::TesterLine => {
+                            guard.tester_line.set_text(text);
+                        }
+                        TriggerEditField::TesterHost => {
+                            guard.tester_host.set_text(text);
+                        }
+                        other => {
+                            if let Some(ed) = guard.editor.as_mut()
+                                && let Some(edit) = ed.edit_for_mut(other)
+                            {
+                                edit.set_text(text);
+                                drop(guard);
+                                return self.sync_editor_into_rule_and_save();
+                            }
+                        }
+                    }
+                }
                 TriggersMessage::SetFieldSelection {
                     field,
                     anchor,

@@ -311,6 +311,10 @@ pub enum MoshUiMsg {
     DeleteProfile(String),
     ToggleFavorite(String),
     FocusField(MoshDraftField),
+    SetFieldText {
+        field: MoshDraftField,
+        text: String,
+    },
     SetFieldSelection {
         field: MoshDraftField,
         anchor: Option<usize>,
@@ -449,6 +453,12 @@ impl MoshUiPlugin {
             }
             MoshUiMsg::FocusField(field) => {
                 self.ui_state.focused_field = Some(field);
+                vec![HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::SetFieldText { field, text } => {
+                self.ui_state.draft.field_state_mut(field).set_text(text);
+                self.ui_state.focused_field = Some(field);
+                self.ui_state.draft.validation_error = None;
                 vec![HostAction::NotifyPluginUi]
             }
             MoshUiMsg::SetFieldSelection {
@@ -1085,5 +1095,31 @@ mod tests {
             assert_eq!(ui.ui_state.focused_field, Some(MoshDraftField::Name));
         })
         .unwrap();
+    }
+
+    #[test]
+    fn set_field_text_updates_identity_file_and_clears_validation_error() {
+        let shared = Arc::new(RwLock::new(MoshSharedState::default()));
+        let mut ui = MoshUiPlugin::new(shared);
+        ui.ui_state.draft.validation_error = Some("mosh.error.host_required".to_string());
+
+        let actions = ui.process_message(MoshUiMsg::SetFieldText {
+            field: MoshDraftField::IdentityFile,
+            text: "/home/ops/.ssh/id_mosh".to_string(),
+        });
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+        assert_eq!(
+            ui.ui_state.draft.identity_file.text(),
+            "/home/ops/.ssh/id_mosh"
+        );
+        assert_eq!(
+            ui.ui_state.focused_field,
+            Some(MoshDraftField::IdentityFile)
+        );
+        assert!(ui.ui_state.draft.validation_error.is_none());
     }
 }

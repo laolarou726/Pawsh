@@ -292,6 +292,10 @@ pub enum TriggersMessage {
     ToggleFireOnce(String),
     ToggleStopOnMatch(String),
     FocusField(Option<TriggerEditField>),
+    SetFieldText {
+        field: TriggerEditField,
+        text: String,
+    },
     SetFieldSelection {
         field: TriggerEditField,
         anchor: Option<usize>,

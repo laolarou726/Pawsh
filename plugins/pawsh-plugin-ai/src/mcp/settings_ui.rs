@@ -315,20 +315,37 @@ fn render_mcp_editor_form(
 
     match transport {
         McpTransportKind::Stdio => {
+            let cmd_browse_sink = Rc::clone(sink);
+            let cmd_row = pawsh_ui::browse_file_input_row(
+                "ai-mcp-cmd",
+                build_mcp_text_input(
+                    "ai-mcp-cmd-input",
+                    AiInputFocus::McpServerCommand,
+                    view.msg(AiAgentKey::McpPlaceholderCommand),
+                    snap,
+                    ct,
+                    motion,
+                    sink,
+                ),
+                None,
+                view.i18n.as_ref(),
+                ct,
+                move |chosen, window, cx| {
+                    cmd_browse_sink(
+                        ACTIONS.message(AiMessage::SetInputText {
+                            focus: AiInputFocus::McpServerCommand,
+                            text: chosen,
+                        }),
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .size(ControlSize::Sm)
+            .motion(motion);
+
             form = form
-                .child(
-                    FormField::new(view.msg(AiAgentKey::McpFieldCommand), ct).child(
-                        build_mcp_text_input(
-                            "ai-mcp-cmd-input",
-                            AiInputFocus::McpServerCommand,
-                            view.msg(AiAgentKey::McpPlaceholderCommand),
-                            snap,
-                            ct,
-                            motion,
-                            sink,
-                        ),
-                    ),
-                )
+                .child(FormField::new(view.msg(AiAgentKey::McpFieldCommand), ct).child(cmd_row))
                 .child(
                     FormField::new(view.msg(AiAgentKey::McpFieldArgs), ct).child(
                         build_mcp_text_input(

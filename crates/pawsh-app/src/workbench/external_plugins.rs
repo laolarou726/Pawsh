@@ -388,6 +388,17 @@ impl PawshWorkbench {
                 self.state.plugins_ui.browser.install_source_input.clear();
                 self.state.plugins_ui.browser.install_source_focused = true;
             }
+            PluginBrowserAction::SetInstallSource(path) => {
+                self.state.settings_search_ui.clear_input_focus();
+                self.state.plugins_ui.search_focused = false;
+                self.state.plugins_ui.browser.index_url_focused = false;
+                self.state.plugins_ui.browser.install_source_focused = true;
+                self.state
+                    .plugins_ui
+                    .browser
+                    .install_source_input
+                    .set_text(path);
+            }
             PluginBrowserAction::RefreshIndex => {
                 self.start_refresh_plugin_index_async(cx);
                 return;

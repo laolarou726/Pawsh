@@ -445,6 +445,7 @@ fn render_community_import_section(
     }
 
     let sel_sink = Rc::clone(sink);
+    let browse_sink = Rc::clone(sink);
     let path_input = TextInput::from_state("theme-import-path-input", &ui.import_path_input, ct)
         .placeholder(i18n.msg_shared(ThemesKey::ImportPathPlaceholder))
         .focused(ui.import_path_focused)
@@ -461,6 +462,23 @@ fn render_community_import_section(
                 cx,
             );
         });
+
+    let path_row = pawsh_ui::browse_file_input_row(
+        "theme-import-path",
+        path_input,
+        None,
+        i18n,
+        ct,
+        move |chosen, window, cx| {
+            browse_sink(
+                ACTIONS.message(ThemesMessage::SetImportPath(chosen)),
+                window,
+                cx,
+            );
+        },
+    )
+    .size(ControlSize::Sm)
+    .motion(motion);
 
     let buttons_row = div()
         .w_full()
@@ -498,7 +516,7 @@ fn render_community_import_section(
         .gap(8.0)
         .motion(motion)
         .child(format_chips)
-        .child(path_input)
+        .child(path_row)
         .child(buttons_row);
 
     if let Some(ref fb) = ui.last_import_feedback {

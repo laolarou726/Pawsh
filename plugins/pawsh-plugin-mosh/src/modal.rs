@@ -209,8 +209,9 @@ pub fn render_mosh_connect_modal(
                 .w_full()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .gap(ui_rem(8.0))
-                .child(div().flex_1().min_w(ui_rem(0.0)).child(render_field(
+                .child(div().flex_1().min_w(ui_rem(220.0)).child(render_file_field(
                     view.msg(MoshKey::ModalFieldIdentity),
                     MoshDraftField::IdentityFile,
                     view.msg(MoshKey::ModalPlaceholderIdentity),
@@ -219,7 +220,7 @@ pub fn render_mosh_connect_modal(
                     motion,
                     sink,
                 )))
-                .child(div().flex_1().min_w(ui_rem(0.0)).child(render_field(
+                .child(div().flex_1().min_w(ui_rem(160.0)).child(render_field(
                     view.msg(MoshKey::ModalFieldProxyJump),
                     MoshDraftField::ProxyJump,
                     view.msg(MoshKey::ModalPlaceholderProxyJump),
@@ -519,6 +520,65 @@ fn render_saved_profile_row(
                 ),
         )
         .into_any_element()
+}
+
+fn render_file_field(
+    label: impl Into<SharedString>,
+    field: MoshDraftField,
+    placeholder: impl Into<SharedString>,
+    ui_state: &MoshUiState,
+    view: &WorkspaceRenderView<'_>,
+    motion: pawsh_ui::MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let state = ui_state.draft.field_state(field);
+    let focused = ui_state.focused_field == Some(field);
+    let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
+    let browse_sink = Rc::clone(sink);
+
+    let input = TextInput::from_state(field.element_id(), state, ct)
+        .placeholder(placeholder)
+        .focused(focused)
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_focus(move |window, cx| {
+            focus_sink(ACTIONS.message(MoshUiMsg::FocusField(field)), window, cx);
+        })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sel_sink(
+                ACTIONS.message(MoshUiMsg::SetFieldSelection {
+                    field,
+                    anchor,
+                    cursor,
+                }),
+                window,
+                cx,
+            );
+        });
+
+    let input_row = pawsh_ui::browse_file_input_row(
+        field.element_id(),
+        input,
+        None,
+        view.i18n.as_ref(),
+        ct,
+        move |chosen, window, cx| {
+            browse_sink(
+                ACTIONS.message(MoshUiMsg::SetFieldText {
+                    field,
+                    text: chosen,
+                }),
+                window,
+                cx,
+            );
+        },
+    )
+    .size(ControlSize::Sm)
+    .motion(motion);
+
+    labeled_field(label, input_row, ct).into_any_element()
 }
 
 fn render_field(

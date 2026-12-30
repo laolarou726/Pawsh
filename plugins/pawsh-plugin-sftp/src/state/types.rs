@@ -963,6 +963,10 @@ pub enum SftpUiMsg {
         anchor: Option<usize>,
         cursor: usize,
     },
+    SetInputText {
+        key: SftpInstanceKey,
+        text: String,
+    },
     CancelInput(SftpInstanceKey),
     SubmitInput(SftpInstanceKey),
     AttachBoundSession {

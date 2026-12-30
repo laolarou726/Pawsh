@@ -115,18 +115,72 @@ pub fn render_extended_action_controls(
     match action {
         TriggerAction::RunScript { timeout_ms, .. } => {
             let rid = rule_id.to_string();
+            let script_prog_field = if let Some(edit) = ed.edit_for(TriggerEditField::ScriptProgram)
+            {
+                let browse_sink = Rc::clone(sink);
+                let input = TextInput::new(
+                    SharedString::from(format!("trig-ed-script-prog-{idx}")),
+                    edit.text().to_string(),
+                    ct,
+                )
+                .selection(edit.selection_anchor(), edit.cursor())
+                .placeholder(view.msg(TriggersKey::PlaceholderScriptProgram))
+                .focused(focused_field == Some(TriggerEditField::ScriptProgram))
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_focus(dispatch(
+                    sink,
+                    TriggersMessage::FocusField(Some(TriggerEditField::ScriptProgram)),
+                ))
+                .on_selection_change(dispatch_selection(sink, TriggerEditField::ScriptProgram));
+
+                let input_row = pawsh_ui::browse_file_input_row(
+                    format!("trig-ed-script-prog-{idx}"),
+                    input,
+                    None,
+                    view.i18n.as_ref(),
+                    ct,
+                    move |chosen, window, cx| {
+                        browse_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TriggersMessage::SetFieldText {
+                                    field: TriggerEditField::ScriptProgram,
+                                    text: chosen,
+                                },
+                            ),
+                            window,
+                            cx,
+                        );
+                    },
+                )
+                .size(ControlSize::Sm)
+                .motion(motion);
+
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(ui_rem(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ct.text)
+                            .child(view.msg(TriggersKey::FieldScriptProgram)),
+                    )
+                    .child(input_row)
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            };
             Some(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(labeled_input(
-                        format!("trig-ed-script-prog-{idx}"),
-                        TriggersKey::FieldScriptProgram,
-                        TriggersKey::PlaceholderScriptProgram,
-                        TriggerEditField::ScriptProgram,
-                    ))
+                    .child(script_prog_field)
                     .child(labeled_input(
                         format!("trig-ed-script-args-{idx}"),
                         TriggersKey::FieldScriptArgs,

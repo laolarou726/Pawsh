@@ -27,7 +27,9 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView};
+use pawsh_ui::{
+    HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, browse_file_or_dir_input_row,
+};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -876,6 +878,39 @@ fn render_path_input(
     let (sel_anchor, sel_cursor) = ui_state.input_selection(focus);
     let focus_sink = Rc::clone(sink);
     let sel_sink = Rc::clone(sink);
+    let browse_sink = Rc::clone(sink);
+
+    let input = TextInput::new(
+        "ssh-import-source-path",
+        ui_state.host_importer.source_path.clone(),
+        ct,
+    )
+    .selection(sel_anchor, sel_cursor)
+    .placeholder(view.msg(SshKey::ImportPlaceholderPath))
+    .focused(is_focused)
+    .size(ControlSize::Md)
+    .motion(motion)
+    .on_focus(move |window, cx| {
+        focus_sink(
+            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::FocusInput(Some(focus))),
+            window,
+            cx,
+        );
+    })
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        sel_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                SshUiMessage::SetInputSelection {
+                    focus,
+                    anchor,
+                    cursor,
+                },
+            ),
+            window,
+            cx,
+        );
+    });
 
     div()
         .w_full()
@@ -895,37 +930,26 @@ fn render_path_input(
                 .child(view.msg(SshKey::ImportFieldPath)),
         )
         .child(
-            TextInput::new(
+            browse_file_or_dir_input_row(
                 "ssh-import-source-path",
-                ui_state.host_importer.source_path.clone(),
+                input,
+                None,
+                None,
+                view.i18n,
                 ct,
+                move |chosen, window, cx| {
+                    browse_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::SetImportSourcePath(chosen),
+                        ),
+                        window,
+                        cx,
+                    );
+                },
             )
-            .selection(sel_anchor, sel_cursor)
-            .placeholder(view.msg(SshKey::ImportPlaceholderPath))
-            .focused(is_focused)
             .size(ControlSize::Md)
-            .motion(motion)
-            .on_focus(move |window, cx| {
-                focus_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::FocusInput(Some(focus))),
-                    window,
-                    cx,
-                );
-            })
-            .on_selection_change(move |anchor, cursor, window, cx| {
-                sel_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::SetInputSelection {
-                            focus,
-                            anchor,
-                            cursor,
-                        },
-                    ),
-                    window,
-                    cx,
-                );
-            }),
+            .motion(motion),
         )
         .into_any_element()
 }

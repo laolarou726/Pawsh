@@ -85,6 +85,10 @@ pub struct SessionRecordingBadge {
 #[derive(Clone, Debug)]
 pub enum RecorderMessage {
     FocusInput(Option<RecorderInputFocus>),
+    SetInputText {
+        focus: RecorderInputFocus,
+        text: String,
+    },
     SetSelection {
         focus: RecorderInputFocus,
         anchor: Option<usize>,

@@ -17,7 +17,10 @@ use pawsh_ui::components::{
     ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView};
+use pawsh_ui::{
+    HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView,
+    browse_dir_input_row,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -691,11 +694,12 @@ pub fn render_team_vault_editor_modal(
                     )),
                 ),
         )
-        .child(render_modal_text_field(
+        .child(render_modal_dir_field(
             view.msg(CloudSyncKey::TeamFieldFolderOverride),
             CloudSyncInputFocus::TeamFolderOverride,
             view.msg(CloudSyncKey::TeamPlaceholderFolderOverride),
             inputs,
+            view,
             theme,
             motion,
             sink,
@@ -748,6 +752,103 @@ pub fn render_team_vault_editor_modal(
         .on_dismiss(dispatch(sink, CloudSyncMessage::CloseTeamVaultEditor))
         .child(body)
         .footer(footer)
+        .into_any_element()
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "modal directory field renderer accepts label, focus, placeholder, inputs, view, theme, motion, and action sink"
+)]
+fn render_modal_dir_field(
+    label: impl Into<SharedString>,
+    focus: CloudSyncInputFocus,
+    placeholder: impl Into<SharedString>,
+    inputs: &CloudSyncInputs,
+    view: &WorkspaceRenderView<'_>,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+    let is_focused = inputs.focused == Some(focus);
+    let field = inputs.field_ref(focus);
+    let f_sink = Rc::clone(sink);
+    let s_sink = Rc::clone(sink);
+    let b_sink = Rc::clone(sink);
+
+    let input = TextInput::new(
+        ("cloud-sync-team-field", focus.idx()),
+        field.text().to_string(),
+        ct,
+    )
+    .selection(field.selection_anchor(), field.cursor())
+    .placeholder(placeholder.into())
+    .focused(is_focused)
+    .size(ControlSize::Md)
+    .motion(motion)
+    .on_focus(move |w, cx| {
+        f_sink(
+            HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::FocusInput(Some(focus))),
+            w,
+            cx,
+        );
+    })
+    .on_selection_change(move |anchor, cursor, w, cx| {
+        s_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                CloudSyncMessage::SetSelection {
+                    focus,
+                    anchor,
+                    cursor,
+                },
+            ),
+            w,
+            cx,
+        );
+    });
+
+    let input_row = browse_dir_input_row(
+        format!("cloud-sync-team-dir-{}", focus.idx()),
+        input,
+        None,
+        view.i18n.as_ref(),
+        ct,
+        move |chosen, w, cx| {
+            b_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    CloudSyncMessage::SetInputText {
+                        focus,
+                        text: chosen,
+                    },
+                ),
+                w,
+                cx,
+            );
+        },
+    )
+    .size(ControlSize::Md)
+    .motion(motion);
+
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if is_focused {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                })
+                .child(label.into()),
+        )
+        .child(input_row)
         .into_any_element()
 }
 

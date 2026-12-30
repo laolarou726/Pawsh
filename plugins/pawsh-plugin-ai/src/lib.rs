@@ -591,6 +591,12 @@ impl AiUiPlugin {
                 self.coordinator.ui.write().inputs.focused = focus;
                 vec![HostAction::NotifyPluginUi]
             }
+            AiMessage::SetInputText { focus, text } => {
+                let mut ui = self.coordinator.ui.write();
+                ui.inputs.focused = Some(focus);
+                ui.inputs.field_mut(focus).set_text(text);
+                vec![HostAction::NotifyPluginUi]
+            }
             AiMessage::SetSelection {
                 focus,
                 anchor,

@@ -29,7 +29,10 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView};
+use pawsh_ui::{
+    HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView,
+    browse_save_file_input_row,
+};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1132,6 +1135,18 @@ fn render_generate_tab(
 
     let resolved_path = km.resolve_target_key_path(ssh_dir).ok();
     let target_exists = km.target_key_exists(ssh_dir);
+    let save_initial_dir = resolved_path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .map_or_else(|| ssh_dir.to_path_buf(), Path::to_path_buf);
+    let save_suggested_name = resolved_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .or_else(|| {
+            let trimmed = km.filename.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        });
 
     let mut form = div()
         .w_full()
@@ -1140,13 +1155,14 @@ fn render_generate_tab(
         .gap(px(10.0))
         .child(SectionHeader::new(view.msg(SshKey::KeymgrGenAlgorithm), ct))
         .child(alg_selector)
-        .child(render_km_text_field(
+        .child(render_km_save_path_field(
             view.msg(SshKey::KeymgrGenFilename),
-            KeyManagerField::Filename,
             &km.filename,
             view.msg(SshKey::KeymgrGenFilenamePlaceholder),
+            save_initial_dir,
+            save_suggested_name,
             ui_state,
-            theme,
+            view,
             motion,
             sink,
         ));
@@ -1560,6 +1576,101 @@ fn render_copy_id_tab(
     }
 
     col.into_any_element()
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "key manager save path field renderer accepts label, value, placeholder, dialog defaults, UI state, view, motion, and sink"
+)]
+fn render_km_save_path_field(
+    label: impl Into<SharedString>,
+    value: &str,
+    placeholder: impl Into<SharedString>,
+    initial_dir: PathBuf,
+    suggested_name: Option<String>,
+    ui_state: &SshUiState,
+    view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme;
+    let ct = &theme.components;
+    let field = KeyManagerField::Filename;
+    let focus = SshInputFocus::KeyManager(field);
+    let is_focused = ui_state.focused_input == Some(focus);
+    let (sel_anchor, sel_cursor) = ui_state.input_selection(focus);
+    let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
+    let browse_sink = Rc::clone(sink);
+
+    let input = TextInput::new(("ssh-keymgr-field", field as usize), value.to_string(), ct)
+        .selection(sel_anchor, sel_cursor)
+        .placeholder(placeholder.into())
+        .focused(is_focused)
+        .size(ControlSize::Md)
+        .motion(motion)
+        .on_focus(move |window, cx| {
+            focus_sink(
+                HostAction::plugin_message(PLUGIN_ID, SshUiMessage::FocusInput(Some(focus))),
+                window,
+                cx,
+            );
+        })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sel_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SshUiMessage::SetInputSelection {
+                        focus,
+                        anchor,
+                        cursor,
+                    },
+                ),
+                window,
+                cx,
+            );
+        });
+
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if is_focused {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                })
+                .child(label.into()),
+        )
+        .child(
+            browse_save_file_input_row(
+                "ssh-keymgr-filename-path",
+                input,
+                initial_dir,
+                suggested_name,
+                view.i18n,
+                ct,
+                move |chosen, window, cx| {
+                    browse_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::SetKeyGenFilename(chosen),
+                        ),
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .size(ControlSize::Md)
+            .motion(motion),
+        )
+        .into_any_element()
 }
 
 #[allow(

@@ -1460,3 +1460,30 @@ fn titlebar_button_filters_while_preserving_side_effects() {
     assert_eq!(hidden_out.len(), 0);
     assert_eq!(coordinator.ui.read().active_context.session_id, Some(sid));
 }
+
+#[test]
+fn set_input_text_updates_mcp_server_command_and_focus() {
+    let store = Arc::new(InMemoryCredentialStore::new());
+    let active = Arc::new(RwLock::new(true));
+    let config = Arc::new(RwLock::new(AiConfig::default()));
+    let service = Arc::new(AiAssistantService::new(
+        Arc::clone(&active),
+        Arc::clone(&config),
+        AiCredentialVault::with_store(store),
+    ));
+    let coordinator = Arc::new(AiCoordinator::new(service, active, config));
+    let ui = AiUiPlugin::new(Arc::clone(&coordinator));
+
+    let actions = ui.process_message(AiMessage::SetInputText {
+        focus: AiInputFocus::McpServerCommand,
+        text: "/usr/local/bin/npx".to_string(),
+    });
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, HostAction::NotifyPluginUi))
+    );
+    let state = coordinator.ui.read();
+    assert_eq!(state.inputs.focused, Some(AiInputFocus::McpServerCommand));
+    assert_eq!(state.inputs.mcp_command.text(), "/usr/local/bin/npx");
+}

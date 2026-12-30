@@ -93,6 +93,13 @@ crate::define_catalog! {
         CommonAuto => "common.auto",
         CommonCustom => "common.custom",
         CommonActive => "common.active",
+        CommonBrowse => "common.browse",
+        CommonBrowseFile => "common.browse_file",
+        CommonBrowseFolder => "common.browse_folder",
+        CommonSelectFile => "common.select_file",
+        CommonSelectFiles => "common.select_files",
+        CommonSelectFolder => "common.select_folder",
+        CommonChooseSaveLocation => "common.choose_save_location",
     }
 }
 

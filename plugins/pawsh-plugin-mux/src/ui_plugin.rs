@@ -160,12 +160,16 @@ impl MuxPanelDraft {
 }
 
 /// Plugin-private UI messages routed via [`HostAction::PluginMessage`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MuxUiMsg {
     OpenPanel(Option<MuxMode>),
     ClosePanel,
     SetMode(MuxMode),
     FocusField(MuxDraftField),
+    SetFieldText {
+        field: MuxDraftField,
+        text: String,
+    },
     SetFieldSelection {
         field: MuxDraftField,
         anchor: Option<usize>,
@@ -232,6 +236,12 @@ impl MuxUiPlugin {
             }
             MuxUiMsg::FocusField(field) => {
                 self.ui_state.focused_field = Some(field);
+                vec![HostAction::NotifyPluginUi]
+            }
+            MuxUiMsg::SetFieldText { field, text } => {
+                self.ui_state.draft.field_state_mut(field).set_text(text);
+                self.ui_state.focused_field = Some(field);
+                self.ui_state.draft.validation_error = None;
                 vec![HostAction::NotifyPluginUi]
             }
             MuxUiMsg::SetFieldSelection {
@@ -644,5 +654,25 @@ mod tests {
         assert!(!ui.wants_input(&view));
         view.active_overlay = Some(&mux_overlay);
         assert!(ui.wants_input(&view));
+    }
+
+    #[test]
+    fn set_field_text_updates_endpoint_and_clears_validation_error() {
+        let shared = Arc::new(RwLock::new(MuxSharedState::default()));
+        let mut ui = MuxUiPlugin::new(shared);
+        ui.ui_state.draft.validation_error = Some("mux.panel.error_endpoint_invalid".to_string());
+
+        let actions = ui.process_message(MuxUiMsg::SetFieldText {
+            field: MuxDraftField::Endpoint,
+            text: "/tmp/pawsh-mux.sock".to_string(),
+        });
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+        assert_eq!(ui.ui_state.draft.endpoint.text(), "/tmp/pawsh-mux.sock");
+        assert_eq!(ui.ui_state.focused_field, Some(MuxDraftField::Endpoint));
+        assert!(ui.ui_state.draft.validation_error.is_none());
     }
 }

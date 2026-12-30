@@ -780,3 +780,51 @@ fn smart_prod_banner_avoids_local_false_positives_and_scopes_overrides_per_sessi
     );
     let _ = ssh_b;
 }
+
+#[test]
+fn set_field_text_updates_script_program_and_persists_rule() {
+    use crate::engine::{TriggerAction, TriggerActionKind};
+    use crate::state::{TriggerEditField, TriggersMessage};
+
+    let shared = Arc::new(TriggersSharedState::new());
+    let ui = TriggersUiPlugin::with_shared(Arc::clone(&shared));
+
+    // Create a new rule and switch its action to RunScript
+    let _ = ui.process_message(TriggersMessage::AddRule);
+    let rule_id = shared
+        .read()
+        .expanded_rule_id
+        .clone()
+        .expect("newly created rule is expanded");
+    let _ = ui.process_message(TriggersMessage::SetRuleActionKind {
+        rule_id: rule_id.clone(),
+        kind: TriggerActionKind::RunScript,
+    });
+
+    // Picking a script executable via Browse updates editor, syncs rule, and saves plugin config
+    let actions = ui.process_message(TriggersMessage::SetFieldText {
+        field: TriggerEditField::ScriptProgram,
+        text: "/usr/local/bin/notify-oncall.sh".to_string(),
+    });
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, HostAction::SavePluginConfig { .. })),
+        "setting ScriptProgram must persist updated trigger config"
+    );
+
+    let guard = shared.read();
+    assert_eq!(guard.focused_field, Some(TriggerEditField::ScriptProgram));
+    let rule = guard
+        .config
+        .rules
+        .iter()
+        .find(|r| r.id == rule_id)
+        .expect("rule present");
+    match &rule.action {
+        TriggerAction::RunScript { program, .. } => {
+            assert_eq!(program, "/usr/local/bin/notify-oncall.sh");
+        }
+        other => panic!("expected RunScript action, got {other:?}"),
+    }
+}

@@ -12,10 +12,9 @@ use pawsh_config::{
 };
 use pawsh_core::{CoreKey, I18nSnapshot, Locale};
 use pawsh_motion::MotionPolicy;
-use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::IconName;
 use pawsh_ui::theme_runtime::ResolvedTheme;
-use pawsh_ui::ui_rem;
+use pawsh_ui::{I18nUiExt, browse_file_input_row, ui_rem};
 use std::path::PathBuf;
 
 use super::{
@@ -628,6 +627,28 @@ pub(super) fn render_audio_bell_section(
             }
         });
 
+        let bell_path_row = browse_file_input_row(
+            "audio-bell-path",
+            path_input,
+            None,
+            i18n,
+            comp,
+            move |chosen, window, cx| {
+                if !chosen.trim().is_empty() {
+                    dispatch_advanced_action(
+                        TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Custom(
+                            PathBuf::from(chosen),
+                        )),
+                        window,
+                        cx,
+                    );
+                }
+            },
+        )
+        .size(ControlSize::Sm)
+        .motion(*motion)
+        .extra_trailing(apply_path_btn);
+
         group = group.child(
             SettingRow::new(
                 "audio-bell-path-row",
@@ -636,15 +657,7 @@ pub(super) fn render_audio_bell_section(
             )
             .indent(true)
             .stacked(true)
-            .control(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_stretch()
-                    .gap(ui_rem(6.0))
-                    .child(div().flex_1().min_w(ui_rem(0.0)).child(path_input))
-                    .child(div().flex_shrink_0().child(apply_path_btn)),
-            )
+            .control(bell_path_row)
             .motion(*motion),
         );
     }

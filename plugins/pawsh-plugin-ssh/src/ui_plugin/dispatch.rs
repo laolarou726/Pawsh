@@ -25,6 +25,7 @@ use crate::key_manager::KeyManagerTab;
 use crate::latency::ensure_ssh_latency_monitor_task;
 use crate::plugin::ensure_agents_probed_async;
 use crate::quick_connect::build_quick_connect_profile;
+use crate::state::HostAuthChoice;
 use crate::state::HostDraftField;
 use crate::state::HostProxyChoice;
 use crate::state::SshInputFocus;
@@ -372,6 +373,33 @@ impl SshUiPlugin {
                 cursor,
             } => {
                 self.ui_state.set_input_selection(focus, anchor, cursor);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetHostDraftField { field, value } => {
+                let focus = SshInputFocus::HostDraft(field);
+                self.ui_state.host_draft.set_field_value(field, value);
+                self.ui_state.host_draft.validation_error = None;
+                self.ui_state.focused_input = Some(focus);
+                self.ui_state.clear_selection(focus);
+                if field == HostDraftField::IdentityFile
+                    && self.ui_state.host_draft.auth == HostAuthChoice::PrivateKey
+                {
+                    if let Some(key) = self.ui_state.host_draft.active_credential_key() {
+                        let cached = self
+                            .shared
+                            .read()
+                            .saved_credential_hints
+                            .get(&key.account_key())
+                            .copied()
+                            .unwrap_or(false);
+                        self.ui_state.host_draft.has_saved_secret = cached;
+                        if self.shared.read().credentials_settings.use_system_store {
+                            self.queue_vault_task(VaultTask::ProbeExists(key));
+                        }
+                    } else {
+                        self.ui_state.host_draft.has_saved_secret = false;
+                    }
+                }
                 vec![HostAction::NotifyPluginUi]
             }
             SshUiMessage::SetHostDraftAuth(choice) => {
@@ -814,6 +842,16 @@ impl SshUiPlugin {
                     .clear_selection(SshInputFocus::KeyManager(KeyManagerField::Filename));
                 vec![HostAction::NotifyPluginUi]
             }
+            SshUiMessage::SetKeyGenFilename(path) => {
+                let focus = SshInputFocus::KeyManager(KeyManagerField::Filename);
+                self.ui_state.key_manager.filename = path;
+                self.ui_state.key_manager.filename_customized = true;
+                self.ui_state.key_manager.overwrite_confirmed = false;
+                self.ui_state.key_manager.validation_error = None;
+                self.ui_state.focused_input = Some(focus);
+                self.ui_state.clear_selection(focus);
+                vec![HostAction::NotifyPluginUi]
+            }
             SshUiMessage::ToggleKeyGenPassphraseVisibility => {
                 self.ui_state.key_manager.passphrase_visible =
                     !self.ui_state.key_manager.passphrase_visible;
@@ -913,6 +951,14 @@ impl SshUiPlugin {
                 self.ui_state.host_importer.error = None;
                 let active_field = self.ui_state.host_importer.active_field();
                 self.ui_state.focused_input = Some(SshInputFocus::ImportHosts(active_field));
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetImportSourcePath(path) => {
+                let focus = SshInputFocus::ImportHosts(ImportHostsField::SourcePath);
+                self.ui_state.host_importer.source_path = path;
+                self.ui_state.host_importer.clear_preview();
+                self.ui_state.focused_input = Some(focus);
+                self.ui_state.clear_selection(focus);
                 vec![HostAction::NotifyPluginUi]
             }
             SshUiMessage::SetImportPasteContent(content) => {

@@ -1182,6 +1182,7 @@ pub enum ThemesMessage {
     ImportThemeFromFileInput,
     ImportThemeFilePath(PathBuf),
     SetImportPathFocus(bool),
+    SetImportPath(String),
     SetImportPathSelection {
         anchor: Option<usize>,
         cursor: usize,

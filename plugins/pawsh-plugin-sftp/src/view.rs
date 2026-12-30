@@ -50,7 +50,8 @@ use pawsh_ui::motion::{
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     BASE_UI_REM_PX, ControlSize, DensityMetrics, HostActionSink, ICON_SM, IconName, ResolvedTheme,
-    Tone, WhenExt, WorkspaceRenderView, render_icon,
+    Tone, WhenExt, WorkspaceRenderView, browse_dir_input_row, browse_file_input_row,
+    browse_file_or_dir_input_row, render_icon,
 };
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -1147,6 +1148,101 @@ fn render_active_input_bar(
     };
 
     let sel_sink = Rc::clone(sink);
+    let text_input =
+        TextInput::from_state(format!("sftp-{slug}-active-input"), &snap.input_edit, ct)
+            .placeholder(placeholder)
+            .focused(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_selection_change(move |anchor, cursor, window, cx| {
+                sel_sink(
+                    ACTIONS.message(SftpUiMsg::SetInputSelection {
+                        key,
+                        anchor,
+                        cursor,
+                    }),
+                    window,
+                    cx,
+                );
+            });
+
+    let compact_browse = key.is_drawer();
+    let (input_min_w, input_control): (f32, AnyElement) = match &snap.active_input {
+        SftpActiveInput::LocalPath | SftpActiveInput::StageLocalFolder { .. } => {
+            let browse_sink = Rc::clone(sink);
+            let row = browse_dir_input_row(
+                format!("sftp-{slug}-active-path"),
+                text_input,
+                None,
+                view.i18n,
+                ct,
+                move |chosen, window, cx| {
+                    browse_sink(
+                        ACTIONS.message(SftpUiMsg::SetInputText { key, text: chosen }),
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .size(ControlSize::Sm)
+            .compact(compact_browse)
+            .motion(motion);
+            (
+                if compact_browse { 140.0 } else { 180.0 },
+                row.into_any_element(),
+            )
+        }
+        SftpActiveInput::UploadLocalPath => {
+            let browse_sink = Rc::clone(sink);
+            let row = browse_file_or_dir_input_row(
+                format!("sftp-{slug}-active-path"),
+                text_input,
+                None,
+                None,
+                view.i18n,
+                ct,
+                move |chosen, window, cx| {
+                    browse_sink(
+                        ACTIONS.message(SftpUiMsg::SetInputText { key, text: chosen }),
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .size(ControlSize::Sm)
+            .compact(compact_browse)
+            .motion(motion);
+            (
+                if compact_browse { 160.0 } else { 220.0 },
+                row.into_any_element(),
+            )
+        }
+        SftpActiveInput::ExternalEditor => {
+            let browse_sink = Rc::clone(sink);
+            let row = browse_file_input_row(
+                format!("sftp-{slug}-active-path"),
+                text_input,
+                None,
+                view.i18n,
+                ct,
+                move |chosen, window, cx| {
+                    browse_sink(
+                        ACTIONS.message(SftpUiMsg::SetInputText { key, text: chosen }),
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .size(ControlSize::Sm)
+            .compact(compact_browse)
+            .motion(motion);
+            (
+                if compact_browse { 140.0 } else { 180.0 },
+                row.into_any_element(),
+            )
+        }
+        _ => (120.0, text_input.into_any_element()),
+    };
 
     Some(
         div()
@@ -1170,28 +1266,10 @@ fn render_active_input_bar(
                 ),
             )
             .child(
-                div().flex_1().min_w(ui_rem(120.0)).child(
-                    TextInput::from_state(
-                        format!("sftp-{slug}-active-input"),
-                        &snap.input_edit,
-                        ct,
-                    )
-                    .placeholder(placeholder)
-                    .focused(true)
-                    .size(ControlSize::Sm)
-                    .motion(motion)
-                    .on_selection_change(move |anchor, cursor, window, cx| {
-                        sel_sink(
-                            ACTIONS.message(SftpUiMsg::SetInputSelection {
-                                key,
-                                anchor,
-                                cursor,
-                            }),
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(ui_rem(input_min_w))
+                    .child(input_control),
             )
             .child(
                 div()

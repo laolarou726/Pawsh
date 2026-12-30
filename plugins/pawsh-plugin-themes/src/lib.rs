@@ -1487,6 +1487,12 @@ impl UiPlugin for ThemesUiPlugin {
                 self.ui.import_path_focused = focused;
                 vec![HostAction::NotifyPluginUi]
             }
+            ThemesMessage::SetImportPath(path) => {
+                self.ui.import_path_input.set_text(path);
+                self.ui.import_path_focused = true;
+                self.ui.last_import_feedback = None;
+                vec![HostAction::NotifyPluginUi]
+            }
             ThemesMessage::SetImportPathSelection { anchor, cursor } => {
                 self.ui.import_path_focused = true;
                 self.ui.import_path_input.set_selection(anchor, cursor);
@@ -2591,6 +2597,42 @@ mod tests {
                     ui.provide_theme_palette().unwrap().colors.accent,
                     RgbColor::from_u32(0x12AB34)
                 );
+
+                // SetImportPath updates theme import path input, focuses it, and clears stale feedback
+                let mut concrete = ThemesUiPlugin {
+                    shared: Arc::new(RwLock::new(ThemesSharedState::new(
+                        dir.path().join("themes"),
+                    ))),
+                    ui: ThemesUiState::default(),
+                    popover_scroll: VirtualScrollHandle::new(),
+                    popover_scroll_pending: Cell::new(false),
+                };
+                concrete.ui.last_import_feedback = Some(ThemeImportFeedback {
+                    theme_name: "old".to_string(),
+                    detected_format: ThemeImportFormat::Auto,
+                    terminal_contrast: 7.0,
+                    ui_contrast: 7.0,
+                    adjusted_slots_count: 0,
+                    warnings: Vec::new(),
+                });
+                let actions = concrete.handle_message(
+                    Box::new(ThemesMessage::SetImportPath(
+                        "/tmp/custom-nord.itermcolors".to_string(),
+                    )),
+                    window,
+                    cx,
+                );
+                assert!(
+                    actions
+                        .iter()
+                        .any(|a| matches!(a, HostAction::NotifyPluginUi))
+                );
+                assert_eq!(
+                    concrete.ui.import_path_input.text(),
+                    "/tmp/custom-nord.itermcolors"
+                );
+                assert!(concrete.ui.import_path_focused);
+                assert!(concrete.ui.last_import_feedback.is_none());
             })
             .unwrap();
     }

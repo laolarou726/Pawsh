@@ -167,7 +167,8 @@ pub fn render_mux_panel_modal(
             ));
         }
         MuxMode::PawshMux => {
-            form = form.child(render_field(
+            #[cfg(unix)]
+            let endpoint_el = render_file_field(
                 view.msg(MuxKey::PanelFieldEndpoint),
                 MuxDraftField::Endpoint,
                 view.msg(MuxKey::PanelPlaceholderEndpoint),
@@ -175,7 +176,18 @@ pub fn render_mux_panel_modal(
                 view,
                 motion,
                 sink,
-            ));
+            );
+            #[cfg(not(unix))]
+            let endpoint_el = render_field(
+                view.msg(MuxKey::PanelFieldEndpoint),
+                MuxDraftField::Endpoint,
+                view.msg(MuxKey::PanelPlaceholderEndpoint),
+                ui_state,
+                view,
+                motion,
+                sink,
+            );
+            form = form.child(endpoint_el);
         }
     }
 
@@ -382,6 +394,66 @@ pub fn render_mux_settings_tab(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(unix)]
+fn render_file_field(
+    label: SharedString,
+    field: MuxDraftField,
+    placeholder: SharedString,
+    ui_state: &MuxUiState,
+    view: &WorkspaceRenderView<'_>,
+    motion: pawsh_ui::MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let state = ui_state.draft.field_state(field);
+    let focused = ui_state.focused_field == Some(field);
+    let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
+    let browse_sink = Rc::clone(sink);
+
+    let input = TextInput::from_state(field.element_id(), state, ct)
+        .placeholder(placeholder)
+        .focused(focused)
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_focus(move |window, cx| {
+            focus_sink(ACTIONS.message(MuxUiMsg::FocusField(field)), window, cx);
+        })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sel_sink(
+                ACTIONS.message(MuxUiMsg::SetFieldSelection {
+                    field,
+                    anchor,
+                    cursor,
+                }),
+                window,
+                cx,
+            );
+        });
+
+    let input_row = pawsh_ui::browse_file_input_row(
+        field.element_id(),
+        input,
+        None,
+        view.i18n.as_ref(),
+        ct,
+        move |chosen, window, cx| {
+            browse_sink(
+                ACTIONS.message(MuxUiMsg::SetFieldText {
+                    field,
+                    text: chosen,
+                }),
+                window,
+                cx,
+            );
+        },
+    )
+    .size(ControlSize::Sm)
+    .motion(motion);
+
+    pawsh_ui::labeled_field(label, input_row, ct).into_any_element()
 }
 
 fn render_field(

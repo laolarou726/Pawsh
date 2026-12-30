@@ -1550,3 +1550,89 @@ fn deactivate_closes_move_to_folder_modal_even_when_input_unfocused() {
     );
     assert!(ui.ui_state().move_to_folder.profile_id.is_none());
 }
+
+#[test]
+fn path_picker_messages_update_host_draft_key_gen_and_importer_cleanly() {
+    use crate::host_importer::ImportHostsField;
+    use crate::key_manager::KeyManagerField;
+    use crate::state::{HostAuthChoice, HostDraftField, SshInputFocus};
+
+    let (_, mut ui) = crate::create_plugin_pair();
+
+    // 1. Host editor path fields (IdentityFile, CustomAgentPath, multi-file CertificateFiles)
+    ui.handle_ssh_message(SshUiMessage::SetHostDraftAuth(HostAuthChoice::PrivateKey));
+    ui.handle_ssh_message(SshUiMessage::SetHostDraftValidationError(
+        "old error".into(),
+    ));
+    let actions = ui.handle_ssh_message(SshUiMessage::SetHostDraftField {
+        field: HostDraftField::IdentityFile,
+        value: "/home/ops/.ssh/id_prod".into(),
+    });
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, HostAction::NotifyPluginUi))
+    );
+    assert_eq!(
+        ui.ui_state().host_draft.identity_file,
+        "/home/ops/.ssh/id_prod"
+    );
+    assert!(ui.ui_state().host_draft.validation_error.is_none());
+    assert_eq!(
+        ui.ui_state().focused_input,
+        Some(SshInputFocus::HostDraft(HostDraftField::IdentityFile))
+    );
+
+    let _ = ui.handle_ssh_message(SshUiMessage::SetHostDraftField {
+        field: HostDraftField::CustomAgentPath,
+        value: "/run/user/1000/ssh-agent.sock".into(),
+    });
+    assert_eq!(
+        ui.ui_state().host_draft.custom_agent_path,
+        "/run/user/1000/ssh-agent.sock"
+    );
+
+    let _ = ui.handle_ssh_message(SshUiMessage::SetHostDraftField {
+        field: HostDraftField::CertificateFiles,
+        value: "/keys/a-cert.pub, /keys/b-cert.pub".into(),
+    });
+    assert_eq!(
+        ui.ui_state().host_draft.certificate_files,
+        "/keys/a-cert.pub, /keys/b-cert.pub"
+    );
+
+    // 2. Key Manager save location sets filename_customized and clears overwrite confirmation
+    ui.ui_state.key_manager.overwrite_confirmed = true;
+    ui.ui_state.key_manager.validation_error = Some("stale".into());
+    let _ = ui.handle_ssh_message(SshUiMessage::SetKeyGenFilename(
+        "/tmp/custom_keys/id_deploy".into(),
+    ));
+    assert_eq!(
+        ui.ui_state().key_manager.filename,
+        "/tmp/custom_keys/id_deploy"
+    );
+    assert!(ui.ui_state().key_manager.filename_customized);
+    assert!(!ui.ui_state().key_manager.overwrite_confirmed);
+    assert!(ui.ui_state().key_manager.validation_error.is_none());
+    assert_eq!(
+        ui.ui_state().focused_input,
+        Some(SshInputFocus::KeyManager(KeyManagerField::Filename))
+    );
+
+    // 3. Host Importer source path updates value and clears stale preview/error
+    ui.ui_state.host_importer.has_previewed = true;
+    ui.ui_state.host_importer.error = Some("previous failure".into());
+    let _ = ui.handle_ssh_message(SshUiMessage::SetImportSourcePath(
+        "/imports/termius.json".into(),
+    ));
+    assert_eq!(
+        ui.ui_state().host_importer.source_path,
+        "/imports/termius.json"
+    );
+    assert!(!ui.ui_state().host_importer.has_previewed);
+    assert!(ui.ui_state().host_importer.error.is_none());
+    assert_eq!(
+        ui.ui_state().focused_input,
+        Some(SshInputFocus::ImportHosts(ImportHostsField::SourcePath))
+    );
+}

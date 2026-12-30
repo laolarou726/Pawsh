@@ -93,6 +93,21 @@ impl SftpSharedState {
         self.bump_revision();
     }
 
+    pub fn set_input_text(&self, key: SftpInstanceKey, text: String) {
+        let mut guard = self.instances.write();
+        let Some(pane) = guard.get_mut(&key) else {
+            return;
+        };
+        if !pane.snap.active_input.is_active() {
+            return;
+        }
+        pane.snap.input_edit.set_text(text);
+        pane.sync_input_buffer();
+        *self.focused_instance.write() = Some(key);
+        self.has_focused_input.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
     pub fn handle_focused_keystroke(&self, keystroke: &Keystroke, cx: &mut App) -> TextEditOutcome {
         let Some(key) = *self.focused_instance.read() else {
             return TextEditOutcome::Ignored;

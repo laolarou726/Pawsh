@@ -239,6 +239,10 @@ pub enum TeamCategoryKind {
 #[derive(Clone, Debug)]
 pub enum CloudSyncMessage {
     FocusInput(Option<CloudSyncInputFocus>),
+    SetInputText {
+        focus: CloudSyncInputFocus,
+        text: String,
+    },
     SetSelection {
         focus: CloudSyncInputFocus,
         anchor: Option<usize>,

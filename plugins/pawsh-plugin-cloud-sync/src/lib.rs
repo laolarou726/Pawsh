@@ -415,6 +415,14 @@ impl CloudSyncUiPlugin {
                 self.coordinator.inner.write().inputs.focused = focus;
                 vec![HostAction::NotifyPluginUi]
             }
+            CloudSyncMessage::SetInputText { focus, text } => {
+                {
+                    let mut st = self.coordinator.inner.write();
+                    st.inputs.focused = Some(focus);
+                    st.inputs.field_mut(focus).set_text(text);
+                }
+                self.flush_focused_edit(focus)
+            }
             CloudSyncMessage::SetSelection {
                 focus,
                 anchor,
@@ -2014,5 +2022,49 @@ mod tests {
             "LocalVaultKeyProvider must purge on deactivate"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn set_input_text_updates_folder_path_and_team_override_and_persists() {
+        let coordinator = Arc::new(CloudSyncCoordinator::default());
+        let ui = CloudSyncUiPlugin::new(Arc::clone(&coordinator));
+
+        // 1. Personal local sync folder path persists immediately into config
+        let actions = ui.process_message(CloudSyncMessage::SetInputText {
+            focus: CloudSyncInputFocus::FolderPath,
+            text: "/Users/alice/Dropbox/PawshSync".to_string(),
+        });
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. })),
+            "picking folder path must persist plugin config"
+        );
+        {
+            let st = coordinator.inner.read();
+            assert_eq!(st.inputs.focused, Some(CloudSyncInputFocus::FolderPath));
+            assert_eq!(
+                st.inputs.folder_path.text(),
+                "/Users/alice/Dropbox/PawshSync"
+            );
+            assert_eq!(st.config.folder_path, "/Users/alice/Dropbox/PawshSync");
+        }
+
+        // 2. Team folder override updates modal input cleanly
+        let actions = ui.process_message(CloudSyncMessage::SetInputText {
+            focus: CloudSyncInputFocus::TeamFolderOverride,
+            text: "/shared/team-vault".to_string(),
+        });
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+        let st = coordinator.inner.read();
+        assert_eq!(
+            st.inputs.focused,
+            Some(CloudSyncInputFocus::TeamFolderOverride)
+        );
+        assert_eq!(st.inputs.team_folder_override.text(), "/shared/team-vault");
     }
 }

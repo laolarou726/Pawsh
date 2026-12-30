@@ -874,7 +874,7 @@ pub fn render_rdp_connect_modal_with_notice(
                     .flex()
                     .flex_wrap()
                     .gap(ui_rem(10.0))
-                    .child(div().flex_1().min_w(ui_rem(220.0)).child(render_text_field(
+                    .child(div().flex_1().min_w(ui_rem(240.0)).child(render_dir_field(
                         view.msg(RdpKey::DialogFieldDrivePath),
                         &draft.drive_local_path,
                         view.msg(RdpKey::DialogPlaceholderDrivePath),
@@ -1174,6 +1174,70 @@ fn render_checkbox(
             cb_sink(ACTIONS.message(msg.clone()), w, cx);
         })
         .into_any_element()
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "directory field builder takes label, edit state, placeholder, focus IDs, validation flag, view, motion, and sink"
+)]
+fn render_dir_field(
+    label: impl Into<SharedString>,
+    state: &TextEditState,
+    placeholder: impl Into<SharedString>,
+    focus: RdpInputFocus,
+    active_focus: Option<RdpInputFocus>,
+    invalid: bool,
+    view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
+    let browse_sink = Rc::clone(sink);
+
+    let input = TextInput::from_state(focus.element_id(), state, ct)
+        .placeholder(placeholder)
+        .focused(active_focus == Some(focus))
+        .invalid(invalid)
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_focus(move |w, cx| {
+            focus_sink(ACTIONS.message(RdpUiMsg::FocusInput(Some(focus))), w, cx);
+        })
+        .on_selection_change(move |anchor, cursor, w, cx| {
+            sel_sink(
+                ACTIONS.message(RdpUiMsg::SetSelection {
+                    focus,
+                    anchor,
+                    cursor,
+                }),
+                w,
+                cx,
+            );
+        });
+
+    let input_row = pawsh_ui::browse_dir_input_row(
+        focus.element_id(),
+        input,
+        None,
+        view.i18n.as_ref(),
+        ct,
+        move |chosen, w, cx| {
+            browse_sink(
+                ACTIONS.message(RdpUiMsg::SetFieldText {
+                    focus,
+                    text: chosen,
+                }),
+                w,
+                cx,
+            );
+        },
+    )
+    .size(ControlSize::Sm)
+    .motion(motion);
+
+    labeled_field(label, input_row, ct).into_any_element()
 }
 
 #[allow(

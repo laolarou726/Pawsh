@@ -12,6 +12,7 @@ pub mod extension;
 pub mod i18n;
 pub mod icons;
 pub mod motion;
+pub mod path_picker;
 pub mod system_accent;
 pub mod system_high_contrast;
 pub mod theme_runtime;
@@ -148,18 +149,25 @@ pub use motion::{
     SmoothScrollAxis, SmoothScrollElement, SmoothScrollExt, SpringPreset, TransitionDirection,
     TransitionPreset,
 };
+pub use path_picker::{
+    NativePathPickerKind, browse_dir_input_row, browse_file_input_row,
+    browse_file_or_dir_input_row, browse_multiple_files_input_row, browse_save_file_input_row,
+    format_picked_path, format_picked_paths, localized_path_input_row, open_native_path_picker,
+    open_native_save_path_picker, open_native_single_path_picker,
+};
 pub use pawsh_components::{
     A11yProps, AcrylicBackdrop, AcrylicPaintPlan, AcrylicSurfaceKind, AnchoredOverlayRect,
     BASE_UI_REM_PX, BackdropBlurLayer, BackdropQualityTier, CardRow, ComponentA11yRole,
     ComponentTheme, ControlMetrics, ControlSize, DensityMetrics, DensityMode, Elevation,
     FocusRingStyle, FocusableControl, FormField, FormKeyAction, FormKeyDispatch, IconSource,
     KitInput, KitInputEvent, KitInputState, KitSlider, KitSliderEvent, KitSliderState, KitTab,
-    KitTabBar, MIN_FOCUS_RING_CONTRAST, MIN_HC_FOCUS_RING_CONTRAST, NavRailColors, RovingDirection,
-    RovingKeyHandler, RovingOrientation, SegmentedColors, SegmentedOptionColors, SettingRow,
-    SettingsGroup, SliderPickHandler, TabPillColors, TextEditOutcome, TextEditState,
-    TextSelectionHandler, Tone, UiScale, ViewportScaleMetrics, WhenExt, WindowBackdropBlurMap,
-    acrylic_noise_image, apply_focus_ring, apply_focus_ring_on_surface, apply_inset_focus_ring,
-    apply_outline_focus_ring, apply_outline_focus_ring_with_gap, build_blurred_backdrop_image,
+    KitTabBar, MIN_FOCUS_RING_CONTRAST, MIN_HC_FOCUS_RING_CONTRAST, NavRailColors, PathInputRow,
+    PathPickerMode, RovingDirection, RovingKeyHandler, RovingOrientation, SegmentedColors,
+    SegmentedOptionColors, SettingRow, SettingsGroup, SliderPickHandler, TabPillColors,
+    TextEditOutcome, TextEditState, TextSelectionHandler, Tone, UiScale, ViewportScaleMetrics,
+    WhenExt, WindowBackdropBlurMap, acrylic_noise_image, apply_focus_ring,
+    apply_focus_ring_on_surface, apply_inset_focus_ring, apply_outline_focus_ring,
+    apply_outline_focus_ring_with_gap, build_blurred_backdrop_image,
     build_blurred_backdrop_image_padded, build_vibrant_backdrop_image_padded, composite_hsla_over,
     contrast_fg_for, focus_ring_inset_overlay, focus_ring_overlay, focus_ring_overlay_with_gap,
     focus_ring_style, hsla_contrast_ratio, hsla_relative_luminance, is_activation_key,

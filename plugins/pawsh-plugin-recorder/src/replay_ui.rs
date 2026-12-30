@@ -171,6 +171,67 @@ pub fn render_replay_overlay(
     let modal_max_h = 700.0_f32;
     let stacked_layout = view.viewport_metrics().design_width_or(960.0) < 760.0;
 
+    let replay_browse_sink = Rc::clone(sink);
+    let replay_path_input = TextInput::new(
+        "recorder-replay-path-input",
+        snap.path_input_text.clone(),
+        ct,
+    )
+    .placeholder(view.msg(RecorderKey::ReplayPlaceholderPath))
+    .focused(snap.path_input_focused)
+    .selection(snap.path_input_anchor, snap.path_input_cursor)
+    .size(ControlSize::Sm)
+    .motion(motion)
+    .on_focus(dispatch(
+        sink,
+        RecorderMessage::FocusInput(Some(RecorderInputFocus::ReplayFilePath)),
+    ))
+    .on_selection_change({
+        let sink = Rc::clone(sink);
+        move |anchor, cursor, window, cx| {
+            sink(
+                ACTIONS.message(RecorderMessage::SetSelection {
+                    focus: RecorderInputFocus::ReplayFilePath,
+                    anchor,
+                    cursor,
+                }),
+                window,
+                cx,
+            );
+        }
+    });
+    let replay_load_btn = Button::new(
+        "recorder-replay-load-btn",
+        view.msg(RecorderKey::ActionLoadFile),
+        ct,
+    )
+    .variant(ButtonVariant::Secondary)
+    .size(ControlSize::Sm)
+    .icon(IconName::Play)
+    .motion(motion)
+    .on_click(dispatch(sink, RecorderMessage::LoadReplayFromPathInput));
+
+    let replay_path_row = pawsh_ui::browse_file_input_row(
+        "recorder-replay-path",
+        replay_path_input,
+        None,
+        view.i18n.as_ref(),
+        ct,
+        move |chosen, window, cx| {
+            replay_browse_sink(
+                ACTIONS.message(RecorderMessage::SetInputText {
+                    focus: RecorderInputFocus::ReplayFilePath,
+                    text: chosen,
+                }),
+                window,
+                cx,
+            );
+        },
+    )
+    .size(ControlSize::Sm)
+    .motion(motion)
+    .extra_trailing(replay_load_btn);
+
     // Quick export toolbar row for the active live session
     let mut top_bar = div()
         .w_full()
@@ -179,58 +240,7 @@ pub fn render_replay_overlay(
         .justify_between()
         .flex_wrap()
         .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(ui_rem(200.0))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div().flex_1().min_w(px(0.0)).child(
-                        TextInput::new(
-                            "recorder-replay-path-input",
-                            snap.path_input_text.clone(),
-                            ct,
-                        )
-                        .placeholder(view.msg(RecorderKey::ReplayPlaceholderPath))
-                        .focused(snap.path_input_focused)
-                        .selection(snap.path_input_anchor, snap.path_input_cursor)
-                        .size(ControlSize::Sm)
-                        .motion(motion)
-                        .on_focus(dispatch(
-                            sink,
-                            RecorderMessage::FocusInput(Some(RecorderInputFocus::ReplayFilePath)),
-                        ))
-                        .on_selection_change({
-                            let sink = Rc::clone(sink);
-                            move |anchor, cursor, window, cx| {
-                                sink(
-                                    ACTIONS.message(RecorderMessage::SetSelection {
-                                        focus: RecorderInputFocus::ReplayFilePath,
-                                        anchor,
-                                        cursor,
-                                    }),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }),
-                    ),
-                )
-                .child(
-                    Button::new(
-                        "recorder-replay-load-btn",
-                        view.msg(RecorderKey::ActionLoadFile),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::FolderOpen)
-                    .motion(motion)
-                    .on_click(dispatch(sink, RecorderMessage::LoadReplayFromPathInput)),
-                ),
-        )
+        .child(div().flex_1().min_w(ui_rem(240.0)).child(replay_path_row))
         .child(
             div()
                 .flex()

@@ -135,6 +135,10 @@ impl Default for ActiveSessionContext {
 #[derive(Clone, Debug)]
 pub enum AiMessage {
     FocusInput(Option<AiInputFocus>),
+    SetInputText {
+        focus: AiInputFocus,
+        text: String,
+    },
     SetSelection {
         focus: AiInputFocus,
         anchor: Option<usize>,
