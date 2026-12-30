@@ -605,6 +605,46 @@ pub fn apply_inset_focus_ring<E: Styled + ParentElement>(
     ))
 }
 
+/// Builds a border-only flush inset WCAG 2.1 SC 1.4.11 focus ring overlay whose corners match
+/// `position` (`Only`/`First`/`Middle`/`Last`) and concentric `inner_r` inside a rounded bordered
+/// container such as [`crate::SettingsGroup`].
+#[must_use]
+pub fn focus_ring_inset_overlay_for_group_row(
+    position: crate::surface::GroupRowPosition,
+    inner_r: gpui_kit::Pixels,
+    theme: &ComponentTheme,
+    surface_bg: Hsla,
+) -> Div {
+    let halo_color = resolve_outline_focus_ring_color(theme, surface_bg);
+    position.apply_corners(
+        div()
+            .absolute()
+            .inset_0()
+            .border_2()
+            .border_color(halo_color),
+        inner_r,
+    )
+}
+
+/// Conditionally appends a group-position-aware border-only flush inset WCAG 2.1 focus ring
+/// overlay onto a `.relative()` row element inside a [`crate::SettingsGroup`].
+#[inline]
+pub fn apply_group_row_inset_focus_ring<E: Styled + ParentElement>(
+    el: E,
+    focused: bool,
+    position: crate::surface::GroupRowPosition,
+    inner_r: gpui_kit::Pixels,
+    theme: &ComponentTheme,
+    surface_bg: Hsla,
+) -> E {
+    if !focused {
+        return el;
+    }
+    el.child(focus_ring_inset_overlay_for_group_row(
+        position, inner_r, theme, surface_bg,
+    ))
+}
+
 /// Bilingual default accessible label for standard component affordances (`en` / `zh-CN`).
 #[inline]
 #[must_use]

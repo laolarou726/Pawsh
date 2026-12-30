@@ -29,9 +29,10 @@ pub mod virtual_list;
 pub use a11y::{
     A11yProps, ComponentA11yRole, FocusRingStyle, FocusableControl, MIN_FOCUS_RING_CONTRAST,
     MIN_HC_FOCUS_RING_CONTRAST, RovingDirection, RovingKeyHandler, RovingOrientation,
-    apply_focus_ring, apply_focus_ring_on_surface, apply_inset_focus_ring,
-    apply_outline_focus_ring, apply_outline_focus_ring_with_gap, default_clear_label,
-    default_close_label, focus_ring_inset_overlay, focus_ring_overlay, focus_ring_overlay_with_gap,
+    apply_focus_ring, apply_focus_ring_on_surface, apply_group_row_inset_focus_ring,
+    apply_inset_focus_ring, apply_outline_focus_ring, apply_outline_focus_ring_with_gap,
+    default_clear_label, default_close_label, focus_ring_inset_overlay,
+    focus_ring_inset_overlay_for_group_row, focus_ring_overlay, focus_ring_overlay_with_gap,
     focus_ring_style, hsla_contrast_ratio, is_activation_key, is_escape_key,
     resolve_focus_ring_color, resolve_outline_focus_ring_color, roving_direction_for_key,
     step_roving_index,
@@ -84,8 +85,9 @@ pub use slider::{
     normalized_slider_position, slider_hit_bounds,
 };
 pub use surface::{
-    Badge, Banner, Callout, Card, CardRow, Divider, EmptyState, ProgressBar, SectionHeader,
-    SelectableCard, SettingRow, SettingsGroup, StatusDot, SwatchPill,
+    Badge, Banner, Callout, Card, CardRow, Divider, EmptyState, GroupRowPosition, ProgressBar,
+    SectionHeader, SelectableCard, SettingRow, SettingsGroup, SettingsNavRow, StatusDot,
+    SwatchPill,
 };
 pub use toggle::{Checkbox, Switch, ToggleRow};
 pub use tokens::{

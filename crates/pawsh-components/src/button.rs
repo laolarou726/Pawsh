@@ -11,7 +11,11 @@ use crate::a11y::{
 use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
 use crate::scale::{UiScale, ui_rem};
-use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, resolve_motion};
+use crate::surface::GroupRowPosition;
+use crate::tokens::{
+    ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, hover_motion_is_animated,
+    resolve_motion,
+};
 use gpui_kit::base::FocusableExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Disableable as _, Sizable as _};
@@ -1048,14 +1052,17 @@ impl SplitButton {
 }
 
 impl RenderOnce for SplitButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
+        let animated_hover = hover_motion_is_animated(&policy);
         let palette = resolve_button_palette(self.variant, false, self.disabled, &self.theme);
         let allow_detent = !self.disabled && !policy.effective_reduced_motion();
         let ctrl = self.theme.metrics.control(self.size);
         let height = ctrl.height;
         let icon_px = self.size.icon_size_px();
+        let border_px = if palette.has_border { 1.0 } else { 0.0 };
+        let inner_r = GroupRowPosition::inner_radius(ctrl.radius, window.rem_size(), border_px);
         let divider_color = match self.variant {
             ButtonVariant::Primary | ButtonVariant::Danger => palette.fg.alpha(0.24),
             _ => self.theme.border_divider,
@@ -1089,11 +1096,13 @@ impl RenderOnce for SplitButton {
             with_hover_motion("split-primary-hover", !disabled, &policy, move |hover_t| {
                 let bg = lerp_hsla(palette.bg, palette.hover_bg, hover_t);
                 let fg = lerp_hsla(palette.fg, palette.hover_fg, hover_t);
+                let hover_fill = if animated_hover { bg } else { palette.hover_bg };
+                let hover_ink = if animated_hover { fg } else { palette.hover_fg };
                 let variant_style = base_custom
                     .color(transparent_black())
                     .foreground(fg)
-                    .hover(bg)
-                    .hover_foreground(fg)
+                    .hover(hover_fill)
+                    .hover_foreground(hover_ink)
                     .active(palette.active_bg);
                 let content = div()
                     .min_w(ui_rem(0.0))
@@ -1125,6 +1134,7 @@ impl RenderOnce for SplitButton {
                     .h_full()
                     .px(ui_rem(padding_x))
                     .rounded_none()
+                    .rounded_l(inner_r)
                     .bg(bg)
                     .text_size(ui_rem(font_size))
                     .font_weight(FontWeight::MEDIUM)
@@ -1161,11 +1171,13 @@ impl RenderOnce for SplitButton {
         let menu_btn = with_hover_motion("split-menu-hover", !disabled, &policy, move |hover_t| {
             let bg = lerp_hsla(menu_rest_bg, palette.hover_bg, hover_t);
             let fg = lerp_hsla(palette.fg, palette.hover_fg, hover_t);
+            let hover_fill = if animated_hover { bg } else { palette.hover_bg };
+            let hover_ink = if animated_hover { fg } else { palette.hover_fg };
             let variant_style = base_custom
                 .color(transparent_black())
                 .foreground(fg)
-                .hover(bg)
-                .hover_foreground(fg)
+                .hover(hover_fill)
+                .hover_foreground(hover_ink)
                 .active(palette.active_bg);
             let mut el = gpui_kit::component::button::Button::new("split-menu")
                 .with_variant(gpui_kit::component::button::ButtonVariant::Custom(
@@ -1175,6 +1187,7 @@ impl RenderOnce for SplitButton {
                 .h_full()
                 .px(ui_rem(7.0))
                 .rounded_none()
+                .rounded_r(inner_r)
                 .bg(bg)
                 .text_color(fg)
                 .disabled(disabled)

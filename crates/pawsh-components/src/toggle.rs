@@ -6,11 +6,15 @@
 //! and require zero parent animation fields.
 
 use crate::a11y::{
-    A11yProps, ComponentA11yRole, FocusableControl, apply_inset_focus_ring,
-    apply_outline_focus_ring, is_activation_key, resolve_focus_ring_color,
+    A11yProps, ComponentA11yRole, FocusableControl, apply_group_row_inset_focus_ring,
+    apply_inset_focus_ring, apply_outline_focus_ring, is_activation_key, resolve_focus_ring_color,
 };
 use crate::icon::{Icon, IconSource};
-use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion, ui_rem};
+use crate::surface::GroupRowPosition;
+use crate::tokens::{
+    ClickHandler, ComponentTheme, ControlSize, WhenExt, hover_motion_is_animated, resolve_motion,
+    ui_rem,
+};
 use gpui_kit::base::{A11yDisabledExt as _, Switch as BaseSwitch, SwitchThumb, SwitchTrack};
 use gpui_kit::{
     App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -326,6 +330,7 @@ pub struct ToggleRow {
     checked: bool,
     disabled: bool,
     indent: bool,
+    group_position: Option<GroupRowPosition>,
     size: ControlSize,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
@@ -350,6 +355,7 @@ impl ToggleRow {
             checked,
             disabled: false,
             indent: false,
+            group_position: None,
             size: ControlSize::Sm,
             theme: *theme,
             motion: None,
@@ -381,6 +387,16 @@ impl ToggleRow {
     /// matching [`crate::SettingRow::indent`].
     pub fn indent(mut self, indent: bool) -> Self {
         self.indent = indent;
+        self
+    }
+
+    /// Configures this row's positional slot inside a [`crate::SettingsGroup`] so hover, active,
+    /// and focus-ring corners match the container's concentric inner radius.
+    ///
+    /// When unset (`None`), standalone [`ToggleRow`] instances retain uniform `theme.radius_sm`
+    /// corners.
+    pub fn group_position(mut self, position: GroupRowPosition) -> Self {
+        self.group_position = Some(position);
         self
     }
 
@@ -527,13 +543,16 @@ impl RenderOnce for ToggleRow {
         let disabled = self.disabled;
         let checked = self.checked;
         let indent = self.indent;
+        let group_position = self.group_position;
         let radius_sm = self.theme.radius_sm;
+        let inner_r = GroupRowPosition::inner_radius(theme.radius_md, window.rem_size(), 1.0);
+        let animated_hover = hover_motion_is_animated(&policy);
         let on_toggle = self.on_toggle;
         let m = theme.metrics;
 
         with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
             let bg = lerp_hsla(transparent_black(), hover_bg, hover_t);
-            let mut row = div()
+            let base_row = div()
                 .id("toggle-row-body")
                 .role(Role::Switch)
                 .aria_toggled(if checked {
@@ -547,36 +566,46 @@ impl RenderOnce for ToggleRow {
                 .min_w(ui_rem(0.0))
                 .px(ui_rem(m.row_pad_x))
                 .when(indent, |d| d.pl(ui_rem(m.row_indent_pl)))
-                .py(ui_rem(m.row_pad_y))
-                .rounded(ui_rem(radius_sm))
-                .bg(bg)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(m.row_gap_h))
-                .when(disabled, Styled::cursor_default)
-                .when(show_focus_ring, |d| {
+                .py(ui_rem(m.row_pad_y));
+
+            let mut row = if let Some(pos) = group_position {
+                pos.apply_corners(base_row, inner_r)
+            } else {
+                base_row.rounded(ui_rem(radius_sm))
+            }
+            .bg(bg)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(ui_rem(m.row_gap_h))
+            .when(disabled, Styled::cursor_default)
+            .when(show_focus_ring, |d| {
+                if let Some(pos) = group_position {
+                    apply_group_row_inset_focus_ring(d, true, pos, inner_r, &theme, theme.surface)
+                } else {
                     apply_inset_focus_ring(d, true, radius_sm, &theme, theme.surface)
-                })
-                .when(indent, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left(ui_rem(m.row_pad_x))
-                            .top(ui_rem(8.0))
-                            .bottom(ui_rem(8.0))
-                            .w(ui_rem(2.0))
-                            .rounded_full()
-                            .bg(theme.border_divider),
-                    )
-                })
-                .child(text_col)
-                .child(switch);
+                }
+            })
+            .when(indent, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(ui_rem(m.row_pad_x))
+                        .top(ui_rem(8.0))
+                        .bottom(ui_rem(8.0))
+                        .w(ui_rem(2.0))
+                        .rounded_full()
+                        .bg(theme.border_divider),
+                )
+            })
+            .child(text_col)
+            .child(switch);
 
             if !disabled {
                 let key_toggle = on_toggle.clone();
                 row = row
                     .cursor_pointer()
+                    .when(!animated_hover, |d| d.hover(move |s| s.bg(hover_bg)))
                     .when_some(focus_handle, |d, fh| {
                         d.track_focus(&fh)
                             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
