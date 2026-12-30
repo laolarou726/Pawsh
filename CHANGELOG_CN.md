@@ -8,6 +8,25 @@
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-30
+
+### 亮点
+
+面向 Pawsh 2.1 的深度体验打磨、输入法定位、弹窗布局与断线重连反馈补丁版本：全面修复**中文/系统输入法（IME）候选框定位偏移与输入泄漏至终端区域**的问题，为所有核心与插件文本框实现精确的光标坐标锚定与浮层屏障隔离；从根源修复 `VirtualList` / `DynamicList`（`ListSizingBehavior::Infer`）引发的**命令面板底部多余黑色空白**，并系统加固全应用 60+ 弹窗、模态框与浮层尺寸；修复**触发器关键词高亮边框及徽章与滚动条缩略图（Minimap）重叠**并全面升级高亮边框与可关闭告警胶囊视觉设计；推出端到端**断线与自动重连实时视觉反馈**（非阻塞暗化遮罩、带倒计时与立即重连/取消/关闭按钮的悬浮状态条、标签页/侧边栏/分屏/状态栏脉动状态提示与 Mosh 重连优化）；为偏好设置新增类似 **macOS 系统设置的二级子菜单**导航布局选项；为全应用所有 23 处本地路径输入框统一接入**系统原生文件/文件夹选择浏览按钮**；并在 **AI 助手侧边栏**空状态下新增 3 条可一键发送的快捷提示建议。
+
+### 新增
+
+- **偏好设置 macOS 风格二级子菜单布局模式（`pawsh-config`、`pawsh-app`）**：新增可自由切换的**平铺（默认）**与**二级子菜单**偏好设置导航布局（`[ui].settings_layout_mode`，向后兼容 `#[serde(default)]` 并同步更新 `config.schema.json`），支持在偏好设置顶栏紧凑分段控件或 **工作区与窗口 → 界面与外观** 中即时切换；将多分区页面（**终端**、**工作区与窗口**、**插件**、**关于**）收纳为分组下钻菜单，配备 `< 返回分类` 按钮、可点击面包屑、`Cmd+[` / `Alt+Left` 返回快捷键、设置搜索直达子分区路由，以及退出子分区或切换布局时自动清理隐藏输入框焦点。
+- **全应用本地文件与目录输入框原生浏览按钮（`pawsh-core`、`pawsh-components`、`pawsh-ui`、`pawsh-app`、11 个内置插件）**：新增可复用组件 `PathInputRow`（支持单文件、多文件、目录、文件/目录双按钮及保存路径 5 种模式）与兼容 Windows `FOS_PICKFOLDERS` 约束的原生路径选择器（`browse_*_input_row`），覆盖核心设置（自定义提示音、外部插件安装源）、窗口特效（壁纸）、主题（导入主题）、云同步（同步目录与团队目录覆盖）、会话录制（导出目录与回放文件）、RDP（共享磁盘）、Mosh（私钥）、触发器（脚本可执行文件）、AI（MCP 服务命令）、Mux（Unix 套接字）、SSH（私钥、自定义 Agent、证书多选、主机导入源、密钥生成保存路径）及 SFTP（本地路径、暂存目录、上传路径、外部编辑器）共 23 处本地路径输入框。
+- **端到端断线与自动重连实时视觉反馈（`pawsh-core`、`pawsh-ssh`、`pawsh-components`、`pawsh-app`、`pawsh.mosh`、`pawsh.tabs`、`pawsh.split_panes`、`pawsh.status_bar`、`pawsh.ssh`）**：新增跨传输层协议 `SessionReconnectUpdate` 与 `CONTROL_CANCEL_RECONNECT`，覆盖 SSH（退避等待与卡死拨号即时取消、重试耗尽进入 `Failed` 状态）与 Mosh（兼容字符串网络状态载荷、漫游重连提示与**立即重连**时重建传输实例）；为终端窗格新增非阻塞微暗遮罩、断线时暂停/空心光标、顶部居中悬浮连接状态条（实时倒计时、断线原因、**立即重连** / **取消** / **关闭** 按钮，自动避让占位与悬浮模式小地图，空闲零定时器），同步增强标签页/固定标签/侧边栏/分屏标题栏的脉动状态指示（含多窗格异常透出）与状态栏一键重连操作。
+- **AI 助手侧边栏空状态快捷提示建议（`pawsh.ai`）**：在 **命令生成**、**对话**（自动感知并附带脱敏的 `Errors` / `Git` 上下文芯片）与 **代理**（仅启动审批门控规划，不自动执行）三大模式的空状态下新增 3 条可点击的精简提示卡片；仅在输入框为空且空闲时展示，输入或提交后立即隐藏，内置防重复点击守卫并完整继承脱敏与未配置 API 密钥提示机制。
+
+### 修复
+
+- **IME 输入法候选框错位与终端区域输入法抢占修复（`pawsh-components`、`pawsh-ui`、`pawsh-app`、`pawsh.containers`、`pawsh.triggers`、`pawsh.ssh`、`pawsh.sftp`、`pawsh.serial`、`pawsh.telnet`、`pawsh.intellisense`、`pawsh.ai`）**：在 `TextInputDisplayElement::prepaint` 中引入按窗口隔离的 `FocusedTextInputImeRegistry` 光标矩形上报机制（并覆盖 SSH 主机导入与 SFTP 预览快速编辑多行文本框），使主窗口与插件窗口中任意聚焦文本框的操作系统 IME 候选框与预编辑浮层均精准贴合光标位置；全面加固 `terminal_owns_ime_focus()`、`handle_committed_text` 以及模态/延迟门户屏障（`UiPlugin::blocks_terminal_ime`、SFTP 抽屉确认弹窗、浮层、串口/Telnet `HexSend`、容器/触发器搜索与切换窗格/标签页时的 `external_drawer` 失焦），彻底杜绝输入法候选框或提交文本穿透到背后终端，并将字符坐标失效通知限定于 IME 宿主窗口以确保 `MotionPolicy::instant()` 下零多余动画帧。
+- **弹窗 / 模态框 / 浮层尺寸异常与 Taffy `Infer` 列表高度膨胀修复（`pawsh-components`、`pawsh-app`、`pawsh.command_palette`、`pawsh.intellisense`、`pawsh.shortcuts_hud`、`pawsh.containers`、`pawsh.sftp`、`pawsh.ssh`、`pawsh.cloud_sync`、`pawsh.themes`、`pawsh.window_effects`、`pawsh.recorder`）**：在 `VirtualList`（`clamp_inferred_content_height`）与 `DynamicList`（`split_dynamic_list_infer_styles`）中从根源修复 Taffy `SizingMode::ContentSize` 忽略 `max_h` 导致命令面板及 16 处 `ListSizingBehavior::Infer` 浮层底部出现黑色空白的问题；为 `Popover` 增加视口最大高度自动回退，为剩余确认与空状态弹窗补齐 `.scrollable(true)`，修复终端右键菜单与设置重置/导入弹窗的视口边界裁剪、底部标题栏模式侧边栏浮层间距，以及录制回放与容器检查空状态高度贴合。
+- **关键词高亮边框及徽章与小地图重叠修复与视觉升级（`pawsh-app`、`pawsh.triggers`、`pawsh.scp`）**：修正 `workbench/render.rs` 中窗格图层顺序，使自定义滚动条/小地图先于窗格叠层挂载；将原全铺 `.inset_0()` 高亮框替换为带清晰缩进的圆角高亮边框（`highlight_overlay.rs`）与柔和内发光（高对比度主题下自动关闭），升级符合 WCAG 对比度的可点击关闭告警胶囊（`● LABEL ×`），在所有宽度与占位/悬浮模式下完整避让小地图并保持终端选择与小地图拖动穿透；同时将 `minimap_right_inset_px()` 统一应用于视觉响铃、文件拖放边框、Vi/Hints/OSC 52/粘贴保护/反馈/重连悬浮条及 SCP 轻提示。
+
 ## [2.1.0] - 2026-12-29
 
 ### 亮点
