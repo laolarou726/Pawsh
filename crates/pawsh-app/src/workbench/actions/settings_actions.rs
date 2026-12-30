@@ -842,6 +842,32 @@ impl PawshWorkbench {
         cx.notify();
     }
 
+    /// Clears text-input focus and shortcut recording across every built-in Preferences pane so
+    /// switching layout modes or navigating out of a drilled-in sub-section can never leave a
+    /// hidden text field focused and intercepting subsequent typing.
+    pub(crate) fn clear_all_settings_input_focus(&mut self) {
+        self.state.settings_search_ui.clear_input_focus();
+        self.state.terminal_ui.clear_input_focus();
+        self.state.workspace_ui.clear_input_focus();
+        self.state.plugins_ui.clear_input_focus();
+        self.state.keybindings_ui.search_focused = false;
+        self.state.keybindings_ui.search_input.collapse_selection();
+        self.state.keybindings_ui.recording_action_id = None;
+    }
+
+    /// Exits any drilled-in Sub-menu topic back to its category overview, clearing active search
+    /// highlight state and all settings text-input focus.
+    pub(crate) fn exit_settings_sub_section(&mut self, cx: &mut Context<Self>) {
+        self.clear_all_settings_input_focus();
+        self.state.settings_search_ui.exit_sub_section();
+        self.state.settings_search_ui.highlighted_target = None;
+        self.state
+            .settings_search_ui
+            .pending_anchor_scroll
+            .set(false);
+        cx.notify();
+    }
+
     /// Handles actions emitted by the Preferences modal global search bar, results pane,
     /// and jump-to-section context banner.
     pub fn handle_core_settings_search_action(
@@ -950,6 +976,10 @@ impl PawshWorkbench {
                     .settings_search_ui
                     .pending_anchor_scroll
                     .set(false);
+            }
+            CoreSettingsSearchAction::ExitSubSection => {
+                self.exit_settings_sub_section(cx);
+                return;
             }
         }
         cx.notify();
@@ -1102,6 +1132,7 @@ impl PawshWorkbench {
             }
             CoreWorkspaceAction::SetSettingsLayoutMode(mode) => {
                 if self.state.config.ui.settings_layout_mode != mode {
+                    self.clear_all_settings_input_focus();
                     self.state.config.ui.settings_layout_mode = mode;
                     let effective_tab = crate::core_settings::resolve_active_settings_tab(
                         &self.state.active_settings_tab,

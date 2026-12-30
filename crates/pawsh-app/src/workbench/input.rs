@@ -972,14 +972,8 @@ impl PawshWorkbench {
                     .active_sub_section_for_tab(effective)
                     .is_some()
                 {
-                    self.state.settings_search_ui.exit_sub_section();
-                    self.state.settings_search_ui.highlighted_target = None;
-                    self.state
-                        .settings_search_ui
-                        .pending_anchor_scroll
-                        .set(false);
+                    self.exit_settings_sub_section(cx);
                     cx.stop_propagation();
-                    cx.notify();
                     return;
                 }
             }

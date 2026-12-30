@@ -5599,3 +5599,115 @@ fn remote_ssh_non_osc133_commands_update_history_and_side_panel_live(
     .expect("remote non-OSC-133 live history integration assertions");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[gpui_kit::test]
+fn settings_submenu_exit_shortcut_and_layout_switch_clear_input_focus(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::{
+        CoreSettingsSearchAction, CoreWorkspaceAction, SettingsHighlightTarget, SettingsSubSection,
+        TAB_TERMINAL, TerminalSettingsCategory,
+    };
+    use gpui_kit::{KeyDownEvent, Keystroke, Modifiers};
+    use pawsh_config::SettingsLayoutMode;
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let win = cx.open_window(size(px(1024.0), px(680.0)), |window, cx| {
+        let (wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        wb
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        wb.set_settings_open(true, cx);
+        wb.open_settings_tab(TAB_TERMINAL.to_string(), cx);
+
+        // 1. Switch Flat -> SubMenu while inputs are focused -> focus is cleared across all tabs.
+        wb.state.terminal_ui.font_input_focused = true;
+        wb.state.workspace_ui.width_focused = true;
+        wb.state.plugins_ui.search_focused = true;
+        wb.state.settings_search_ui.search_focused = true;
+        wb.state.keybindings_ui.search_focused = true;
+        wb.handle_core_workspace_action(
+            CoreWorkspaceAction::SetSettingsLayoutMode(SettingsLayoutMode::SubMenu),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.ui.settings_layout_mode,
+            SettingsLayoutMode::SubMenu
+        );
+        assert!(!wb.state.terminal_ui.font_input_focused);
+        assert!(!wb.state.workspace_ui.width_focused);
+        assert!(!wb.state.plugins_ui.search_focused);
+        assert!(!wb.state.settings_search_ui.search_focused);
+        assert!(!wb.state.keybindings_ui.search_focused);
+
+        // 2. Drill into Terminal -> Display, focus a field, then dispatch ExitSubSection
+        //    (emitted by the `< Category` back button and parent breadcrumb).
+        let display_sub = SettingsSubSection::Terminal(TerminalSettingsCategory::Display);
+        wb.state.settings_search_ui.enter_sub_section(display_sub);
+        wb.state.settings_search_ui.highlighted_target = Some(SettingsHighlightTarget {
+            tab_id: TAB_TERMINAL.to_string(),
+            anchor_id: "fonts".to_string(),
+            title: "Fonts".to_string(),
+        });
+        wb.state.settings_search_ui.pending_anchor_scroll.set(true);
+        wb.state.terminal_ui.font_input_focused = true;
+        wb.state.settings_search_ui.search_focused = true;
+        wb.handle_core_settings_search_action(CoreSettingsSearchAction::ExitSubSection, window, cx);
+        assert_eq!(
+            wb.state
+                .settings_search_ui
+                .active_sub_section_for_tab(TAB_TERMINAL),
+            None
+        );
+        assert!(wb.state.settings_search_ui.highlighted_target.is_none());
+        assert!(!wb.state.settings_search_ui.pending_anchor_scroll.get());
+        assert!(!wb.state.terminal_ui.font_input_focused);
+        assert!(!wb.state.settings_search_ui.search_focused);
+
+        // 3. Re-enter Terminal -> Display, focus font_input, and press Alt+Left.
+        //    Even though TextEditState ignores Alt+Left, back navigation must clear input focus.
+        wb.state.settings_search_ui.enter_sub_section(display_sub);
+        wb.state.terminal_ui.font_input_focused = true;
+        let alt_left = KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers: Modifiers {
+                    alt: true,
+                    ..Modifiers::default()
+                },
+                key: "left".to_string(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+        wb.on_key_down(&alt_left, window, cx);
+        assert_eq!(
+            wb.state
+                .settings_search_ui
+                .active_sub_section_for_tab(TAB_TERMINAL),
+            None
+        );
+        assert!(!wb.state.terminal_ui.font_input_focused);
+
+        // 4. Switching SubMenu -> Flat also clears any focused input cleanly.
+        wb.state.workspace_ui.height_focused = true;
+        wb.handle_core_workspace_action(
+            CoreWorkspaceAction::SetSettingsLayoutMode(SettingsLayoutMode::Flat),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.ui.settings_layout_mode,
+            SettingsLayoutMode::Flat
+        );
+        assert!(!wb.state.workspace_ui.height_focused);
+
+        wb.sessions.manager.close_all();
+    })
+    .expect("settings sub-menu focus clearing integration assertions");
+    let _ = std::fs::remove_dir_all(&dir);
+}

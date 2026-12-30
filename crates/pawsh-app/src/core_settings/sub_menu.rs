@@ -638,14 +638,13 @@ pub(crate) fn render_sub_menu_overview(
 /// interactive breadcrumb (`Group › Category › Sub-section`).
 #[allow(
     clippy::too_many_arguments,
-    reason = "drilled-in header bar threads labels, nav cells, highlight flag, theme, motion, and callback"
+    reason = "drilled-in header bar threads labels, nav cells, disabled flag, theme, motion, and callback"
 )]
 pub(crate) fn render_sub_menu_back_bar(
     group_label: SharedString,
     parent_title: SharedString,
     sub_title: SharedString,
     nav_cells: &SettingsNavCells,
-    has_highlight: bool,
     disabled: bool,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -673,9 +672,7 @@ pub(crate) fn render_sub_menu_back_bar(
         .motion(motion)
         .on_click(move |window, cx| {
             nav_btn.exit_sub_section();
-            if has_highlight {
-                search_cb_btn(CoreSettingsSearchAction::ClearHighlight, window, cx);
-            }
+            search_cb_btn(CoreSettingsSearchAction::ExitSubSection, window, cx);
             window.refresh();
         });
 
@@ -701,9 +698,7 @@ pub(crate) fn render_sub_menu_back_bar(
                 .when(!disabled, |d| {
                     d.cursor_pointer().on_click(move |_, window, cx| {
                         nav_crumb.exit_sub_section();
-                        if has_highlight {
-                            search_cb_crumb(CoreSettingsSearchAction::ClearHighlight, window, cx);
-                        }
+                        search_cb_crumb(CoreSettingsSearchAction::ExitSubSection, window, cx);
                         window.refresh();
                     })
                 })

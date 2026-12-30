@@ -141,6 +141,9 @@ pub enum CoreSettingsSearchAction {
     SelectIndex(usize),
     ActivateResult(SettingsSearchJumpTarget),
     ClearHighlight,
+    /// Navigates back from a drilled-in Sub-menu topic to its category overview, clearing any
+    /// active search highlight and input focus across settings tabs.
+    ExitSubSection,
 }
 
 pub type CoreSettingsSearchCallback = Rc<dyn Fn(CoreSettingsSearchAction, &mut Window, &mut App)>;

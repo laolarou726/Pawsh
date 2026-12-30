@@ -1150,7 +1150,6 @@ pub fn render_core_settings_modal(
                     page_title,
                     sub_title.clone(),
                     &nav_cells,
-                    primary && active_highlight_target.is_some(),
                     exiting || !primary,
                     i18n,
                     theme,
