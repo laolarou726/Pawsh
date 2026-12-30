@@ -362,12 +362,16 @@ pub(crate) fn render_command_palette_modal_cached(
     } else {
         metrics.scale.to_px_f32(84.0)
     };
+    let bottom_pad_px = 16.0;
+    let card_max_h = metrics
+        .has_valid_height()
+        .then(|| px((metrics.viewport_height_px() - top_pad_px - bottom_pad_px).max(120.0)));
     let results_max_h = metrics.clamp_height_px(
         340.0,
-        metrics.scale.to_px_f32(80.0),
+        metrics.scale.to_px_f32(64.0),
         340.0,
-        56.0 + 30.0 + 20.0,
-        top_pad_px,
+        56.0 + 30.0 + 8.0,
+        top_pad_px + bottom_pad_px,
     );
 
     let leading_icon = if trimmed.starts_with('>') {
@@ -570,6 +574,7 @@ pub(crate) fn render_command_palette_modal_cached(
     let mut card = div()
         .id("command-palette-card")
         .w(card_w)
+        .when_some(card_max_h, Styled::max_h)
         .rounded(ui_rem(components.radius_lg))
         .overflow_hidden()
         .when(!components.acrylic_blur, |d| d.bg(components.modal_bg))
@@ -660,6 +665,7 @@ pub(crate) fn render_command_palette_modal_cached(
         .absolute()
         .inset_0()
         .pt(px(top_pad_px))
+        .pb(px(bottom_pad_px))
         .flex()
         .justify_center()
         .items_start();
@@ -1177,6 +1183,132 @@ mod tests {
                 .style()
                 .flex_shrink,
             Some(0.0)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn command_palette_card_hugs_small_and_clamps_large_lists_without_empty_footer_tail(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{AppContext as _, Context, Pixels, Render, Window, size};
+        use pawsh_core::{TabId, ThemeTone, WindowId};
+        use pawsh_plugin_api::{CommandRegistry, ServiceRegistry};
+        use pawsh_ui::{ActiveSessionsDisplay, ChromeLayoutState, TerminalSettings};
+
+        struct PaletteLayoutHarness {
+            item_count: usize,
+            viewport: gpui_kit::Size<Pixels>,
+            scroll_handle: VirtualScrollHandle,
+        }
+
+        impl Render for PaletteLayoutHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = Arc::new(ResolvedTheme::core_default());
+                let policy = MotionPolicy::instant();
+                let i18n = PluginHost::new().i18n().snapshot();
+                let sink: HostActionSink = Rc::new(|_, _, _| {});
+                let mut commands = CommandRegistry::new();
+                for i in 0..self.item_count {
+                    commands.register(
+                        CommandSpec::new(
+                            format!("test.cmd.{i}"),
+                            "pawsh.test",
+                            format!("Command Entry {i}"),
+                        )
+                        .with_category("General"),
+                    );
+                }
+                let services = ServiceRegistry::new();
+                let overlay_id = pawsh_plugin_api::OverlayId::new(OVERLAY_ID);
+                let term_settings = TerminalSettings::default();
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &theme,
+                    motion: &policy,
+                    i18n: &i18n,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &term_settings,
+                    active_sessions_display: ActiveSessionsDisplay::default(),
+                    chrome_layout: ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: self.viewport,
+                    active_overlay: Some(&overlay_id),
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: true,
+                    commands: &commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &services,
+                };
+                let query = TextEditState::default();
+                let pending = Cell::new(false);
+                let modal_el = render_command_palette_modal_with_scroll(
+                    &query,
+                    0,
+                    true,
+                    Some((&self.scroll_handle, &pending)),
+                    &view,
+                    &sink,
+                );
+                div().size_full().relative().child(modal_el)
+            }
+        }
+
+        // 1. 30 commands in a 1280x800 window (matches the reported screenshot scenario):
+        //    results list clamps to 340px and stays scrollable, without stretching past 340px.
+        let handle = VirtualScrollHandle::new();
+        let win = cx.open_window(size(px(1280.0), px(800.0)), {
+            let h = handle.clone();
+            move |_, _| PaletteLayoutHarness {
+                item_count: 30,
+                viewport: size(px(1280.0), px(800.0)),
+                scroll_handle: h,
+            }
+        });
+        cx.run_until_parked();
+        let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx));
+
+        let list_b_30 = handle.bounds();
+        assert!(
+            (f32::from(list_b_30.size.height) - 340.0).abs() <= 2.0,
+            "30-item command palette results must clamp to 340px, got {}",
+            f32::from(list_b_30.size.height)
+        );
+        assert!(
+            f32::from(handle.max_offset().y) > 400.0,
+            "30-item command palette must remain scrollable, max_offset={:?}",
+            handle.max_offset()
+        );
+
+        // 2. 2 commands: results list hugs tightly (well under 340px).
+        let _ = win.update(cx, |h, _, cx| {
+            h.item_count = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx));
+
+        let list_b_2 = handle.bounds();
+        assert!(
+            f32::from(list_b_2.size.height) < 180.0,
+            "2-item command palette results must hug tightly (<180px), got {}",
+            f32::from(list_b_2.size.height)
         );
     }
 }

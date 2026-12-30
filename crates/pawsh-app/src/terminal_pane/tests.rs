@@ -1687,11 +1687,12 @@ fn context_menu_dimensions_scale_and_clamp_via_viewport_metrics() {
     assert!((w_link - 264.0 * 1.5).abs() < 0.01);
     assert!((h_link - (232.0 + 54.0) * 1.5).abs() < 0.01);
 
-    // Narrow pane clamps menu width to (pane_w - 12px) while respecting the 180px floor.
+    // Narrow/short pane clamps both width (pane_w - 12px) and height (pane_h - 12px) so
+    // scaled menus never clip outside small split panes.
     let (w_narrow, h_no_search) =
         context_menu_dimensions(size(px(260.0), px(300.0)), UiScale::new(1.5), false, false);
     assert!((w_narrow - 248.0).abs() < 0.01);
-    assert!((h_no_search - 204.0 * 1.5).abs() < 0.01);
+    assert!((h_no_search - 288.0).abs() < 0.01);
 }
 
 #[gpui_kit::test]

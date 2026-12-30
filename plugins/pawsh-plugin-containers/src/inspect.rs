@@ -11,8 +11,8 @@ use crate::i18n::{ContainersKey, localize, localize_fmt};
 use crate::model::{ContainersPluginConfig, DiscoverySource};
 use crate::ui_plugin::{ACTIONS, ContainersUiMsg};
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    div,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, ParentElement,
+    SharedString, Styled, div,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::RemoteCommandRunner;
@@ -811,7 +811,7 @@ pub fn render_inspect_modal(
     let mut modal = Modal::new(OVERLAY_INSPECT, ct)
         .width(720.0)
         .max_height(640.0)
-        .scrollable(false)
+        .scrollable(true)
         .icon(IconName::Info)
         .title(title.clone())
         .subtitle(scope_sub)
@@ -942,7 +942,6 @@ pub fn render_inspect_modal(
             let code_body = div()
                 .id("containers-inspect-json-scroll")
                 .w_full()
-                .h(ui_rem(320.0))
                 .p(ui_rem(dm.card_pad))
                 .rounded(ui_rem(ct.radius_sm))
                 .bg(view.theme.control_bg)
@@ -1019,9 +1018,11 @@ pub fn render_inspect_modal(
                 },
             )
             .row_gap(ui_rem(1.5))
+            .sizing_behavior(ListSizingBehavior::Infer)
             .motion(motion)
             .w_full()
-            .h(ui_rem(320.0))
+            .min_h(ui_rem(0.0))
+            .max_h(ui_rem(360.0))
             .p(ui_rem(dm.card_pad))
             .rounded(ui_rem(ct.radius_sm))
             .bg(view.theme.control_bg)

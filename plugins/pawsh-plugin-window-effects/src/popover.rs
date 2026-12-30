@@ -5,7 +5,8 @@ use crate::acrylic_tab::{backdrop_mode_index, render_opacity_control};
 use crate::i18n::WindowEffectsKey;
 use crate::state::{WindowEffectsConfig, WindowEffectsMessage};
 use gpui_kit::{
-    AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
+    AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, div,
 };
 use pawsh_core::{BackdropMode, CoreKey, SurfaceStyle};
 use pawsh_plugin_api::HostAction;
@@ -13,6 +14,7 @@ use pawsh_ui::components::{
     Button, ButtonVariant, Divider, IconButton, Popover, SectionHeader, SegmentedControl,
     SegmentedItem,
 };
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
     BASE_UI_REM_PX, ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, PopoverEdge,
     WorkspaceRenderView, ui_rem,
@@ -119,6 +121,26 @@ pub fn render_acrylic_popover(
         view.chrome_metrics().status_bar_h
     };
     let anchored_top = view.chrome_layout.status_bar_at_top();
+    let popover_max_h_design = if vp.has_valid_height() {
+        let avail_px =
+            (vp.viewport_height_px() - vp.scale.to_px_f32(status_h + 6.0) - 12.0).max(120.0);
+        vp.scale.to_design(avail_px)
+    } else {
+        480.0
+    };
+
+    let controls_body = div()
+        .id("acrylic-popover-controls")
+        .w_full()
+        .flex_1()
+        .min_h(ui_rem(0.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(ct.metrics.popover_gap))
+        .child(mode_row)
+        .child(opacity_bar)
+        .smooth_scroll();
 
     let popover = Popover::new("acrylic-popover-card", ct)
         .edge(if anchored_top {
@@ -127,13 +149,13 @@ pub fn render_acrylic_popover(
             PopoverEdge::Bottom
         })
         .width(card_w)
+        .max_height(popover_max_h_design)
         .padding(10.0)
         .motion(motion)
-        .child(header)
-        .child(mode_row)
-        .child(opacity_bar)
+        .child(div().w_full().flex_shrink_0().child(header))
+        .child(controls_body)
         .child(Divider::horizontal(ct))
-        .child(settings_btn);
+        .child(div().w_full().flex_shrink_0().child(settings_btn));
 
     let exiting = view
         .active_popover

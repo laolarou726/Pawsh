@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use pawsh_core::{KeyCode, Modifiers as TermModifiers, global_i18n};
 use pawsh_motion::{
-    MotionTokens, PopoverEdge, PrepaintMotionElement, PresencePhase, lerp_hsla,
+    MotionTokens, PopoverEdge, PrepaintMotionElement, PresencePhase, SmoothScrollExt, lerp_hsla,
     with_hover_motion_cx,
 };
 use pawsh_plugin_api::{CommandId, HostAction};
@@ -49,9 +49,12 @@ pub(super) fn context_menu_dimensions(
     } else {
         204.0_f32
     };
-    let menu_h = pane_metrics
-        .scale
-        .to_px_f32(if has_link { base_h + 54.0_f32 } else { base_h });
+    let natural_menu_h =
+        pane_metrics
+            .scale
+            .to_px_f32(if has_link { base_h + 54.0_f32 } else { base_h });
+    let max_menu_h = (pane_h - 12.0).max(80.0);
+    let menu_h = natural_menu_h.min(max_menu_h);
     (menu_w, menu_h)
 }
 
@@ -329,10 +332,13 @@ impl TerminalPaneView {
         );
 
         let ct = &theme.components;
-        let mut surface = div()
+        let surface_max_h = (pane_h - 12.0).max(80.0);
+        let items_max_h = (surface_max_h - 10.0).max(60.0);
+        let surface = div()
             .id(("terminal-pane-context-menu", self.pane_id.as_u64()))
             .relative()
             .w_full()
+            .max_h(px(surface_max_h))
             .p(px(4.0))
             .rounded(ui_rem(ct.radius_md))
             .overflow_hidden()
@@ -342,7 +348,6 @@ impl TerminalPaneView {
             .shadow(ct.popover_shadow(&self.motion))
             .flex()
             .flex_col()
-            .gap(px(1.0))
             .when(interactive, |d| {
                 d.cursor_default()
                     .occlude()
@@ -366,6 +371,16 @@ impl TerminalPaneView {
                         .bg(ct.specular_rim),
                 )
             });
+
+        let mut items_list = div()
+            .id(("terminal-pane-context-menu-items", self.pane_id.as_u64()))
+            .w_full()
+            .min_h(px(0.0))
+            .max_h(px(items_max_h))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(1.0));
 
         if let Some(link) = menu.link.clone() {
             let link_open = link.clone();
@@ -405,13 +420,13 @@ impl TerminalPaneView {
                     cx.notify();
                 }),
             );
-            surface = surface
+            items_list = items_list
                 .child(open_row)
                 .child(copy_link_row)
                 .child(div().w_full().h(px(1.0)).my(px(3.0)).bg(ct.border_divider));
         }
 
-        surface = surface
+        items_list = items_list
             .child(copy_row)
             .child(paste_row)
             .child(select_all_row)
@@ -420,6 +435,8 @@ impl TerminalPaneView {
             .child(vi_row)
             .child(hints_row)
             .child(clear_row);
+
+        let surface = surface.child(items_list.smooth_scroll());
 
         let p = progress.clamp(0.0, 1.0);
         let travel = if self.motion.should_animate_overlay() && self.motion.page_slide_motion {

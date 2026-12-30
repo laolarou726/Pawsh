@@ -554,3 +554,212 @@ fn popover_clamps_width_and_height_to_viewport_under_ui_scale(cx: &mut TestAppCo
         "popover child probe prepainted cleanly"
     );
 }
+
+#[gpui_kit::test]
+fn modal_and_popover_hug_small_content_and_avoid_phantom_space_with_virtual_list(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{Bounds, ListSizingBehavior, Pixels, canvas};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct ModalVirtualListHarness {
+        item_count: usize,
+        scrollable: bool,
+        body_bounds: Rc<Cell<Bounds<Pixels>>>,
+        footer_bounds: Rc<Cell<Bounds<Pixels>>>,
+    }
+
+    impl Render for ModalVirtualListHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = ComponentTheme::dark_default();
+            let bb = Rc::clone(&self.body_bounds);
+            let fb = Rc::clone(&self.footer_bounds);
+
+            let list = VirtualList::uniform_item(
+                "modal-vlist-sizing-test",
+                self.item_count,
+                px(30.0),
+                |ix, _, _| div().w_full().h_full().child(format!("Row {ix}")),
+            )
+            .sizing_behavior(ListSizingBehavior::Infer)
+            .w_full()
+            .min_h(px(0.0))
+            .max_h(px(180.0));
+
+            let footer = div()
+                .relative()
+                .w_full()
+                .h(px(28.0))
+                .flex()
+                .justify_end()
+                .child(Button::new("modal-vl-ok", "OK", &theme).motion(MotionPolicy::instant()))
+                .child(
+                    canvas(move |b, _, _| fb.set(b), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0(),
+                );
+
+            div().size_full().relative().child(
+                Modal::new("modal-vl-sizing", &theme)
+                    .title("List Modal")
+                    .width(420.0)
+                    .max_height(520.0)
+                    .scrollable(self.scrollable)
+                    .motion(MotionPolicy::instant())
+                    .footer(footer)
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(list)
+                            .child(
+                                canvas(move |b, _, _| bb.set(b), |_, (), _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            ),
+                    ),
+            )
+        }
+    }
+
+    struct PopoverVirtualListHarness {
+        footer_bounds: Rc<Cell<Bounds<Pixels>>>,
+        list_handle: VirtualScrollHandle,
+    }
+
+    impl Render for PopoverVirtualListHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = ComponentTheme::dark_default();
+            let fb = Rc::clone(&self.footer_bounds);
+            let list =
+                VirtualList::uniform_item("popover-vlist-sizing-test", 50, px(28.0), |ix, _, _| {
+                    div().w_full().h_full().child(format!("Theme {ix}"))
+                })
+                .sizing_behavior(ListSizingBehavior::Infer)
+                .track_scroll(&self.list_handle)
+                .w_full()
+                .min_h(px(0.0))
+                .max_h(px(160.0));
+
+            let footer = div()
+                .relative()
+                .w_full()
+                .h(px(28.0))
+                .child("Customize")
+                .child(
+                    canvas(move |b, _, _| fb.set(b), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0(),
+                );
+
+            div().size_full().relative().child(
+                div().absolute().top(px(20.0)).left(px(20.0)).child(
+                    Popover::new("popover-vl-sizing", &theme)
+                        .width(260.0)
+                        .padding(10.0)
+                        .motion(MotionPolicy::instant())
+                        .child(div().w_full().h(px(24.0)).child("Header"))
+                        .child(list)
+                        .child(footer),
+                ),
+            )
+        }
+    }
+
+    let body_bounds = Rc::new(Cell::new(Bounds::default()));
+    let footer_bounds = Rc::new(Cell::new(Bounds::default()));
+    let win = cx.open_window(size(px(800.0), px(720.0)), {
+        let bb = Rc::clone(&body_bounds);
+        let fb = Rc::clone(&footer_bounds);
+        move |_, _| ModalVirtualListHarness {
+            item_count: 40,
+            scrollable: true,
+            body_bounds: bb,
+            footer_bounds: fb,
+        }
+    });
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+
+    // With 40 items capped at max_h=180px, body must be 180px (not 1200px!), and footer must sit
+    // directly beneath body padding (~16px body py + ~12px footer py + 1px divider = ~29px gap).
+    let body_40 = body_bounds.get();
+    let footer_40 = footer_bounds.get();
+    assert!(
+        (f32::from(body_40.size.height) - 180.0).abs() < 2.0,
+        "overflowing VirtualList inside scrollable Modal must clamp to 180px, got {}",
+        f32::from(body_40.size.height)
+    );
+    let gap_40 = f32::from(footer_40.origin.y - body_40.bottom());
+    assert!(
+        gap_40 <= 36.0,
+        "footer must sit directly beneath clamped VirtualList with no phantom space, gap={gap_40}"
+    );
+
+    // With 2 items (60px total), modal must shrink-wrap tightly even when scrollable(true) + max_height(520.0).
+    let _ = win.update(cx, |h, _, cx| {
+        h.item_count = 2;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+
+    let body_2 = body_bounds.get();
+    let footer_2 = footer_bounds.get();
+    assert!(
+        (f32::from(body_2.size.height) - 60.0).abs() < 2.0,
+        "small VirtualList inside scrollable Modal must hug 2 items (60px), got {}",
+        f32::from(body_2.size.height)
+    );
+    let gap_2 = f32::from(footer_2.origin.y - body_2.bottom());
+    assert!(
+        gap_2 <= 36.0,
+        "footer must sit directly beneath 2-item list without blank expansion, gap={gap_2}"
+    );
+    // Centered in 720px viewport: total card height (~48 header + 92 body + 52 footer = ~192px)
+    // means footer_2.bottom() should sit near 360 + ~85 = ~445px, nowhere near 520px max height!
+    let span_2 = f32::from(footer_2.bottom() - body_2.origin.y);
+    assert!(
+        span_2 < 140.0,
+        "small modal must hug its content rather than stretching to max_height: span={span_2}"
+    );
+
+    // Popover with direct VirtualList(Infer) + max_h(160px) must also clamp tightly with zero
+    // phantom space below its footer button.
+    let pop_footer = Rc::new(Cell::new(Bounds::default()));
+    let pop_handle = VirtualScrollHandle::new();
+    let pop_win = cx.open_window(size(px(800.0), px(720.0)), {
+        let fb = Rc::clone(&pop_footer);
+        let h = pop_handle.clone();
+        move |_, _| PopoverVirtualListHarness {
+            footer_bounds: fb,
+            list_handle: h,
+        }
+    });
+    cx.run_until_parked();
+    cx.update_window(pop_win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+
+    let list_b = pop_handle.bounds();
+    let foot_b = pop_footer.get();
+    assert!(
+        (f32::from(list_b.size.height) - 160.0).abs() < 2.0,
+        "Popover VirtualList must clamp to 160px, got {}",
+        f32::from(list_b.size.height)
+    );
+    let pop_gap = f32::from(foot_b.origin.y - list_b.bottom());
+    assert!(
+        pop_gap <= 14.0,
+        "Popover footer must sit directly below clamped VirtualList, gap={pop_gap}"
+    );
+    assert!(
+        f32::from(foot_b.bottom()) < 280.0,
+        "Popover must not inflate past header+list+footer+padding, footer_bottom={}",
+        f32::from(foot_b.bottom())
+    );
+}

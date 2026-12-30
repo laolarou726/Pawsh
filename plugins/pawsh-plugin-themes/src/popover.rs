@@ -69,12 +69,19 @@ pub fn render_theme_popover_with_scroll(
         view.chrome_metrics().status_bar_h
     };
     let anchored_top = view.chrome_layout.status_bar_at_top();
+    let popover_max_h_design = if vp.has_valid_height() {
+        let avail_px =
+            (vp.viewport_height_px() - vp.scale.to_px_f32(status_h + 6.0) - 12.0).max(120.0);
+        vp.scale.to_design(avail_px)
+    } else {
+        520.0
+    };
     let list_max_h = vp.clamp_height_px(
         248.0,
-        vp.scale.to_px_f32(96.0),
+        vp.scale.to_px_f32(48.0),
         248.0,
-        status_h + 208.0,
-        0.0,
+        status_h + 216.0,
+        18.0,
     );
     let card_w_px = vp.scale.to_px_f32(card_w);
     let right_offset = if vp.has_valid_width() {
@@ -354,6 +361,7 @@ pub fn render_theme_popover_with_scroll(
             PopoverEdge::Bottom
         })
         .width(card_w)
+        .max_height(popover_max_h_design)
         .padding(10.0)
         .motion(motion)
         .child(header)

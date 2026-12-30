@@ -860,7 +860,11 @@ pub fn render_completion_popup_v2(
         } else {
             0.0
         };
-    let max_list_h = (anchor.estimated_height - chrome_h).clamp(row_h + list_pad_y, max_list_cap);
+    let min_list_h = (row_h + list_pad_y)
+        .min((anchor.estimated_height - scale.to_px_f32(FOOTER_HEIGHT) - BORDER_Y).max(row_h));
+    let max_list_h = (anchor.estimated_height - chrome_h)
+        .min(max_list_cap)
+        .max(min_list_h);
 
     let show_desc_col = options.show_descriptions && width_design >= 300.0;
     let desc_max_w = if width_design >= 430.0 {
@@ -918,11 +922,14 @@ pub fn render_completion_popup_v2(
     .min_h(px(0.0))
     .p(ui_rem(4.0));
 
+    let max_surface_h =
+        (anchor.estimated_height + scale.to_px_f32(28.0)).max(anchor.estimated_height);
     let mut surface = build_popover_shell(
         ("intellisense-popup-surface-v2", options.pane_id),
         theme,
         motion,
-    );
+    )
+    .max_h(px(max_surface_h));
 
     if let Some(sig) = active_sig {
         surface = surface.child(render_signature_header_strip(
@@ -2065,5 +2072,114 @@ mod tests {
             UiScale::new(2.0),
         );
         assert!((pill_200.estimated_height - (PILL_HEIGHT * 2.0 + BORDER_Y)).abs() < 0.01);
+    }
+
+    #[gpui_kit::test]
+    fn completion_popup_v2_hugs_small_and_clamps_large_lists_cleanly(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{AppContext as _, Context, Render, Window};
+
+        struct PopupLayoutHarness {
+            item_count: usize,
+            scroll_handle: VirtualScrollHandle,
+        }
+
+        impl Render for PopupLayoutHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = ResolvedTheme::core_default();
+                let motion = MotionPolicy::instant();
+                let items: Vec<CompletionItemV2> = (0..self.item_count)
+                    .map(|i| {
+                        let mut item = CompletionItemV2::new(
+                            format!("subcommand-{i}"),
+                            format!("subcommand-{i}"),
+                            CompletionKindV2::Subcommand,
+                        );
+                        item.detail = Some(format!("detail-{i}"));
+                        item.description = format!("Description for item {i}");
+                        item
+                    })
+                    .collect();
+                let result = CompletionResult {
+                    items,
+                    signature: None,
+                    loading: false,
+                };
+                let pane = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)));
+                let cursor = Bounds::new(point(px(40.0), px(40.0)), size(px(9.0), px(18.0)));
+                let anchor = compute_popup_anchor_v2_scaled(
+                    pane,
+                    cursor,
+                    18.0,
+                    &result,
+                    0,
+                    true,
+                    true,
+                    UiScale::default(),
+                );
+                let on_click: PopupClickCallback = Rc::new(|_, _, _| {});
+                let options = PopupRenderOptions {
+                    pane_id: 1,
+                    reduce_motion: true,
+                    ..PopupRenderOptions::default()
+                };
+                div()
+                    .size_full()
+                    .relative()
+                    .child(render_completion_popup_v2(
+                        &result,
+                        anchor,
+                        options,
+                        &self.scroll_handle,
+                        &theme,
+                        &motion,
+                        &on_click,
+                    ))
+            }
+        }
+
+        let scroll_handle = VirtualScrollHandle::new();
+        let win = cx.open_window(size(px(800.0), px(600.0)), {
+            let h = scroll_handle.clone();
+            move |_, _| PopupLayoutHarness {
+                item_count: 30,
+                scroll_handle: h,
+            }
+        });
+        cx.run_until_parked();
+        let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx));
+
+        let b_30 = scroll_handle.bounds();
+        assert!(
+            f32::from(b_30.size.height) <= MAX_LIST_HEIGHT + 2.0
+                && f32::from(b_30.size.height) >= MAX_LIST_HEIGHT - 2.0,
+            "30-item IntelliSense list must clamp to MAX_LIST_HEIGHT ({MAX_LIST_HEIGHT}), got {}",
+            f32::from(b_30.size.height)
+        );
+        assert!(
+            f32::from(scroll_handle.max_offset().y) > 400.0,
+            "30-item IntelliSense list must remain scrollable, max_offset={:?}",
+            scroll_handle.max_offset()
+        );
+
+        let _ = win.update(cx, |h, _, cx| {
+            h.item_count = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx));
+
+        let b_2 = scroll_handle.bounds();
+        let expected_2 = 2.0 * ROW_HEIGHT + ROW_GAP + LIST_PAD_Y;
+        assert!(
+            (f32::from(b_2.size.height) - expected_2).abs() <= 2.0,
+            "2-item IntelliSense list must hug tightly (~{expected_2}px), got {}",
+            f32::from(b_2.size.height)
+        );
     }
 }

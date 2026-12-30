@@ -45,6 +45,7 @@ pub(super) struct SidebarPopoverGeometry {
     pub(super) left: gpui_kit::Pixels,
     pub(super) top: gpui_kit::Rems,
     pub(super) width_design: f32,
+    pub(super) max_height_design: f32,
     pub(super) list_max_h: gpui_kit::Rems,
 }
 
@@ -55,10 +56,19 @@ pub(super) fn compute_sidebar_popover_geometry(
     view: &WorkspaceRenderView<'_>,
 ) -> SidebarPopoverGeometry {
     let metrics = view.viewport_metrics();
-    let titlebar_h = view.chrome_layout.titlebar_height();
-    let bottom_h = view.chrome_layout.status_bar_height();
+    let (top_bar_h, bottom_bar_h) = if view.chrome_layout.titlebar_at_bottom() {
+        (
+            view.chrome_layout.status_bar_height(),
+            view.chrome_layout.titlebar_height(),
+        )
+    } else {
+        (
+            view.chrome_layout.titlebar_height(),
+            view.chrome_layout.status_bar_height(),
+        )
+    };
     let header_h = view.density().sidebar_header_h;
-    let top_design = titlebar_h + header_h + 2.0;
+    let top_design = top_bar_h + header_h + 2.0;
 
     let width_rems = metrics.clamp_width_rems(preferred_w, 180.0, preferred_w, 16.0);
     let width_design = width_rems.0 * BASE_UI_REM_PX;
@@ -69,17 +79,19 @@ pub(super) fn compute_sidebar_popover_geometry(
             metrics.scale.to_px(top_design),
         ),
         gpui_kit::size(width_design, 140.0),
-        titlebar_h,
-        bottom_h,
+        top_bar_h,
+        bottom_bar_h,
         8.0,
     );
-    let max_h_rems = metrics.clamp_height_rems(max_h, 140.0, max_h, top_design + bottom_h, 8.0);
-    let list_max_h_design = (max_h_rems.0 * BASE_UI_REM_PX - 44.0).max(96.0);
+    let max_h_rems = metrics.clamp_height_rems(max_h, 0.0, max_h, top_design + bottom_bar_h, 8.0);
+    let max_height_design = (max_h_rems.0 * BASE_UI_REM_PX).max(80.0);
+    let list_max_h_design = (max_height_design - 44.0).max(36.0);
 
     SidebarPopoverGeometry {
         left: rect.left,
         top: ui_rem(top_design),
         width_design: rect.width_design(),
+        max_height_design,
         list_max_h: ui_rem(list_max_h_design),
     }
 }
@@ -177,6 +189,7 @@ pub fn render_new_connection_menu_popover(
     let popover = Popover::new("ssh-new-connection-popover", ct)
         .edge(PopoverEdge::Top)
         .width(geom.width_design)
+        .max_height(geom.max_height_design)
         .padding(6.0)
         .motion(motion)
         .child(header)
@@ -348,6 +361,7 @@ pub fn render_type_filter_popover(
     let popover = Popover::new("ssh-type-filter-popover", ct)
         .edge(PopoverEdge::Top)
         .width(geom.width_design)
+        .max_height(geom.max_height_design)
         .padding(6.0)
         .motion(motion)
         .child(header)

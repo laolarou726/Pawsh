@@ -55,6 +55,7 @@ pub fn render_conflict_diff_modal(
         return Modal::new("cloud-sync-conflict-modal", comp)
             .width(empty_modal_w)
             .max_height(empty_modal_max_h)
+            .scrollable(true)
             .title(view.msg(CloudSyncKey::ConflictModalTitle))
             .icon(IconName::AlertTriangle)
             .close_icon(IconName::Close)

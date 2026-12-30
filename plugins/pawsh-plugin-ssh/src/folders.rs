@@ -858,6 +858,7 @@ pub fn render_move_to_folder_modal(
         .icon(IconName::Folder)
         .width(420.0)
         .max_height(460.0)
+        .scrollable(true)
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(SshKey::TooltipClose))
         .motion(motion)

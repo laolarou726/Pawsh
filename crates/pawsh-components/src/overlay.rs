@@ -591,9 +591,13 @@ impl RenderOnce for Popover {
         let clamped_w = self
             .width
             .map(|w| metrics.clamp_width_rems(w, 0.0, w, 16.0));
-        let clamped_max_h = self
-            .max_height
-            .map(|h| metrics.clamp_height_rems(h, 0.0, h, 0.0, 16.0));
+        let clamped_max_h = match self.max_height {
+            Some(h) => Some(metrics.clamp_height_rems(h, 0.0, h, 0.0, 16.0)),
+            None if metrics.has_valid_height() => {
+                Some(metrics.clamp_height_rems(f32::MAX, 0.0, f32::MAX, 0.0, 16.0))
+            }
+            None => None,
+        };
         let m = self.theme.metrics;
         let effective_pad = self
             .padding

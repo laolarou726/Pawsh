@@ -20,12 +20,13 @@
 
 use crate::scale::UiScale;
 use gpui_kit::{
-    AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Div,
-    Element, ElementId, FollowMode, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    InteractiveElement, Interactivity, IntoElement, LayoutId, ListAlignment, ListOffset,
-    ListSizingBehavior, ListState, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource,
-    ScrollStrategy, SharedString, Size, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, Task, Window, div, list as gpui_list, point, px, size,
+    AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ContentMask, DefiniteLength,
+    DispatchPhase, Div, EdgesRefinement, Element, ElementId, FollowMode, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId,
+    Length, ListAlignment, ListOffset, ListSizingBehavior, ListState, ParentElement, Pixels, Point,
+    ScrollEvent, ScrollHandle, ScrollSource, ScrollStrategy, SharedString, Size, Stateful,
+    StatefulInteractiveElement, Style, StyleRefinement, Styled, Task, Window, div,
+    list as gpui_list, point, px, relative, size,
 };
 use pawsh_motion::{
     MotionPolicy, SMOOTH_SCROLL_POS_EPSILON_PX, SMOOTH_SCROLL_VEL_EPSILON_PX, SmoothScrollAxis,
@@ -1105,8 +1106,9 @@ impl Element for VirtualList {
                 if let ResolvedRowGeometry::Uniform { item_height_px, .. } = &geometry {
                     resolved_uniform_height = Some(*item_height_px);
                 }
-                let desired_height = f64_to_f32_px(geometry.total_height());
+                let raw_desired_height = f64_to_f32_px(geometry.total_height());
                 let item_count = self.item_count;
+                let rem_size = window.rem_size();
                 self.base
                     .as_mut()
                     .expect("VirtualList base container present")
@@ -1117,6 +1119,8 @@ impl Element for VirtualList {
                         window,
                         cx,
                         |style, window, _cx| {
+                            let desired_height =
+                                clamp_inferred_content_height(raw_desired_height, &style, rem_size);
                             window.with_text_style(style.text_style().cloned(), |window| {
                                 window.request_keyed_measured_layout(
                                     style,
@@ -1625,6 +1629,90 @@ fn measure_list_scroll_bounds(list_state: &ListState, insets_y_px: f32) -> Dynam
     }
 }
 
+/// Clamps an inferred `VirtualList` content height against definite absolute `height`, `max_h`,
+/// and `min_h` styles (accounting for vertical padding and border insets).
+///
+/// Taffy 0.16 discards `min_size` / `max_size` / `size` when measuring leaf nodes in
+/// `SizingMode::ContentSize` (which flexbox uses for `determine_flex_base_size`). Without this
+/// clamp, a `ListSizingBehavior::Infer` + `max_h(...)` list directly inside a `flex_col` card,
+/// popover, or modal reports its full unclamped `total_height()` as `flex_basis`, stretching the
+/// outer container with phantom blank space beneath siblings such as a footer.
+fn clamp_inferred_content_height(raw_content_h: Pixels, style: &Style, rem_size: Pixels) -> Pixels {
+    let abs_len = |len: Length| -> Option<Pixels> {
+        match len {
+            Length::Definite(DefiniteLength::Absolute(abs)) => Some(abs.to_pixels(rem_size)),
+            Length::Definite(DefiniteLength::Fraction(_)) | Length::Auto => None,
+        }
+    };
+    let abs_pad = |len: DefiniteLength| -> Pixels {
+        match len {
+            DefiniteLength::Absolute(abs) => abs.to_pixels(rem_size),
+            DefiniteLength::Fraction(_) => px(0.0),
+        }
+    };
+
+    let insets_y = (abs_pad(style.padding.top)
+        + abs_pad(style.padding.bottom)
+        + style.border_widths.top.to_pixels(rem_size)
+        + style.border_widths.bottom.to_pixels(rem_size))
+    .max(px(0.0));
+
+    let mut content_h = match abs_len(style.size.height) {
+        Some(fixed_h) => (fixed_h - insets_y).max(px(0.0)),
+        None => raw_content_h.max(px(0.0)),
+    };
+    if let Some(max_h) = abs_len(style.max_size.height) {
+        content_h = content_h.min((max_h - insets_y).max(px(0.0)));
+    }
+    if let Some(min_h) = abs_len(style.min_size.height) {
+        content_h = content_h.max((min_h - insets_y).max(px(0.0)));
+    }
+    content_h
+}
+
+/// Splits a `DynamicList` style into an outer non-scrolling `Display::Block` wrapper and an inner
+/// `gpui::List` style when `ListSizingBehavior::Infer` is active.
+///
+/// Taffy's block layout measures in-flow children with `SizingMode::InherentSize` (honoring
+/// `max_h`), preventing `gpui::List`'s unclamped leaf measure from inflating `flex_basis` inside
+/// parent `flex_col` modals/popovers/cards.
+fn split_dynamic_list_infer_styles(style: &StyleRefinement) -> (StyleRefinement, StyleRefinement) {
+    let mut outer = StyleRefinement {
+        visibility: style.visibility,
+        position: style.position,
+        inset: style.inset.clone(),
+        margin: style.margin.clone(),
+        align_self: style.align_self,
+        flex_basis: style.flex_basis,
+        flex_grow: style.flex_grow,
+        flex_shrink: style.flex_shrink,
+        grid_location: style.grid_location.clone(),
+        ..StyleRefinement::default()
+    };
+    outer.size.width = style.size.width;
+    outer.min_size.width = style.min_size.width;
+    outer.max_size.width = style.max_size.width;
+    outer.size.height = style.size.height;
+    outer.min_size.height = style.min_size.height;
+    outer.max_size.height = style.max_size.height;
+
+    let mut inner = style.clone();
+    inner.position = None;
+    inner.inset = EdgesRefinement::default();
+    inner.margin = EdgesRefinement::default();
+    inner.align_self = None;
+    inner.flex_basis = None;
+    inner.flex_grow = None;
+    inner.flex_shrink = None;
+    inner.grid_location = None;
+    if style.size.width.is_some() {
+        inner.size.width = Some(relative(1.0).into());
+    }
+    inner.min_size.width = None;
+    inner.max_size.width = None;
+    (outer, inner)
+}
+
 fn vertical_content_insets_px(
     style: &StyleRefinement,
     viewport_h: Pixels,
@@ -2038,8 +2126,16 @@ impl Element for DynamicList {
             .take()
             .unwrap_or_else(|| Box::new(|_, _, _| div().into_any_element()));
         let mut inner = gpui_list(state, render_item).with_sizing_behavior(self.sizing_behavior);
-        *inner.style() = self.style.clone();
-        let mut child = inner.into_any_element();
+        let mut child = if self.sizing_behavior == ListSizingBehavior::Infer {
+            let (outer_style, inner_style) = split_dynamic_list_infer_styles(&self.style);
+            *inner.style() = inner_style;
+            let mut wrapper = div();
+            *wrapper.style() = outer_style;
+            wrapper.child(inner).into_any_element()
+        } else {
+            *inner.style() = self.style.clone();
+            inner.into_any_element()
+        };
         let layout_id = child.request_layout(window, cx);
         (
             layout_id,
@@ -3386,6 +3482,284 @@ mod tests {
             f32::from(outer.offset().y) > -99.0,
             "outer container must receive scroll when inner DynamicList is pinned at top edge, got {:?}",
             outer.offset().y
+        );
+    }
+
+    #[gpui_kit::test]
+    fn virtual_list_infer_with_max_h_hugs_small_and_clamps_large_inside_flex_col_card(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::canvas;
+        use std::cell::Cell;
+
+        struct CardHarness {
+            item_count: usize,
+            handle: VirtualScrollHandle,
+            card_bounds: Rc<Cell<Bounds<Pixels>>>,
+            footer_bounds: Rc<Cell<Bounds<Pixels>>>,
+        }
+
+        impl Render for CardHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let card_b = Rc::clone(&self.card_bounds);
+                let footer_b = Rc::clone(&self.footer_bounds);
+
+                let list = VirtualList::uniform_item(
+                    "infer-card-vlist",
+                    self.item_count,
+                    px(32.0),
+                    |ix, _, _| div().w_full().h_full().child(format!("Item {ix}")),
+                )
+                .row_gap(px(2.0))
+                .sizing_behavior(ListSizingBehavior::Infer)
+                .track_scroll(&self.handle)
+                .w_full()
+                .min_h(px(0.0))
+                .max_h(px(200.0))
+                .py(px(6.0))
+                .border_1();
+
+                let card = div()
+                    .id("infer-vlist-card")
+                    .relative()
+                    .w(px(400.0))
+                    .flex()
+                    .flex_col()
+                    .child(div().w_full().h(px(40.0)).flex_shrink_0().child("Header"))
+                    .child(list)
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(30.0))
+                            .flex_shrink_0()
+                            .child("Footer")
+                            .child(
+                                canvas(move |b, _, _| footer_b.set(b), |_, (), _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            ),
+                    )
+                    .child(
+                        canvas(move |b, _, _| card_b.set(b), |_, (), _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    );
+
+                div()
+                    .size_full()
+                    .pt(px(20.0))
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .child(card)
+            }
+        }
+
+        let handle = VirtualScrollHandle::new();
+        let card_bounds = Rc::new(Cell::new(Bounds::default()));
+        let footer_bounds = Rc::new(Cell::new(Bounds::default()));
+
+        // 1. Overflowing list (40 items * 32px + gaps >> 200px cap):
+        //    card must be EXACTLY header (40) + max_h (200) + footer (30) = 270px with ZERO
+        //    phantom space beneath the footer, and the list must still scroll across all 40 items!
+        let win = cx.open_window(size(px(800.0), px(720.0)), {
+            let handle = handle.clone();
+            let card_bounds = Rc::clone(&card_bounds);
+            let footer_bounds = Rc::clone(&footer_bounds);
+            move |_, _| CardHarness {
+                item_count: 40,
+                handle,
+                card_bounds,
+                footer_bounds,
+            }
+        });
+        cx.run_until_parked();
+        let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx));
+
+        let card_h = f32::from(card_bounds.get().size.height);
+        let card_bottom = f32::from(card_bounds.get().bottom());
+        let footer_bottom = f32::from(footer_bounds.get().bottom());
+        let list_h = f32::from(handle.bounds().size.height);
+        assert!(
+            (list_h - 200.0).abs() < 1.5,
+            "overflowing VirtualList must clamp to max_h=200px, got {list_h}"
+        );
+        assert!(
+            (card_h - 270.0).abs() < 1.5,
+            "outer flex_col card must hug header+clamped_list+footer=270px without phantom height, got {card_h}"
+        );
+        assert!(
+            (card_bottom - footer_bottom).abs() < 1.5,
+            "footer must sit flush against card bottom (no empty dark space below footer): card_bottom={card_bottom}, footer_bottom={footer_bottom}"
+        );
+        assert!(
+            f32::from(handle.max_offset().y) > 900.0,
+            "clamped VirtualList must still expose full scrollable content range, got max_offset={:?}",
+            handle.max_offset()
+        );
+
+        // 2. Small list (2 items = 66px content + 12px py + 2px border = 80px < 200px cap):
+        //    card must shrink-wrap tightly to 40 + 80 + 30 = 150px.
+        let _ = win.update(cx, |h, _, cx| {
+            h.item_count = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx));
+
+        let small_list_h = f32::from(handle.bounds().size.height);
+        let small_card_h = f32::from(card_bounds.get().size.height);
+        assert!(
+            (small_list_h - 80.0).abs() < 1.5,
+            "small VirtualList must hug its 2 items + padding/border (~80px), got {small_list_h}"
+        );
+        assert!(
+            (small_card_h - 150.0).abs() < 1.5,
+            "card with 2 items must hug tightly (~150px), got {small_card_h}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn dynamic_list_infer_with_max_h_hugs_small_and_clamps_large_inside_flex_col_card(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::canvas;
+        use std::cell::Cell;
+
+        struct DynamicCardHarness {
+            item_count: usize,
+            state: ListState,
+            card_bounds: Rc<Cell<Bounds<Pixels>>>,
+            footer_bounds: Rc<Cell<Bounds<Pixels>>>,
+        }
+
+        impl Render for DynamicCardHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let card_b = Rc::clone(&self.card_bounds);
+                let footer_b = Rc::clone(&self.footer_bounds);
+
+                let list = DynamicList::new("infer-card-dlist", self.item_count, |ix, _, _| {
+                    div().id(ix).w_full().h(px(30.0)).child(format!("Row {ix}"))
+                })
+                .with_state(self.state.clone())
+                .sizing_behavior(ListSizingBehavior::Infer)
+                .estimated_item_height(px(30.0))
+                .w_full()
+                .min_h(px(0.0))
+                .max_h(px(180.0))
+                .py(px(6.0));
+
+                let card = div()
+                    .id("infer-dlist-card")
+                    .relative()
+                    .w(px(400.0))
+                    .flex()
+                    .flex_col()
+                    .child(div().w_full().h(px(40.0)).flex_shrink_0().child("Header"))
+                    .child(list)
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(30.0))
+                            .flex_shrink_0()
+                            .child("Footer")
+                            .child(
+                                canvas(move |b, _, _| footer_b.set(b), |_, (), _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            ),
+                    )
+                    .child(
+                        canvas(move |b, _, _| card_b.set(b), |_, (), _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    );
+
+                div()
+                    .size_full()
+                    .pt(px(20.0))
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .child(card)
+            }
+        }
+
+        let state =
+            ListState::new(30, ListAlignment::Top, px(120.0)).with_uniform_item_height(px(30.0));
+        let card_bounds = Rc::new(Cell::new(Bounds::default()));
+        let footer_bounds = Rc::new(Cell::new(Bounds::default()));
+
+        // 1. Overflowing DynamicList (30 items * 30px = 900px >> 180px cap):
+        //    card must be EXACTLY header (40) + max_h (180) + footer (30) = 250px with ZERO
+        //    phantom dark space below the footer.
+        let win = cx.open_window(size(px(800.0), px(720.0)), {
+            let state = state.clone();
+            let card_bounds = Rc::clone(&card_bounds);
+            let footer_bounds = Rc::clone(&footer_bounds);
+            move |_, _| DynamicCardHarness {
+                item_count: 30,
+                state,
+                card_bounds,
+                footer_bounds,
+            }
+        });
+        cx.run_until_parked();
+        let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx));
+
+        let card_h = f32::from(card_bounds.get().size.height);
+        let card_bottom = f32::from(card_bounds.get().bottom());
+        let footer_bottom = f32::from(footer_bounds.get().bottom());
+        assert!(
+            (card_h - 250.0).abs() < 2.0,
+            "outer flex_col card with DynamicList(Infer) must hug header+max_h+footer=250px without phantom height, got {card_h}"
+        );
+        assert!(
+            (card_bottom - footer_bottom).abs() < 2.0,
+            "footer must sit flush against card bottom: card_bottom={card_bottom}, footer_bottom={footer_bottom}"
+        );
+        assert!(
+            f32::from(state.max_offset_for_scrollbar().y) > 0.0,
+            "clamped DynamicList must be scrollable, got {:?}",
+            state.max_offset_for_scrollbar()
+        );
+        state.scroll_to(ListOffset {
+            item_ix: 20,
+            offset_in_item: px(0.0),
+        });
+        let _ = win.update(cx, |_, _, cx| cx.notify());
+        cx.run_until_parked();
+        let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            state.logical_scroll_top().item_ix,
+            20,
+            "clamped DynamicList must scroll down cleanly to item 20, got {:?}",
+            state.logical_scroll_top()
+        );
+
+        // 2. Small DynamicList (2 items * 30px + 12px py = 72px < 180px cap):
+        //    card must shrink-wrap tightly to 40 + 72 + 30 = 142px.
+        let _ = win.update(cx, |h, _, cx| {
+            h.item_count = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let _ = cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx));
+
+        let small_card_h = f32::from(card_bounds.get().size.height);
+        assert!(
+            (small_card_h - 142.0).abs() < 2.0,
+            "card with 2 DynamicList items must hug tightly (~142px), got {small_card_h}"
         );
     }
 }

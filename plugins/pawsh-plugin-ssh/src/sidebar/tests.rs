@@ -383,6 +383,20 @@ fn sidebar_popover_geometry_tracks_compact_quake_and_ui_scale() {
         gpui_kit::size(px(1200.0), px(800.0)),
     );
     assert!(g_scaled.list_max_h.0 * BASE_UI_REM_PX < 300.0);
+    assert!(g_scaled.max_height_design <= 320.0);
+
+    // 5. Swapped chrome (titlebar at bottom, status bar at top): anchors below status bar + header.
+    let swapped_chrome = ChromeLayoutState {
+        swap_bars: true,
+        ..ChromeLayoutState::default()
+    };
+    let g_swapped = eval(
+        &comfy,
+        swapped_chrome,
+        gpui_kit::size(px(1200.0), px(800.0)),
+    );
+    let expected_swapped_top = swapped_chrome.status_bar_height() + 40.0 + 2.0;
+    assert!((g_swapped.top.0 * BASE_UI_REM_PX - expected_swapped_top).abs() < 0.01);
     assert!(f32::from(g_scaled.left) >= 8.0);
 }
 

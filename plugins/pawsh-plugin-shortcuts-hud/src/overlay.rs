@@ -103,9 +103,10 @@ pub fn render_shortcuts_hud_overlay(
         64.0,
     );
     let two_columns = metrics.scale.to_design(f32::from(card_w)) >= 620.0 && groups.len() > 1;
-    let header_and_footer_design = if is_pinned { 152.0 } else { 98.0 };
+    // Actual non-body chrome height: header (~58 design px) + optional pinned search bar (~54 design px).
+    let header_chrome_design = if is_pinned { 112.0 } else { 58.0 };
     let body_max_h =
-        px((f32::from(card_max_h) - metrics.scale.to_px_f32(header_and_footer_design)).max(120.0));
+        px((f32::from(card_max_h) - metrics.scale.to_px_f32(header_chrome_design)).max(60.0));
 
     // Header row
     let mut header_left = div()

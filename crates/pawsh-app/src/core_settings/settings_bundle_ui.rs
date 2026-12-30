@@ -242,24 +242,17 @@ pub fn render_settings_import_preview_modal(
     let i18n = props.i18n;
     let motion = props.motion;
     let preview = props.preview;
-    let scale = props.viewport_metrics.scale;
 
-    let modal_w = if props.viewport_metrics.has_valid_width() {
-        let vw = props.viewport_metrics.viewport_width_px();
-        (vw - 48.0)
-            .clamp(scale.to_px_f32(420.0), scale.to_px_f32(620.0))
-            .min((vw - 20.0).max(300.0))
-    } else {
-        scale.to_px_f32(580.0)
-    };
-    let modal_max_h = if props.viewport_metrics.has_valid_height() {
-        let vh = props.viewport_metrics.viewport_height_px();
-        (vh - 56.0)
-            .clamp(scale.to_px_f32(320.0), scale.to_px_f32(600.0))
-            .min((vh - 20.0).max(220.0))
-    } else {
-        scale.to_px_f32(540.0)
-    };
+    let modal_w = f32::from(
+        props
+            .viewport_metrics
+            .clamp_width_px(580.0, 280.0, 620.0, 40.0),
+    );
+    let modal_max_h = f32::from(
+        props
+            .viewport_metrics
+            .clamp_height_px(540.0, 200.0, 600.0, 0.0, 40.0),
+    );
 
     let title = i18n.msg_shared(AppSettingsKey::AboutSettingsBundleImportModalTitle);
     let meta_text = i18n.fmt_shared(AppSettingsKey::about_settings_bundle_import_modal_meta(
@@ -698,6 +691,7 @@ pub fn render_settings_import_preview_modal(
         .id("pawsh-settings-import-preview-scrim")
         .absolute()
         .inset_0()
+        .p(ui_rem(20.0))
         .bg(theme.modal_scrim)
         .flex()
         .items_center()
@@ -732,17 +726,14 @@ pub fn render_settings_reset_confirm_modal(
     let comp = &theme.components;
     let i18n = props.i18n;
     let motion = props.motion;
-    let scale = props.viewport_metrics.scale;
     let (_, danger_fg, _) = comp.tone_colors(Tone::Danger);
 
-    let modal_w = if props.viewport_metrics.has_valid_width() {
-        let vw = props.viewport_metrics.viewport_width_px();
-        (vw - 48.0)
-            .clamp(scale.to_px_f32(340.0), scale.to_px_f32(460.0))
-            .min((vw - 20.0).max(280.0))
-    } else {
-        scale.to_px_f32(440.0)
-    };
+    let modal_w = props
+        .viewport_metrics
+        .clamp_width_px(440.0, 260.0, 460.0, 40.0);
+    let modal_max_h = props
+        .viewport_metrics
+        .clamp_height_px(420.0, 180.0, 480.0, 0.0, 40.0);
 
     let title = i18n.msg_shared(AppSettingsKey::AboutSettingsBundleResetModalTitle);
     let body = i18n.msg_shared(AppSettingsKey::AboutSettingsBundleResetModalBody);
@@ -759,7 +750,8 @@ pub fn render_settings_reset_confirm_modal(
         .role(gpui_kit::Role::Dialog)
         .aria_label(title.clone())
         .relative()
-        .w(px(modal_w))
+        .w(modal_w)
+        .max_h(modal_max_h)
         .rounded(ui_rem(comp.radius_lg))
         .when(!comp.acrylic_blur, |d| d.bg(theme.modal_bg))
         .border_1()
@@ -784,7 +776,11 @@ pub fn render_settings_reset_confirm_modal(
         )
         .child(
             div()
+                .id("pawsh-settings-reset-confirm-body")
                 .w_full()
+                .flex_1()
+                .min_h(ui_rem(0.0))
+                .overflow_y_scroll()
                 .p(ui_rem(16.0))
                 .flex()
                 .flex_col()
@@ -827,12 +823,14 @@ pub fn render_settings_reset_confirm_modal(
                         .whitespace_nowrap()
                         .truncate()
                         .child(props.config_path.display().to_string()),
-                ),
+                )
+                .smooth_scroll(),
         )
         .child(Divider::horizontal(comp))
         .child(
             div()
                 .w_full()
+                .flex_shrink_0()
                 .px(ui_rem(16.0))
                 .py(ui_rem(11.0))
                 .flex()
@@ -874,6 +872,7 @@ pub fn render_settings_reset_confirm_modal(
         .id("pawsh-settings-reset-confirm-scrim")
         .absolute()
         .inset_0()
+        .p(ui_rem(20.0))
         .bg(theme.modal_scrim)
         .flex()
         .items_center()

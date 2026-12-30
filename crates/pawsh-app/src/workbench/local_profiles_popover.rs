@@ -23,7 +23,7 @@ use pawsh_config::{
     RecentWorkspacesState, WorkspaceFolderEntry, normalize_workspace_folder_path,
     workspace_folder_comparison_key,
 };
-use pawsh_motion::{PopoverEdge, PresencePhase, lerp_hsla, with_hover_motion};
+use pawsh_motion::{PopoverEdge, PresencePhase, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_plugin_api::{CommandId, HostAction, LaunchConfigService};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
 use pawsh_ui::icons::{ICON_INLINE, ICON_SM, IconName, render_icon};
@@ -104,7 +104,7 @@ pub fn render_local_profiles_popover(
     let popover_max_h_design = if metrics.has_valid_height() {
         let avail_px =
             (metrics.viewport_height_px() - metrics.scale.to_px_f32(tb_h) - 20.0).max(0.0);
-        metrics.scale.to_design(avail_px).max(200.0)
+        metrics.scale.to_design(avail_px).max(100.0)
     } else {
         560.0
     };
@@ -1237,7 +1237,29 @@ pub fn render_local_profiles_popover(
         },
     );
 
-    let mut popover = Popover::new("local-profiles-popover", comp)
+    let mut scroll_body = div()
+        .id("local-profiles-popover-body")
+        .w_full()
+        .flex_1()
+        .min_h(ui_rem(0.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(comp.metrics.popover_gap))
+        .child(working_dir_section)
+        .child(Divider::horizontal(comp))
+        .child(list)
+        .child(Divider::horizontal(comp))
+        .child(workspaces_header)
+        .child(workspaces_list);
+
+    if let Some(ref launch_configs) = launch_configs_opt {
+        scroll_body = scroll_body.child(Divider::horizontal(comp)).child(
+            render_popover_launch_configs_section(launch_configs, exiting, view, sink),
+        );
+    }
+
+    let popover = Popover::new("local-profiles-popover", comp)
         .edge(if bar_bottom {
             PopoverEdge::Bottom
         } else {
@@ -1249,28 +1271,7 @@ pub fn render_local_profiles_popover(
         .presence(phase, progress)
         .motion(motion)
         .child(header)
-        .child(working_dir_section)
-        .child(Divider::horizontal(comp))
-        // Wrap `ListSizingBehavior::Infer` + `max_h(...)` VirtualLists in non-scrolling flex
-        // items so Taffy never inflates phantom blank height inside the Popover column.
-        .child(div().w_full().min_w(ui_rem(0.0)).child(list))
-        .child(Divider::horizontal(comp))
-        .child(workspaces_header)
-        .child(div().w_full().min_w(ui_rem(0.0)).child(workspaces_list));
-
-    if let Some(ref launch_configs) = launch_configs_opt {
-        popover =
-            popover
-                .child(Divider::horizontal(comp))
-                .child(render_popover_launch_configs_section(
-                    launch_configs,
-                    exiting,
-                    view,
-                    sink,
-                ));
-    }
-
-    let popover = popover
+        .child(scroll_body.smooth_scroll())
         .child(Divider::horizontal(comp))
         .child(new_win_row)
         .child(manage_row);

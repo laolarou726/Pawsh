@@ -321,15 +321,17 @@ pub fn render_replay_overlay(
             .child(stage)
             .child(recent_panel)
     } else {
-        div()
+        let mut row = div()
             .w_full()
             .flex_1()
-            .min_h(px(280.0))
+            .min_h(px(0.0))
             .flex()
             .flex_row()
-            .gap(px(12.0))
-            .child(recent_panel)
-            .child(stage)
+            .gap(px(12.0));
+        if snap.has_recording {
+            row = row.min_h(px(280.0));
+        }
+        row.child(recent_panel).child(stage)
     };
 
     Modal::new("recorder-replay-modal", ct)

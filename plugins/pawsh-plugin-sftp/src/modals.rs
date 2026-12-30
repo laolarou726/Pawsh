@@ -1459,6 +1459,7 @@ pub fn render_delete_confirm_modal(
     let mut modal = Modal::new(format!("sftp-{slug}-delete-modal"), ct)
         .width(440.0)
         .max_height(500.0)
+        .scrollable(true)
         .title(title)
         .icon(IconName::AlertTriangle)
         .close_icon(IconName::Close)
