@@ -8,6 +8,21 @@
 
 ## [Unreleased]
 
+## [2.1.3] - 2026-12-30
+
+### 亮点
+
+面向 Pawsh 2.1 的 macOS 与分屏交互精修补丁版本：支持**直接拖拽当前活动标签页进入会话区分屏**，自动实时显露底层最近使用/相邻标签页作为落点并具备首帧布局投影与分隔线防误撕出保护；修复 **macOS 自定义标题栏下拖拽标签页误触发整个窗口移动**的问题，同时完整保留空白拖曳区与系统窗口平铺能力；并根治 **macOS `.app` 应用包中无法发现本地 Docker / Podman / nerdctl / Kubernetes CLI 与上下文环境变量**的问题，通过受控登录 Shell 探测与白名单环境变量注入覆盖容器发现、生命周期操作、详情检查、实时监控、端口转发与 PTY 会话全链路。
+
+### 新增
+
+- **拖拽当前活动标签页实时显露底层标签分屏（`pawsh-app`、`pawsh.tabs`、`pawsh.split_panes`）**：通过 `CoreState::last_active_tab` 与 `set_active_tab` 追踪最近使用的非插件视图标签页，新增 `pick_split_fallback_tab`、首帧窗格矩形投影（`pane_slots_union_rect`、`project_layout_pane_slots`）以及 `ActiveTabDragSession::stashed_active_tab` 暂存状态；将当前活动会话标签页拖入会话区时，立即实时显露最近活动（或最近邻非插件视图）标签页作为分屏目标，在显露工作区的分屏分隔线附近拖拽时抑制误触发新窗口撕出，松手零重启 PTY/SSH 完成分屏停靠，并在取消拖拽、拖回标题栏、跨窗口转移或停靠失败时完整恢复原活动标签与最大化窗格（`zoomed_pane`）状态。
+
+### 修复
+
+- **macOS 标题栏拖拽标签页误触发窗口移动修复（`pawsh-ui`、`pawsh-app`）**：在 Pawsh 自定义标题栏窗口配置中启用 `app_owns_titlebar_drag: true`，阻止 AppKit 将覆盖标签栏的原生顶部标题带抢占为系统窗口拖曳区（同时保持 `is_movable: true` 以确保空白区拖动与系统“窗口”菜单平铺正常）；在 `handle_titlebar_drag_mouse_down` 中增加 `window.default_prevented()` 守卫；并阻断核心标题栏新建标签按钮容器的左键事件冒泡。
+- **macOS `.app` 应用包本地容器 CLI 探测与登录 Shell 环境补全修复（`pawsh.containers`）**：新增 `cli_env` 模块，在经由 `launchd` 启动（最小 GUI `PATH` 或未设置 `SHLVL`）时执行一次有界登录 Shell 环境探测，仅保留 Docker、Podman、nerdctl、Colima/Lima、Kubernetes、云认证插件、XDG、SSH Agent、代理与 TLS 等白名单环境变量；按优先级合并去重 `/etc/paths`、`/etc/paths.d/*` 及 macOS/Linux 常见容器与包管理器安装路径（Homebrew、OrbStack、Docker Desktop、Rancher Desktop、Podman、Nix、Snap 等）并校验可执行权限位；且在不污染进程全局环境的前提下，将补全后的 `PATH` 与白名单变量注入所有本地容器发现、生命周期操作、Inspect 检查、实时 Stats、托管 `kubectl port-forward` 及容器 PTY 子进程。
+
 ## [2.1.2] - 2026-12-30
 
 ### 亮点

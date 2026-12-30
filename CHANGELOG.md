@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.3] - 2026-12-30
+
+### Highlights
+
+A focused macOS and split-pane ergonomics patch release for Pawsh 2.1: enables **dragging the currently active tab into a split pane** by live-revealing the underlying MRU/neighbor fallback tab with Frame-0 layout projection and divider tear-off suppression; fixes **macOS custom titlebar tab drags accidentally moving the window** by letting Pawsh own titlebar drag initiation while keeping empty spacer drags and Window-menu tiling intact; and fixes **local Docker / Podman / nerdctl / Kubernetes CLI detection in the macOS `.app` bundle** via bounded login-shell `PATH` and allowlisted environment hydration across all container discovery, lifecycle, inspect, stats, port-forward, and PTY paths.
+
+### Added
+
+- **Active-Tab Drag-to-Split Live Fallback Reveal (`pawsh-app`, `pawsh.tabs`, `pawsh.split_panes`)**: Added `CoreState::last_active_tab` MRU tracking via `set_active_tab`, `pick_split_fallback_tab`, Frame-0 layout slot projection (`pane_slots_union_rect`, `project_layout_pane_slots`), and temporary `stashed_active_tab` state in `ActiveTabDragSession`; dragging the currently active session tab into the workspace pane area now live-reveals the most recently active (or nearest non-plugin-view neighbor) tab as the split-drop target, suppresses spurious tear-off while dragging across pane dividers inside the revealed workspace, docks without restarting live PTY/SSH sessions on drop, and cleanly restores the original active tab and `zoomed_pane` on cancel, titlebar return, cross-window transfer, or failed dock.
+
+### Fixed
+
+- **macOS Titlebar Tab Drag vs. Window Move Interference (`pawsh-ui`, `pawsh-app`)**: Set `app_owns_titlebar_drag: true` on custom-titlebar Pawsh windows so AppKit no longer claims the native top titlebar band overlapping tabs as a system window-move region (while keeping `is_movable: true` for explicit spacer drags and Window-menu tiling); guarded `handle_titlebar_drag_mouse_down` when `window.default_prevented()` is set; and stopped left-click propagation on the Core titlebar new-tab button container.
+- **macOS `.app` Bundle Local Container CLI Discovery & Environment Hydration (`pawsh.containers`)**: Added `cli_env` to perform a one-shot bounded login-shell probe (filtered to an explicit allowlist of Docker, Podman, nerdctl, Colima/Lima, Kubernetes, cloud exec-auth, XDG, SSH agent, proxy, and TLS variables) when launched outside an interactive shell via `launchd`; merged `/etc/paths`, `/etc/paths.d/*`, and well-known macOS/Linux runtime install directories (Homebrew, OrbStack, Docker Desktop, Rancher Desktop, Podman, Nix, Snap, etc.) with executable-bit validation and deduplication; and injected the hydrated `PATH` and allowlisted variables into all local container discovery, lifecycle action, inspect, live stats, `kubectl port-forward`, and PTY transport subprocesses without mutating process-global environment variables.
+
 ## [2.1.2] - 2026-12-30
 
 ### Highlights
