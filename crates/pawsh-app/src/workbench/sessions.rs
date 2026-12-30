@@ -93,6 +93,11 @@ impl PawshWorkbench {
         let search_available = self.is_search_plugin_active();
         let custom_sb_active = self.services.ui_extensions.has_pane_scrollbar();
         let custom_sb_inset = self.services.ui_extensions.pane_scrollbar_inset_px();
+        let custom_sb_visual_width = if custom_sb_active {
+            self.services.ui_extensions.pane_scrollbar_visual_width_px()
+        } else {
+            0.0
+        };
         let has_pane_overlays = self.services.ui_extensions.has_pane_overlays();
         let is_local = target.is_local();
 
@@ -135,8 +140,13 @@ impl PawshWorkbench {
             pane.set_on_a11y_event(a11y_active_hint, on_a11y_event);
             pane.set_search_overlay_store(Some(search_store), cx);
             pane.set_search_available(search_available, cx);
-            if custom_sb_active || custom_sb_inset > 0.0 {
-                pane.set_custom_scrollbar(custom_sb_active, custom_sb_inset, cx);
+            if custom_sb_active || custom_sb_inset > 0.0 || custom_sb_visual_width > 0.0 {
+                pane.set_custom_scrollbar_metrics(
+                    custom_sb_active,
+                    custom_sb_inset,
+                    custom_sb_visual_width,
+                    cx,
+                );
             }
             if highlighter.is_some() {
                 pane.set_highlighter(highlighter, cx);
@@ -423,6 +433,11 @@ impl PawshWorkbench {
         let search_available = self.is_search_plugin_active();
         let custom_sb_active = self.services.ui_extensions.has_pane_scrollbar();
         let custom_sb_inset = self.services.ui_extensions.pane_scrollbar_inset_px();
+        let custom_sb_visual_width = if custom_sb_active {
+            self.services.ui_extensions.pane_scrollbar_visual_width_px()
+        } else {
+            0.0
+        };
         let has_pane_overlays = self.services.ui_extensions.has_pane_overlays();
         let is_local = bundle.meta.target.is_local();
         let initial_size = bundle.meta.size;
@@ -465,8 +480,13 @@ impl PawshWorkbench {
             pane.set_on_a11y_event(a11y_active_hint, on_a11y_event);
             pane.set_search_overlay_store(Some(search_store), cx);
             pane.set_search_available(search_available, cx);
-            if custom_sb_active || custom_sb_inset > 0.0 {
-                pane.set_custom_scrollbar(custom_sb_active, custom_sb_inset, cx);
+            if custom_sb_active || custom_sb_inset > 0.0 || custom_sb_visual_width > 0.0 {
+                pane.set_custom_scrollbar_metrics(
+                    custom_sb_active,
+                    custom_sb_inset,
+                    custom_sb_visual_width,
+                    cx,
+                );
             }
             if highlighter.is_some() {
                 pane.set_highlighter(highlighter, cx);
@@ -1956,11 +1976,16 @@ impl PawshWorkbench {
     pub(super) fn sync_all_pane_scrollbars(&mut self, cx: &mut Context<Self>) {
         let active = self.services.ui_extensions.has_pane_scrollbar();
         let inset = self.services.ui_extensions.pane_scrollbar_inset_px();
+        let visual_width = if active {
+            self.services.ui_extensions.pane_scrollbar_visual_width_px()
+        } else {
+            0.0
+        };
         let has_overlays = self.services.ui_extensions.has_pane_overlays();
         let search_available = self.is_search_plugin_active();
         for pane in self.sessions.pane_views.values() {
             pane.update(cx, |p, cx| {
-                p.set_custom_scrollbar(active, inset, cx);
+                p.set_custom_scrollbar_metrics(active, inset, visual_width, cx);
                 p.set_command_blocks_overlay_active(has_overlays);
                 p.set_search_available(search_available, cx);
             });

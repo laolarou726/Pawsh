@@ -6,7 +6,7 @@
 //! events, and produces zero idle redraw wakeups once the brief pulse completes.
 
 use gpui_kit::{
-    AnyElement, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Styled, div,
+    AnyElement, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
 };
 use pawsh_core::{PaneId, RgbColor, contrast_ratio};
 use pawsh_motion::{MotionPolicy, ease_out_cubic};
@@ -333,11 +333,29 @@ pub fn resolve_visual_bell_style(theme: &ResolvedTheme, frame: VisualBellFrame) 
 /// Uses [`ui_rem`] for border thickness so scaling stays crisp across `0.75x..=2.0x` UI scales
 /// and `Comfortable` / `Compact` density modes without resizing the terminal canvas.
 pub fn render_visual_bell_overlay(pane_id: PaneId, style: VisualBellStyle) -> AnyElement {
+    render_visual_bell_overlay_with_right_inset(pane_id, style, 0.0)
+}
+
+/// Renders the zero-reflow visual bell perimeter overlay inset by `right_inset_px` from the
+/// right edge so an active minimap/custom scrollbar rail never covers the right perimeter strip.
+pub fn render_visual_bell_overlay_with_right_inset(
+    pane_id: PaneId,
+    style: VisualBellStyle,
+    right_inset_px: f32,
+) -> AnyElement {
     let bw = ui_rem(style.border_width_design_px);
+    let right_inset = if right_inset_px.is_finite() {
+        right_inset_px.max(0.0)
+    } else {
+        0.0
+    };
     let mut layer = div()
         .id(ElementId::from(("terminal-visual-bell", pane_id.as_u64())))
         .absolute()
-        .inset_0()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .right(px(right_inset))
         .overflow_hidden();
 
     if let Some(wash) = style.wash_color {

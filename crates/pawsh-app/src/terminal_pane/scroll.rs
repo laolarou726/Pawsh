@@ -86,12 +86,39 @@ impl TerminalPaneView {
     /// Configures whether a plugin scrollbar/minimap replaces Core's standard overlay scrollbar,
     /// along with any right-edge column-wrap inset in logical pixels.
     pub fn set_custom_scrollbar(&mut self, active: bool, inset_px: f32, cx: &mut Context<Self>) {
-        let clamped_inset = inset_px.max(0.0);
+        let visual_width_px = if active { inset_px } else { 0.0 };
+        self.set_custom_scrollbar_metrics(active, inset_px, visual_width_px, cx);
+    }
+
+    /// Configures whether a plugin scrollbar/minimap replaces Core's standard overlay scrollbar,
+    /// distinguishing between column-wrap reservation (`inset_px`, zero in translucent overlay
+    /// minimap mode) and the rail's visual width (`visual_width_px`, used by in-pane edge
+    /// overlays, visual bell, drag borders, and Vi/Hints status bars so they never collide with
+    /// the minimap).
+    pub fn set_custom_scrollbar_metrics(
+        &mut self,
+        active: bool,
+        inset_px: f32,
+        visual_width_px: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped_inset = if inset_px.is_finite() {
+            inset_px.max(0.0)
+        } else {
+            0.0
+        };
+        let clamped_visual = if active && visual_width_px.is_finite() {
+            visual_width_px.max(clamped_inset)
+        } else {
+            0.0
+        };
         if self.custom_scrollbar_active != active
             || (self.custom_scrollbar_inset_px - clamped_inset).abs() > 0.05
+            || (self.custom_scrollbar_visual_width_px - clamped_visual).abs() > 0.05
         {
             self.custom_scrollbar_active = active;
             self.custom_scrollbar_inset_px = clamped_inset;
+            self.custom_scrollbar_visual_width_px = clamped_visual;
             self.last_minimap_sig = snapshot_minimap_signature(&self.snapshot);
             self.last_overlay_scroll_pos = self.scroll_pos_lines();
             if active {
@@ -106,6 +133,23 @@ impl TerminalPaneView {
                 }
             }
             cx.notify();
+        }
+    }
+
+    /// Effective right-edge visual clearance (in logical pixels) reserved for an active custom
+    /// scrollbar/minimap rail, clamped safely against current pane bounds.
+    #[inline]
+    #[must_use]
+    pub(crate) fn minimap_right_inset_px(&self) -> f32 {
+        if !self.custom_scrollbar_active {
+            return 0.0;
+        }
+        let raw = self.custom_scrollbar_visual_width_px.max(0.0);
+        let pane_w = f32::from(self.bounds_cell.get().size.width);
+        if pane_w.is_finite() && pane_w > 24.0 {
+            raw.min((pane_w - 24.0).max(0.0))
+        } else {
+            raw
         }
     }
 

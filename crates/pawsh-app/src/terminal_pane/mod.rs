@@ -212,6 +212,7 @@ pub struct TerminalPaneView {
     search_available: bool,
     custom_scrollbar_active: bool,
     custom_scrollbar_inset_px: f32,
+    custom_scrollbar_visual_width_px: f32,
     is_local: bool,
     is_file_drag_over: bool,
     drag_clear_task: Option<Task<()>>,
@@ -363,6 +364,7 @@ impl TerminalPaneView {
             search_available: true,
             custom_scrollbar_active: false,
             custom_scrollbar_inset_px: 0.0,
+            custom_scrollbar_visual_width_px: 0.0,
             is_local: true,
             is_file_drag_over: false,
             drag_clear_task: None,
@@ -2559,54 +2561,66 @@ impl Render for TerminalPaneView {
         }
 
         // Non-layout visual bell perimeter highlight (0 elements / 0 timers when idle).
+        let minimap_right_inset = self.minimap_right_inset_px();
         if self.terminal_settings.visual_bell
             && self.is_visible
             && let Some(frame) = self.visual_bell.frame_at(cx.background_executor().now())
         {
             let style = visual_bell::resolve_visual_bell_style(&self.theme, frame);
-            root = root.child(visual_bell::render_visual_bell_overlay(self.pane_id, style));
+            root = root.child(visual_bell::render_visual_bell_overlay_with_right_inset(
+                self.pane_id,
+                style,
+                minimap_right_inset,
+            ));
         }
 
         // Non-layout 2px perimeter drop highlight overlay (avoids shrinking canvas & triggering SIGWINCH).
         if self.is_file_drag_over {
             let bw = px(2.0);
-            root = root
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(bw)
-                        .bg(drag_border_color),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(bw)
-                        .bg(drag_border_color),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(bw)
-                        .bottom(bw)
-                        .left_0()
-                        .w(bw)
-                        .bg(drag_border_color),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(bw)
-                        .bottom(bw)
-                        .right_0()
-                        .w(bw)
-                        .bg(drag_border_color),
-                );
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .right(px(minimap_right_inset))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(bw)
+                            .bg(drag_border_color),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(bw)
+                            .bg(drag_border_color),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(bw)
+                            .bottom(bw)
+                            .left_0()
+                            .w(bw)
+                            .bg(drag_border_color),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(bw)
+                            .bottom(bw)
+                            .right_0()
+                            .w(bw)
+                            .bg(drag_border_color),
+                    ),
+            );
         }
 
         root

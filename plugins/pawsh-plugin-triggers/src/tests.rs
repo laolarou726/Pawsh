@@ -488,6 +488,27 @@ fn all_five_core_trigger_actions_and_loop_guardrails_work_end_to_end() {
     assert_eq!(shared.active_badge_for(sid, 7_000).unwrap().label, "PANIC");
     assert!(shared.active_badge_for(sid, 12_000).is_none());
 
+    // Manual dismiss clears ONLY the targeted session's active badge immediately.
+    let sid_other = SessionId::new();
+    let other_target = SessionTarget::local_default();
+    shared.register_session(sid_other, &other_target);
+    let _ = shared.evaluate_line_event(&TerminalLineEvent::new_bounded(
+        sid_other,
+        None,
+        1,
+        "thread panicked: PANIC!",
+        None,
+        6_500,
+    ));
+    assert!(shared.active_badge_for(sid, 7_000).is_some());
+    assert!(shared.active_badge_for(sid_other, 7_000).is_some());
+    let _ = ui.process_message(TriggersMessage::DismissBadge(sid));
+    assert!(shared.active_badge_for(sid, 7_000).is_none());
+    assert!(
+        shared.active_badge_for(sid_other, 7_000).is_some(),
+        "dismissing one session's highlight badge must not affect sibling sessions"
+    );
+
     let env_actions = shared.evaluate_line_event(&TerminalLineEvent::new_bounded(
         sid,
         None,

@@ -322,6 +322,7 @@ pub fn render_scp_overlay(
         elements.push(render_toast_stack_container(
             ctx.pane_id.as_u64(),
             pane_metrics,
+            ctx.scrollbar_inset_px,
             true,
             items,
         ));
@@ -479,6 +480,7 @@ pub fn render_scp_overlay_with_motion(
         elements.push(render_toast_stack_container(
             ctx.pane_id.as_u64(),
             pane_metrics,
+            ctx.scrollbar_inset_px,
             any_interactive,
             children,
         ));
@@ -618,11 +620,17 @@ fn render_drop_zone_view(
 fn render_toast_stack_container(
     pane_id_u64: u64,
     pane_metrics: ViewportScaleMetrics,
+    scrollbar_inset_px: f32,
     interactive: bool,
     items: Vec<AnyElement>,
 ) -> AnyElement {
+    let extra_right = if scrollbar_inset_px.is_finite() {
+        scrollbar_inset_px.max(0.0)
+    } else {
+        0.0
+    };
     let stack_width = if pane_metrics.viewport_width_px() > 40.0 {
-        pane_metrics.clamp_width_px(320.0, 160.0, 320.0, 28.0)
+        pane_metrics.clamp_width_px(320.0, 160.0, 320.0, 28.0 + extra_right)
     } else {
         pane_metrics.scale.to_px(310.0)
     };
@@ -634,7 +642,7 @@ fn render_toast_stack_container(
     let mut stack = div()
         .id(("scp-toast-stack", pane_id_u64))
         .absolute()
-        .right(px(16.0))
+        .right(px(16.0 + extra_right))
         .bottom(px(36.0))
         .w(stack_width)
         .max_h(max_stack_h)

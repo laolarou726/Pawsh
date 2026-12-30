@@ -2891,3 +2891,64 @@ fn pane_vi_mode_full_scrollback_navigation_search_highlights_and_multi_screen_ya
     worker.close();
     drop(rt);
 }
+
+#[gpui_kit::test]
+fn custom_scrollbar_metrics_distinguish_column_inset_and_overlay_visual_width(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let theme = Arc::new(ResolvedTheme::resolve(
+        &pawsh_core::ThemePalette::core_default(),
+        &pawsh_core::SurfaceStyle::core_opaque(),
+    ));
+    let settings = TerminalSettings::default();
+    let motion = MotionPolicy::instant();
+    let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+
+    let pane_window = cx.open_window(gpui_kit::size(px(800.0), px(480.0)), |_, cx| {
+        TerminalPaneView::new(
+            PaneId::new(),
+            SessionId::new(),
+            TerminalSize::new(80, 24),
+            Arc::clone(&theme),
+            settings.clone(),
+            true,
+            motion,
+            true,
+            true,
+            sink,
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    pane_window
+        .update(cx, |pane, _window, cx| {
+            // Standard scrollbar mode -> zero right inset.
+            assert_eq!(pane.minimap_right_inset_px(), 0.0);
+
+            // Reserve-space minimap mode -> both column inset and visual width match 72px.
+            pane.set_custom_scrollbar_metrics(true, 72.0, 72.0, cx);
+            assert!((pane.custom_scrollbar_inset_px - 72.0).abs() < 0.01);
+            assert!((pane.minimap_right_inset_px() - 72.0).abs() < 0.01);
+
+            // Translucent overlay minimap mode (`reserve_space = false`):
+            // column inset drops to 0px while edge overlays still clear the 88px visual rail!
+            pane.set_custom_scrollbar_metrics(true, 0.0, 88.0, cx);
+            assert_eq!(pane.custom_scrollbar_inset_px, 0.0);
+            assert!((pane.minimap_right_inset_px() - 88.0).abs() < 0.01);
+
+            // Ultra-narrow pane bounds clamp the edge inset safely without collapsing below 24px.
+            pane.bounds_cell.set(Bounds::new(
+                point(px(0.0), px(0.0)),
+                gpui_kit::size(px(90.0), px(200.0)),
+            ));
+            assert!((pane.minimap_right_inset_px() - 66.0).abs() < 0.01);
+
+            // Disabling custom scrollbar clears both insets immediately.
+            pane.set_custom_scrollbar_metrics(false, 0.0, 88.0, cx);
+            assert_eq!(pane.custom_scrollbar_inset_px, 0.0);
+            assert_eq!(pane.minimap_right_inset_px(), 0.0);
+        })
+        .expect("pane update");
+}

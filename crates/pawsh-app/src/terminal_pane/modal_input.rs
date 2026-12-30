@@ -708,7 +708,12 @@ impl TerminalPaneView {
                     .child(hint),
             );
 
-        let mut wrapper = div().absolute().left(px(10.0)).right(px(10.0)).flex();
+        let right_inset = self.minimap_right_inset_px();
+        let mut wrapper = div()
+            .absolute()
+            .left(px(10.0))
+            .right(px(10.0 + right_inset))
+            .flex();
         if place_top {
             wrapper = wrapper.top(px(8.0));
         } else {
@@ -772,11 +777,12 @@ impl TerminalPaneView {
             title_row = title_row.child(Badge::new(format!("+{queued}"), ct).tone(Tone::Warning));
         }
 
+        let right_inset = self.minimap_right_inset_px();
         div()
             .absolute()
             .top(px(10.0))
             .left(px(12.0))
-            .right(px(12.0))
+            .right(px(12.0 + right_inset))
             .flex()
             .justify_center()
             .child(
@@ -1075,11 +1081,13 @@ impl TerminalPaneView {
             .smooth_scroll()
             .motion(self.motion);
 
+        let right_inset = self.minimap_right_inset_px();
         div()
             .id(("paste-guard-scrim", self.pane_id.as_u64()))
             .absolute()
             .inset_0()
-            .px(px(16.0))
+            .pl(px(16.0))
+            .pr(px(16.0 + right_inset))
             .py(px(16.0))
             .bg(theme.modal_scrim)
             .flex()
@@ -1232,10 +1240,11 @@ impl TerminalPaneView {
                 .child(coords),
         );
 
+        let right_inset = self.minimap_right_inset_px();
         div()
             .absolute()
             .left(px(8.0))
-            .right(px(8.0))
+            .right(px(8.0 + right_inset))
             .bottom(px(8.0))
             .child(bar)
             .into_any_element()
@@ -1332,11 +1341,12 @@ impl TerminalPaneView {
         } else {
             format!("\"{}\" ({match_count})", typed.to_ascii_uppercase())
         };
+        let right_inset = self.minimap_right_inset_px();
         layer = layer.child(
             div()
                 .absolute()
                 .left(px(8.0))
-                .right(px(8.0))
+                .right(px(8.0 + right_inset))
                 .bottom(px(8.0))
                 .px(px(10.0))
                 .py(px(5.0))
@@ -1382,11 +1392,13 @@ impl TerminalPaneView {
     pub(super) fn render_feedback_banner(&self, message: SharedString) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
+        let right_inset = self.minimap_right_inset_px();
+        let right_pad = theme.ui_scale().to_px_f32(12.0) + right_inset;
         div()
             .absolute()
             .top(ui_rem(10.0))
             .left(ui_rem(12.0))
-            .right(ui_rem(12.0))
+            .right(px(right_pad))
             .flex()
             .justify_end()
             .child(

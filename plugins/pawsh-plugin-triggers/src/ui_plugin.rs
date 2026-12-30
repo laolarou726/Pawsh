@@ -9,6 +9,7 @@ use crate::engine::{
 use crate::guardrails::{
     MAX_CONSECUTIVE_CAP, MAX_COOLDOWN_MS, MAX_PER_MINUTE_CAP, TriggerGuardrails,
 };
+use crate::highlight_overlay::{compute_highlight_frame_geometry, render_highlight_overlay};
 use crate::i18n::TriggersKey;
 use crate::script_action::{
     MAX_SCRIPT_TIMEOUT_MS, MIN_SCRIPT_TIMEOUT_MS, execute_confirmed_script,
@@ -731,6 +732,9 @@ impl TriggersUiPlugin {
                     guard.focused_field = None;
                     persist_and_rebuild = true;
                 }
+                TriggersMessage::DismissBadge(sid) => {
+                    guard.session_badges.remove(&sid);
+                }
                 TriggersMessage::DismissToast(sid) => {
                     guard.session_toasts.remove(&sid);
                 }
@@ -1215,41 +1219,24 @@ impl UiPlugin for TriggersUiPlugin {
         }
         let now_ms = pawsh_core::time::unix_epoch_ms();
         let mut elements = Vec::new();
-        let inset_right = ctx.scrollbar_inset_px + 10.0;
+        let inset_right = ctx.scrollbar_inset_px.max(0.0) + 10.0;
+        let active_badge = self.shared.active_badge_for(ctx.session_id, now_ms);
+        let highlight_geo = compute_highlight_frame_geometry(
+            f32::from(ctx.pane_bounds.size.width),
+            ctx.scrollbar_inset_px,
+            view.scale(),
+            active_badge.is_some(),
+        );
 
-        // 1. Temporary highlight border + top-right pill badge (with TTL)
-        if let Some(badge) = self.shared.active_badge_for(ctx.session_id, now_ms) {
-            let color = rgb_to_hsla(badge.color, 1.0);
-            let fg = contrast_fg_for(color);
-            let mut border_color = color;
-            border_color.a = 0.72;
-            elements.push(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_2()
-                    .border_color(border_color)
-                    .rounded(px(4.0))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(8.0))
-                            .right(px(inset_right))
-                            .max_w(ui_rem(140.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .px(ui_rem(7.0))
-                            .py(ui_rem(2.0))
-                            .rounded(ui_rem(5.0))
-                            .bg(color)
-                            .text_color(fg)
-                            .text_size(ui_rem(10.5))
-                            .font_weight(FontWeight::BOLD)
-                            .child(badge.label),
-                    )
-                    .into_any_element(),
-            );
+        // 1. Temporary highlight border + top-right alert pill badge (with TTL & click-to-dismiss)
+        if let Some(badge) = active_badge {
+            elements.push(render_highlight_overlay(
+                ctx,
+                &badge,
+                highlight_geo,
+                view,
+                sink,
+            ));
         }
 
         // 2. Explicit Confirmation Banner for `TriggerAction::RunScript` (with TTL countdown!)
@@ -1276,7 +1263,7 @@ impl UiPlugin for TriggersUiPlugin {
             elements.push(
                 div()
                     .absolute()
-                    .top(px(10.0))
+                    .top(px(highlight_geo.script_banner_top))
                     .right(px(inset_right))
                     .w(banner_w)
                     .p(px(10.0))

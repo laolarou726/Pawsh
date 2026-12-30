@@ -301,6 +301,7 @@ pub enum TriggersMessage {
     ResetGuardrails,
     ClearAuditLog,
     ResetDefaults,
+    DismissBadge(SessionId),
     DismissToast(SessionId),
     // RunScript action & explicit confirmation banner
     AdjustScriptTimeout {

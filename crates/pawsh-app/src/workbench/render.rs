@@ -505,15 +505,19 @@ impl Render for PawshWorkbench {
                 {
                     pane_entity.into_any_element()
                 } else {
+                    // Paint custom scrollbar/minimap rail BEFORE pane overlays (matching Standard
+                    // scrollbar mode where the scrollbar lives inside `pane_entity` below overlays)
+                    // so perimeter borders, highlight frames, drop zones, and popups are never
+                    // covered or dimmed by the minimap backdrop.
                     let mut wrapper = div()
                         .size_full()
                         .relative()
                         .overflow_hidden()
-                        .child(pane_entity)
-                        .children(overlays);
+                        .child(pane_entity);
                     if let Some(sb) = custom_scrollbar {
                         wrapper = wrapper.child(sb);
                     }
+                    wrapper = wrapper.children(overlays);
                     if let Some(ctx_menu) = pane_context_menu {
                         wrapper = wrapper.child(ctx_menu);
                     }

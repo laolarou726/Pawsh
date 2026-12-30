@@ -15156,4 +15156,345 @@ mod p61_audit {
         let db = content_bounds.borrow().expect("drawer bounds measured");
         assert!(f32::from(db.size.height) <= 721.0);
     }
+
+    #[cfg(all(feature = "plugin-triggers", feature = "plugin-minimap"))]
+    #[gpui_kit::test]
+    fn keyword_highlight_border_and_badge_clear_minimap_and_preserve_click_through(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point};
+        use pawsh_core::{MinimapBucket, MinimapSnapshot, PluginId, SessionTarget};
+        use pawsh_plugin_api::{HostAction, TerminalLineEvent};
+        use pawsh_plugin_minimap::MinimapElement;
+        use pawsh_plugin_triggers::{
+            TriggersSharedState, TriggersUiPlugin, compute_highlight_frame_geometry,
+        };
+        use pawsh_ui::{PaneOverlayContext, UiPlugin};
+        use std::sync::atomic::AtomicBool;
+
+        struct HighlightMinimapHarness {
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            pane_w: f32,
+            pane_h: f32,
+            minimap_w: f32,
+            triggers_ui: TriggersUiPlugin,
+            session_id: SessionId,
+            pane_id: PaneId,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            minimap_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            dispatched: Rc<RefCell<Vec<HostAction>>>,
+        }
+
+        impl Render for HighlightMinimapHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let i18n = make_i18n(Locale::En);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let actions_log = Rc::clone(&self.dispatched);
+                let sink = host_action_sink(move |action, _, _| {
+                    actions_log.borrow_mut().push(action);
+                });
+                let target = SessionTarget::local_default();
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: Some(self.pane_id),
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.pane_w), px(self.pane_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+                let pane_ctx = PaneOverlayContext {
+                    pane_id: self.pane_id,
+                    session_id: self.session_id,
+                    target: &target,
+                    pane_bounds: Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(self.pane_w), px(self.pane_h)),
+                    ),
+                    cursor_rect: Bounds::new(point(px(12.0), px(12.0)), size(px(8.0), px(16.0))),
+                    cell_width: 8.0,
+                    line_height: 16.0,
+                    padding: 8.0,
+                    scroll_offset_y: 0.0,
+                    display_offset: 0,
+                    history_size: 200,
+                    rows: 24,
+                    abs_top_line: 200,
+                    scroll_pos_lines: 0.0,
+                    scrollbar_inset_px: self.minimap_w,
+                    visible_blocks: &[],
+                    is_focused: true,
+                    is_file_drag_over: false,
+                    active_env_style: None,
+                };
+                let overlays = self
+                    .triggers_ui
+                    .render_pane_overlay(&pane_ctx, &view, &sink);
+
+                let mut root = div()
+                    .relative()
+                    .w(px(self.pane_w))
+                    .h(px(self.pane_h))
+                    .overflow_hidden()
+                    .bg(self.theme.term_bg)
+                    .cursor(gpui_kit::CursorStyle::IBeam);
+
+                // Mirror `workbench/render.rs`: mount minimap rail BEFORE pane overlays.
+                if self.minimap_w > 0.0 {
+                    let minimap = Arc::new(MinimapSnapshot {
+                        total_lines: 224,
+                        history_size: 200,
+                        screen_rows: 24,
+                        abs_top_history_line: 0,
+                        buckets: Arc::from(vec![MinimapBucket::default(); 32]),
+                        prompt_marks: Arc::from(Vec::new()),
+                        generation: 1,
+                    });
+                    let mm = MinimapElement::new(
+                        self.session_id,
+                        self.minimap_w,
+                        0.85,
+                        true,
+                        0,
+                        0.0,
+                        200,
+                        24,
+                        minimap,
+                        None,
+                        Arc::clone(&self.theme),
+                        true,
+                        Arc::new(AtomicBool::new(false)),
+                        sink,
+                    );
+                    let mb = Rc::clone(&self.minimap_bounds);
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .w(px(self.minimap_w))
+                            .cursor_pointer()
+                            .child(mm)
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        *mb.borrow_mut() = Some(bounds);
+                                    },
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    );
+                }
+
+                root.children(overlays)
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_triggers::PLUGIN_ID),
+            pawsh_plugin_triggers::i18n::BUNDLES,
+        );
+
+        let themes = [
+            ("dark", make_dark_acrylic_theme()),
+            ("light", make_light_opaque_theme()),
+            (
+                "hc-dark",
+                Arc::new(ResolvedTheme::resolve(
+                    &ThemePalette::core_high_contrast_dark(),
+                    &SurfaceStyle::core_opaque(),
+                )),
+            ),
+            (
+                "hc-light",
+                Arc::new(ResolvedTheme::resolve(
+                    &ThemePalette::core_high_contrast_light(),
+                    &SurfaceStyle::core_opaque(),
+                )),
+            ),
+        ];
+
+        for (tname, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                let theme = Arc::new((**base_theme).clone().with_ui_preferences(ui_scale, false));
+                for minimap_w in [0.0_f32, 48.0, 72.0, 112.0] {
+                    let pane_w = 640.0_f32;
+                    let pane_h = 360.0_f32;
+                    let shared = Arc::new(TriggersSharedState::new());
+                    shared.activate_with(None);
+                    let sid = SessionId::new();
+                    let pid = PaneId::new();
+                    shared.register_session(sid, &SessionTarget::local_default());
+                    let now_ms = pawsh_core::time::unix_epoch_ms();
+                    let _ = shared.evaluate_line_event(&TerminalLineEvent::new_bounded(
+                        sid,
+                        None,
+                        1,
+                        "CRITICAL FATAL: kernel panic",
+                        None,
+                        now_ms,
+                    ));
+                    assert!(
+                        shared.active_badge_for(sid, now_ms).is_some(),
+                        "[{tname}] builtin FATAL rule should arm active highlight badge"
+                    );
+
+                    let minimap_bounds = Rc::new(RefCell::new(None));
+                    let dispatched = Rc::new(RefCell::new(Vec::new()));
+                    let win = cx.open_window(size(px(pane_w), px(pane_h)), {
+                        let theme = Arc::clone(&theme);
+                        let minimap_bounds = Rc::clone(&minimap_bounds);
+                        let dispatched = Rc::clone(&dispatched);
+                        let triggers_ui = TriggersUiPlugin::with_shared(Arc::clone(&shared));
+                        move |_, _| HighlightMinimapHarness {
+                            theme,
+                            ui_scale,
+                            pane_w,
+                            pane_h,
+                            minimap_w,
+                            triggers_ui,
+                            session_id: sid,
+                            pane_id: pid,
+                            commands: CommandRegistry::new(),
+                            services: ServiceRegistry::new(),
+                            minimap_bounds,
+                            dispatched,
+                        }
+                    });
+                    cx.run_until_parked();
+                    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                        .expect("draw highlight+minimap harness");
+
+                    let geo = compute_highlight_frame_geometry(
+                        pane_w,
+                        minimap_w,
+                        UiScale::new(ui_scale),
+                        true,
+                    );
+                    let frame_right_x = pane_w - geo.frame_right_inset;
+
+                    if minimap_w > 0.0 {
+                        let mb = minimap_bounds
+                            .borrow()
+                            .expect("minimap rail bounds measured");
+                        let minimap_left_x = f32::from(mb.origin.x);
+                        assert!(
+                            frame_right_x < minimap_left_x,
+                            "[{tname} scale={ui_scale} mm={minimap_w}] highlight right edge ({frame_right_x}) must sit strictly left of minimap ({minimap_left_x})"
+                        );
+                    }
+
+                    // Verify click-through on terminal interior & interactive minimap scrubbing
+                    // while the highlight border overlay is active.
+                    if *tname == "dark"
+                        && (ui_scale - 1.0).abs() < 0.01
+                        && (minimap_w - 72.0).abs() < 0.01
+                    {
+                        let mm_pt = point(px(pane_w - 36.0), px(pane_h * 0.5));
+                        let term_pt = point(px(120.0), px(180.0));
+
+                        cx.update_window(win.into(), |_, window, cx| {
+                            let _ = window.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position: term_pt,
+                                    pressed_button: None,
+                                    modifiers: gpui_kit::Modifiers::default(),
+                                }),
+                                cx,
+                            );
+                        })
+                        .expect("hover terminal interior");
+                        cx.run_until_parked();
+                        let term_cursor = cx.update(|cx| {
+                            cx.debug_state()["windows"]
+                                .as_array()
+                                .and_then(|arr| arr.last())
+                                .and_then(|w| w["cursor_style"].as_str())
+                                .unwrap_or("")
+                                .to_string()
+                        });
+                        assert_eq!(
+                            term_cursor, "IBeam",
+                            "highlight border frame must remain click-through over terminal canvas"
+                        );
+
+                        cx.update_window(win.into(), |_, window, cx| {
+                            let _ = window.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position: mm_pt,
+                                    pressed_button: None,
+                                    modifiers: gpui_kit::Modifiers::default(),
+                                }),
+                                cx,
+                            );
+                            let _ = window.dispatch_event(
+                                PlatformInput::MouseDown(MouseDownEvent {
+                                    button: MouseButton::Left,
+                                    position: mm_pt,
+                                    modifiers: gpui_kit::Modifiers::default(),
+                                    click_count: 1,
+                                    first_mouse: false,
+                                }),
+                                cx,
+                            );
+                        })
+                        .expect("click minimap while highlight border active");
+                        cx.run_until_parked();
+                        let mm_cursor = cx.update(|cx| {
+                            cx.debug_state()["windows"]
+                                .as_array()
+                                .and_then(|arr| arr.last())
+                                .and_then(|w| w["cursor_style"].as_str())
+                                .unwrap_or("")
+                                .to_string()
+                        });
+                        assert_eq!(
+                            mm_cursor, "PointingHand",
+                            "minimap rail must retain PointingHand cursor when highlight border is active"
+                        );
+                        assert!(
+                            dispatched.borrow().iter().any(|a| matches!(
+                                a,
+                                HostAction::SetSessionScrollOffset { session_id, .. } if *session_id == sid
+                            )),
+                            "clicking minimap while keyword highlight border is active must still scrub scrollback"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

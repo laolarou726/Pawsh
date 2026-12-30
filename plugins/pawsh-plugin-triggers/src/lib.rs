@@ -20,6 +20,7 @@ pub mod captured_output;
 mod editor;
 pub mod engine;
 pub mod guardrails;
+pub mod highlight_overlay;
 pub mod i18n;
 pub mod inline_highlight;
 pub mod script_action;
@@ -51,6 +52,10 @@ pub use guardrails::{
     DEFAULT_SEND_COOLDOWN_MS, DEFAULT_SEND_MAX_PER_MINUTE, GuardrailDecision,
     GuardrailStatusSnapshot, GuardrailTracker, MAX_CONSECUTIVE_CAP, MAX_COOLDOWN_MS,
     MAX_PER_MINUTE_CAP, SuppressionReason, TriggerGuardrails,
+};
+pub use highlight_overlay::{
+    HighlightFrameGeometry, HighlightVisualPalette, compute_highlight_frame_geometry,
+    render_highlight_overlay, resolve_highlight_visual_palette,
 };
 pub use inline_highlight::{
     InlineHighlightPreset, TriggerInlineHighlighter, build_inline_style, resolve_hc_safe_style,
