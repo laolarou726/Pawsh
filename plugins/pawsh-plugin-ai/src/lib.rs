@@ -282,6 +282,7 @@ impl PawshPlugin for AiPlugin {
         self.coordinator.cancel_model_fetch();
         self.coordinator.cancel_git_status_task();
         self.coordinator.clear_vault_key_cache();
+        self.coordinator.pending_actions.lock().clear();
         self.coordinator.refresh_observer_interest();
         let mut ui = self.coordinator.ui.write();
         ui.drawer_open = false;
@@ -329,6 +330,109 @@ impl PawshPlugin for AiPlugin {
     }
 }
 
+/// Outcome of attempting to deliver pending AI coordinator actions on the GPUI UI thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WakeupDispatchOutcome {
+    /// Pending actions were dispatched (or refresh-only actions were fulfilled by
+    /// `app.refresh_windows()`).
+    Progressed,
+    /// Non-refresh actions remain queued pending an attached `HostActionSink`; the loop MUST
+    /// suspend on `result_notify` before retrying so GPUI can run `render()` and call
+    /// `attach_sink()`.
+    AwaitingSink,
+    /// Window or app handle closed; terminate the wakeup task.
+    Closed,
+}
+
+/// Event-driven UI wakeup loop shared by [`AiUiPlugin::ensure_wakeup_task`] and regression tests.
+///
+/// Guarantees zero lost wakeups (`enable()` before flag inspection), ~30 FPS stream flush
+/// coalescing, and zero main-thread spin loops when `sink_slot` is `None` (e.g. immediately
+/// after disabling and re-enabling `pawsh.ai` before the next GPUI frame attaches a sink).
+pub(crate) async fn run_ai_wakeup_loop<FHasSink, FSleep, FSleepFut, FDispatch>(
+    coordinator: Arc<AiCoordinator>,
+    mut has_sink: FHasSink,
+    mut sleep_flush: FSleep,
+    mut dispatch: FDispatch,
+) where
+    FHasSink: FnMut() -> bool,
+    FSleep: FnMut(std::time::Duration) -> FSleepFut,
+    FSleepFut: Future<Output = ()>,
+    FDispatch: FnMut() -> WakeupDispatchOutcome,
+{
+    let notify = Arc::clone(&coordinator.result_notify);
+    let mut deferred_without_sink = false;
+    loop {
+        if !*coordinator.active.read() {
+            break;
+        }
+
+        // Register the waiter BEFORE checking pending flags so no concurrent wakeup from a
+        // streaming producer or `attach_sink()` can ever be lost between check and await.
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        let had_stored_permit = notified.as_mut().enable();
+
+        if deferred_without_sink && !has_sink() {
+            // Yield back to GPUI so `render()` can call `attach_sink()`. If a stale permit was
+            // already queued, consume it once and register a fresh waiter before suspending.
+            notified.await;
+            if had_stored_permit {
+                if !*coordinator.active.read() {
+                    break;
+                }
+                if !has_sink() {
+                    let fresh = notify.notified();
+                    tokio::pin!(fresh);
+                    fresh.as_mut().enable();
+                    if !has_sink() {
+                        fresh.await;
+                    }
+                }
+            }
+            deferred_without_sink = false;
+            continue;
+        }
+        deferred_without_sink = false;
+
+        if coordinator.has_pending_actions() {
+            if had_stored_permit {
+                // Already notified: consume the permit cleanly so `Notified::drop` never
+                // re-forwards a stale permit into the next loop iteration.
+                notified.await;
+            }
+        } else if coordinator.has_pending_stream_flush() {
+            tokio::select! {
+                biased;
+                () = notified.as_mut() => {}
+                () = sleep_flush(std::time::Duration::from_millis(33)) => {
+                    if coordinator.take_pending_stream_flush() {
+                        coordinator.enqueue_ui_notify();
+                    }
+                }
+            }
+        } else {
+            notified.await;
+        }
+
+        if !*coordinator.active.read() {
+            break;
+        }
+        if !coordinator.has_pending_actions() {
+            // Woken solely to arm the 33ms trailing flush timer — skip spurious redraw.
+            continue;
+        }
+
+        match dispatch() {
+            WakeupDispatchOutcome::Progressed => {}
+            WakeupDispatchOutcome::AwaitingSink => {
+                deferred_without_sink = true;
+            }
+            WakeupDispatchOutcome::Closed => break,
+        }
+    }
+}
+
 /// GPUI 0.3 UI companion plugin for `pawsh.ai`.
 pub struct AiUiPlugin {
     coordinator: Arc<AiCoordinator>,
@@ -359,61 +463,44 @@ impl AiUiPlugin {
             return;
         }
         let coordinator = Arc::clone(&self.coordinator);
-        let notify = Arc::clone(&coordinator.result_notify);
         let sink_slot = Rc::clone(&self.sink_slot);
 
         self.wakeup_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
-            loop {
-                if !*coordinator.active.read() {
-                    break;
-                }
-
-                // Register the waiter BEFORE checking pending flags so no concurrent wakeup
-                // from a streaming producer can ever be lost between check and await.
-                let notified = notify.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-
-                if !coordinator.has_pending_actions() {
-                    if coordinator.has_pending_stream_flush() {
-                        tokio::select! {
-                            biased;
-                            () = notified.as_mut() => {}
-                            () = cx
-                                .background_executor()
-                                .timer(std::time::Duration::from_millis(33)) =>
-                            {
-                                if coordinator.take_pending_stream_flush() {
-                                    coordinator.enqueue_ui_notify();
-                                }
+            let bg = cx.background_executor().clone();
+            let coord_dispatch = Arc::clone(&coordinator);
+            let sink_check = Rc::clone(&sink_slot);
+            let sink_dispatch = Rc::clone(&sink_slot);
+            run_ai_wakeup_loop(
+                coordinator,
+                move || sink_check.borrow().is_some(),
+                move |dur| bg.timer(dur),
+                move || {
+                    let mut outcome = WakeupDispatchOutcome::Progressed;
+                    let res = cx.update(|window, app| {
+                        let sink = sink_dispatch.borrow().clone();
+                        if let Some(sink) = sink {
+                            for action in coord_dispatch.drain_pending_actions() {
+                                sink(action, window, app);
+                            }
+                        } else {
+                            let drained_refresh = coord_dispatch.drain_notify_only_actions();
+                            let has_remaining = coord_dispatch.has_pending_actions();
+                            if drained_refresh || has_remaining {
+                                app.refresh_windows();
+                            }
+                            if has_remaining {
+                                outcome = WakeupDispatchOutcome::AwaitingSink;
                             }
                         }
+                    });
+                    if res.is_err() {
+                        WakeupDispatchOutcome::Closed
                     } else {
-                        notified.await;
+                        outcome
                     }
-                }
-
-                if !*coordinator.active.read() {
-                    break;
-                }
-                if !coordinator.has_pending_actions() {
-                    // Woken solely to arm the 33ms trailing flush timer — skip spurious redraw.
-                    continue;
-                }
-                let res = cx.update(|window, app| {
-                    let sink = sink_slot.borrow().clone();
-                    if let Some(sink) = sink {
-                        for action in coordinator.drain_pending_actions() {
-                            sink(action, window, app);
-                        }
-                    } else if !coordinator.pending_actions.lock().is_empty() {
-                        app.refresh_windows();
-                    }
-                });
-                if res.is_err() {
-                    break;
-                }
-            }
+                },
+            )
+            .await;
         }));
     }
 
@@ -1015,15 +1102,16 @@ impl UiPlugin for AiUiPlugin {
         cx: &mut App,
     ) -> Vec<HostAction> {
         self.coordinator.set_config_root(config_root.to_path_buf());
-        let provider = {
-            let mut active = self.coordinator.active.write();
-            if !*active {
-                let cfg = AiConfig::from_toml(config);
-                *self.coordinator.config.write() = cfg.clone();
-                self.coordinator.ui.write().inputs.sync_from_config(&cfg);
-                *active = true;
-            }
+        let already_active = *self.coordinator.active.read();
+        let provider = if already_active {
             self.coordinator.config.read().provider
+        } else {
+            let cfg = AiConfig::from_toml(config);
+            let provider = cfg.provider;
+            *self.coordinator.config.write() = cfg.clone();
+            self.coordinator.ui.write().inputs.sync_from_config(&cfg);
+            *self.coordinator.active.write() = true;
+            provider
         };
         self.coordinator.refresh_observer_interest();
         self.ensure_wakeup_task(window, cx);
@@ -1040,13 +1128,13 @@ impl UiPlugin for AiUiPlugin {
         self.wakeup_task = None;
         self.drawer_presence.set_immediate(false);
         *self.sink_slot.borrow_mut() = None;
-        self.coordinator.pending_actions.lock().clear();
         *self.coordinator.active.write() = false;
         let _ = self.coordinator.stop_agent_run_internal(true);
         let _ = self.coordinator.cancel_active_stream(false);
         self.coordinator.cancel_model_fetch();
         self.coordinator.cancel_git_status_task();
         self.coordinator.clear_vault_key_cache();
+        self.coordinator.pending_actions.lock().clear();
         self.coordinator.refresh_observer_interest();
         {
             let mut ui = self.coordinator.ui.write();
@@ -1154,19 +1242,12 @@ impl UiPlugin for AiUiPlugin {
             CMD_EXPLAIN_FAILED_COMMAND => {
                 let mut open =
                     self.process_message(AiMessage::OpenDrawer(AiOverlayMode::ExplainFailed));
-                let has_failed = self
-                    .coordinator
-                    .ui
-                    .read()
-                    .active_context
-                    .session_id
-                    .is_some_and(|sid| {
-                        self.coordinator
-                            .ui
-                            .read()
-                            .failed_commands
-                            .contains_key(&sid)
-                    });
+                let has_failed = {
+                    let ui = self.coordinator.ui.read();
+                    ui.active_context
+                        .session_id
+                        .is_some_and(|sid| ui.failed_commands.contains_key(&sid))
+                };
                 if has_failed {
                     open.extend(self.coordinator.submit_explain_failed_async());
                 }

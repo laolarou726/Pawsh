@@ -1048,3 +1048,108 @@ fn remote_fetch_dedups_un_timestamped_bash_history_against_live_ssh_entries() {
     );
     assert_eq!(history_svc.cached_len(), 4);
 }
+
+#[test]
+fn wakeup_loop_yields_when_events_arrive_before_sink_attaches() {
+    use crate::state::PendingBgEvent;
+    use pawsh_core::SessionNotice;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let coord = Arc::new(HistoryPanelCoordinator::new());
+                *coord.active.write() = true;
+                let sink_attached = Rc::new(Cell::new(false));
+                let refreshes = Arc::new(AtomicUsize::new(0));
+                let delivered = Arc::new(AtomicUsize::new(0));
+
+                let c = Arc::clone(&coord);
+                let c_disp = Arc::clone(&coord);
+                let has_sink_flag = Rc::clone(&sink_attached);
+                let disp_sink_flag = Rc::clone(&sink_attached);
+                let refreshes_c = Arc::clone(&refreshes);
+                let delivered_c = Arc::clone(&delivered);
+
+                let handle = tokio::task::spawn_local(async move {
+                    run_history_wakeup_loop(
+                        c,
+                        move || has_sink_flag.get(),
+                        move || {
+                            refreshes_c.fetch_add(1, Ordering::AcqRel);
+                            if disp_sink_flag.get() {
+                                let events = c_disp.drain_pending_events();
+                                delivered_c.fetch_add(events.len(), Ordering::AcqRel);
+                                HistoryWakeupOutcome::Progressed
+                            } else {
+                                let _ = c_disp.drain_notify_only_events();
+                                if c_disp.has_pending_events() {
+                                    HistoryWakeupOutcome::AwaitingSink
+                                } else {
+                                    HistoryWakeupOutcome::Progressed
+                                }
+                            }
+                        },
+                    )
+                    .await;
+                });
+
+                // 1. Refresh-only event before sink attaches refreshes once and drains.
+                coord.enqueue_event(PendingBgEvent::NotifyUi);
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    for _ in 0..5 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("NotifyUi before sink attach must not spin");
+                assert_eq!(refreshes.load(Ordering::Acquire), 1);
+                assert!(!coord.has_pending_events());
+
+                // 2. Notice event before sink attaches must be preserved without spinning, then
+                //    delivered once `attach_sink()` runs and notifies `result_notify`.
+                coord.enqueue_event(PendingBgEvent::ShowNotice {
+                    session_id: None,
+                    notice: SessionNotice::info("imported", 2_000),
+                });
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    for _ in 0..5 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("ShowNotice before sink attach must yield instead of spinning");
+                assert_eq!(refreshes.load(Ordering::Acquire), 2);
+                assert!(coord.has_pending_events());
+                assert_eq!(delivered.load(Ordering::Acquire), 0);
+
+                sink_attached.set(true);
+                coord.result_notify.notify_one();
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    for _ in 0..5 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("ShowNotice must deliver once sink attaches");
+                assert_eq!(delivered.load(Ordering::Acquire), 1);
+                assert!(!coord.has_pending_events());
+
+                *coord.active.write() = false;
+                coord.result_notify.notify_waiters();
+                tokio::time::timeout(Duration::from_secs(1), handle)
+                    .await
+                    .expect("wakeup loop exits cleanly")
+                    .expect("no panic");
+            })
+            .await;
+    });
+}

@@ -586,4 +586,14 @@ impl HistoryPanelCoordinator {
         let mut guard = self.pending_events.lock();
         std::mem::take(&mut *guard)
     }
+
+    /// Drains refresh-only [`PendingBgEvent::NotifyUi`] events (already satisfied by
+    /// `window.refresh()` when no `HostActionSink` is attached yet), retaining notices or other
+    /// sink-dependent actions until `attach_sink()` runs.
+    pub fn drain_notify_only_events(&self) -> bool {
+        let mut guard = self.pending_events.lock();
+        let before = guard.len();
+        guard.retain(|ev| !matches!(ev, PendingBgEvent::NotifyUi));
+        guard.len() != before
+    }
 }

@@ -319,6 +319,80 @@ struct HistoryResultsCacheKey {
     date_bucket_10s: i64,
 }
 
+/// Outcome of delivering pending background History panel events on the GPUI UI thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryWakeupOutcome {
+    Progressed,
+    AwaitingSink,
+    Closed,
+}
+
+/// Event-driven wakeup loop shared by [`HistorySidePanelUiPlugin::ensure_wakeup_tasks`] and tests.
+///
+/// Guarantees zero main-thread spin loops if background events arrive while `sink_slot` is `None`
+/// (e.g. immediately after disabling and re-enabling `pawsh.history`).
+pub(crate) async fn run_history_wakeup_loop<FHasSink, FDispatch>(
+    coordinator: Arc<HistoryPanelCoordinator>,
+    mut has_sink: FHasSink,
+    mut dispatch: FDispatch,
+) where
+    FHasSink: FnMut() -> bool,
+    FDispatch: FnMut() -> HistoryWakeupOutcome,
+{
+    let notify = Arc::clone(&coordinator.result_notify);
+    let mut deferred_without_sink = false;
+    loop {
+        if !*coordinator.active.read() {
+            break;
+        }
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        let had_stored_permit = notified.as_mut().enable();
+
+        if deferred_without_sink && !has_sink() {
+            notified.await;
+            if had_stored_permit {
+                if !*coordinator.active.read() {
+                    break;
+                }
+                if !has_sink() {
+                    let fresh = notify.notified();
+                    tokio::pin!(fresh);
+                    fresh.as_mut().enable();
+                    if !has_sink() {
+                        fresh.await;
+                    }
+                }
+            }
+            deferred_without_sink = false;
+            continue;
+        }
+        deferred_without_sink = false;
+
+        if coordinator.has_pending_events() {
+            if had_stored_permit {
+                notified.await;
+            }
+        } else {
+            notified.await;
+        }
+
+        if !*coordinator.active.read() {
+            break;
+        }
+        if !coordinator.has_pending_events() {
+            continue;
+        }
+        match dispatch() {
+            HistoryWakeupOutcome::Progressed => {}
+            HistoryWakeupOutcome::AwaitingSink => {
+                deferred_without_sink = true;
+            }
+            HistoryWakeupOutcome::Closed => break,
+        }
+    }
+}
+
 /// GPUI 0.3 UI companion plugin for `pawsh.history`.
 pub struct HistorySidePanelUiPlugin {
     coordinator: Arc<HistoryPanelCoordinator>,
@@ -358,39 +432,39 @@ impl HistorySidePanelUiPlugin {
         }
         if self.wakeup_task.is_none() {
             let coordinator = Arc::clone(&self.coordinator);
-            let notify = Arc::clone(&coordinator.result_notify);
             let sink_slot = Rc::clone(&self.sink_slot);
 
             self.wakeup_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
-                loop {
-                    if !*coordinator.active.read() {
-                        break;
-                    }
-                    let notified = notify.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-                    if !coordinator.has_pending_events() {
-                        notified.await;
-                    }
-                    if !*coordinator.active.read() {
-                        break;
-                    }
-                    if !coordinator.has_pending_events() {
-                        continue;
-                    }
-                    let res = cx.update(|window, app| {
-                        let sink = sink_slot.borrow().clone();
-                        if let Some(sink) = sink {
-                            for event in coordinator.drain_pending_events() {
-                                sink(event.into_host_action(), window, app);
+                let coord_dispatch = Arc::clone(&coordinator);
+                let sink_check = Rc::clone(&sink_slot);
+                let sink_dispatch = Rc::clone(&sink_slot);
+                run_history_wakeup_loop(
+                    coordinator,
+                    move || sink_check.borrow().is_some(),
+                    move || {
+                        let mut outcome = HistoryWakeupOutcome::Progressed;
+                        let res = cx.update(|window, app| {
+                            let sink = sink_dispatch.borrow().clone();
+                            if let Some(sink) = sink {
+                                for event in coord_dispatch.drain_pending_events() {
+                                    sink(event.into_host_action(), window, app);
+                                }
+                            } else {
+                                let _ = coord_dispatch.drain_notify_only_events();
+                                if coord_dispatch.has_pending_events() {
+                                    outcome = HistoryWakeupOutcome::AwaitingSink;
+                                }
                             }
+                            window.refresh();
+                        });
+                        if res.is_err() {
+                            HistoryWakeupOutcome::Closed
+                        } else {
+                            outcome
                         }
-                        window.refresh();
-                    });
-                    if res.is_err() {
-                        break;
-                    }
-                }
+                    },
+                )
+                .await;
             }));
         }
 

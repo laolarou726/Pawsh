@@ -1629,3 +1629,181 @@ fn ai_settings_sub_menus_overview_mcp_search_and_focus_gating() {
         Some(AiInputFocus::ChatInput)
     );
 }
+
+#[tokio::test]
+async fn wakeup_loop_does_not_freeze_when_reenabled_before_sink_attaches() {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let store = Arc::new(InMemoryCredentialStore::new());
+    let active = Arc::new(RwLock::new(true));
+    let config = Arc::new(RwLock::new(AiConfig::default()));
+    let service = Arc::new(AiAssistantService::new(
+        Arc::clone(&active),
+        Arc::clone(&config),
+        AiCredentialVault::with_store(store),
+    ));
+    let coord = Arc::new(AiCoordinator::new(service, active, config));
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            // 1. Simulate multiple disable -> re-enable cycles where background startup tasks
+            //    call `notify_ui()` BEFORE GPUI renders and calls `attach_sink()`.
+            for _cycle in 0..3 {
+                *coord.active.write() = true;
+                let sink_attached = Rc::new(Cell::new(false));
+                let refreshes = Arc::new(AtomicUsize::new(0));
+                let sink_dispatches = Arc::new(AtomicUsize::new(0));
+
+                let c = Arc::clone(&coord);
+                let has_sink_flag = Rc::clone(&sink_attached);
+                let dispatch_sink_flag = Rc::clone(&sink_attached);
+                let refreshes_c = Arc::clone(&refreshes);
+                let dispatches_c = Arc::clone(&sink_dispatches);
+                let c_disp = Arc::clone(&coord);
+
+                let handle = tokio::task::spawn_local(async move {
+                    run_ai_wakeup_loop(
+                        c,
+                        move || has_sink_flag.get(),
+                        tokio::time::sleep,
+                        move || {
+                            if dispatch_sink_flag.get() {
+                                let actions = c_disp.drain_pending_actions();
+                                dispatches_c.fetch_add(actions.len(), Ordering::AcqRel);
+                                WakeupDispatchOutcome::Progressed
+                            } else {
+                                let drained = c_disp.drain_notify_only_actions();
+                                let rem = c_disp.has_pending_actions();
+                                if drained || rem {
+                                    refreshes_c.fetch_add(1, Ordering::AcqRel);
+                                }
+                                if rem {
+                                    WakeupDispatchOutcome::AwaitingSink
+                                } else {
+                                    WakeupDispatchOutcome::Progressed
+                                }
+                            }
+                        },
+                    )
+                    .await;
+                });
+
+                // Background tasks finish immediately on re-enable while sink is still None.
+                coord.notify_ui();
+                coord.notify_ui();
+
+                // If the wakeup loop spun without yielding, `yield_now()` on this single-threaded
+                // LocalSet would NEVER return (hanging the main thread).
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    for _ in 0..5 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("wakeup loop must yield cleanly when sink is unattached");
+
+                assert_eq!(
+                    refreshes.load(Ordering::Acquire),
+                    1,
+                    "coalesced NotifyPluginUi before sink attachment should trigger one refresh"
+                );
+                assert!(
+                    !coord.has_pending_actions(),
+                    "refresh-only NotifyPluginUi must be drained after refreshing windows"
+                );
+
+                // Subsequent render attaches sink; later notifications route through sink.
+                sink_attached.set(true);
+                coord.notify_ui();
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    for _ in 0..5 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("wakeup loop must deliver actions once sink attaches");
+                assert_eq!(sink_dispatches.load(Ordering::Acquire), 1);
+
+                // Disable plugin -> wakeup loop exits promptly.
+                *coord.active.write() = false;
+                coord.pending_actions.lock().clear();
+                coord.result_notify.notify_waiters();
+                tokio::time::timeout(Duration::from_secs(1), handle)
+                    .await
+                    .expect("wakeup loop must exit on deactivate")
+                    .expect("wakeup task must not panic");
+            }
+
+            // 2. Even if non-refresh actions remain undrained while `sink` is `None`
+            //    (`WakeupDispatchOutcome::AwaitingSink`), the loop must yield to let GPUI render
+            //    and attach a sink instead of spinning the main thread.
+            *coord.active.write() = true;
+            let sink_attached = Rc::new(Cell::new(false));
+            let refresh_count = Arc::new(AtomicUsize::new(0));
+            let dispatched_count = Arc::new(AtomicUsize::new(0));
+
+            let c = Arc::clone(&coord);
+            let c_disp = Arc::clone(&coord);
+            let has_sink_flag = Rc::clone(&sink_attached);
+            let dispatch_sink_flag = Rc::clone(&sink_attached);
+            let refresh_c = Arc::clone(&refresh_count);
+            let dispatch_c = Arc::clone(&dispatched_count);
+
+            let handle = tokio::task::spawn_local(async move {
+                run_ai_wakeup_loop(
+                    c,
+                    move || has_sink_flag.get(),
+                    tokio::time::sleep,
+                    move || {
+                        if dispatch_sink_flag.get() {
+                            let drained = c_disp.drain_pending_actions();
+                            dispatch_c.fetch_add(drained.len(), Ordering::AcqRel);
+                            WakeupDispatchOutcome::Progressed
+                        } else {
+                            // Deliberately leave `pending_actions` non-empty and return AwaitingSink.
+                            refresh_c.fetch_add(1, Ordering::AcqRel);
+                            WakeupDispatchOutcome::AwaitingSink
+                        }
+                    },
+                )
+                .await;
+            });
+
+            coord.notify_ui();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                for _ in 0..5 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("AwaitingSink must yield instead of spinning");
+
+            assert_eq!(refresh_count.load(Ordering::Acquire), 1);
+            assert!(coord.has_pending_actions());
+            assert_eq!(dispatched_count.load(Ordering::Acquire), 0);
+
+            // Simulate render calling `attach_sink()` which sets sink and wakes `result_notify`.
+            sink_attached.set(true);
+            coord.result_notify.notify_one();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                for _ in 0..5 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("attach_sink wakeup must flush deferred actions");
+
+            assert_eq!(dispatched_count.load(Ordering::Acquire), 1);
+            assert!(!coord.has_pending_actions());
+
+            *coord.active.write() = false;
+            coord.result_notify.notify_waiters();
+            tokio::time::timeout(Duration::from_secs(1), handle)
+                .await
+                .expect("wakeup loop exits cleanly")
+                .expect("no panic");
+        })
+        .await;
+}

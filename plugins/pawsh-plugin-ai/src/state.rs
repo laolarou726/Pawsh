@@ -416,6 +416,16 @@ impl AiCoordinator {
             .collect()
     }
 
+    /// Drains refresh-only [`PendingAiAction::NotifyPluginUi`] actions (already fulfilled by
+    /// `app.refresh_windows()` when no `HostActionSink` is attached yet), returning `true` if
+    /// any refresh action was drained while preserving any non-refresh actions for sink delivery.
+    pub fn drain_notify_only_actions(&self) -> bool {
+        let mut guard = self.pending_actions.lock();
+        let before = guard.len();
+        guard.retain(|a| !matches!(a, PendingAiAction::NotifyPluginUi));
+        guard.len() != before
+    }
+
     pub fn notify_ui(&self) {
         self.enqueue_ui_notify();
         self.result_notify.notify_one();
@@ -594,6 +604,9 @@ impl AiCoordinator {
         rt.spawn(async move {
             let has = this.service.has_api_key(provider).await.unwrap_or(false);
             let backend = this.service.vault_status().await.display_name;
+            if !*this.active.read() {
+                return;
+            }
             {
                 let mut ui = this.ui.write();
                 ui.keychain_has_key.insert(provider, has);
@@ -606,12 +619,12 @@ impl AiCoordinator {
     }
 
     pub fn save_api_key_async(self: &Arc<Self>) -> Vec<HostAction> {
-        let (provider, raw_key) = {
+        let provider = self.config.read().provider;
+        let raw_key = {
             let mut ui = self.ui.write();
             let key = Zeroizing::new(ui.inputs.settings_api_key.text().trim().to_string());
             ui.inputs.clear_secret_input();
-            let provider = self.config.read().provider;
-            (provider, key)
+            key
         };
         if raw_key.is_empty() {
             self.ui.write().feedback = Some(AiFeedback::Error(
