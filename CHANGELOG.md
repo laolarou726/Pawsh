@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.4] - 2026-12-31
+
+### Highlights
+
+A focused input-method ergonomics, macOS Quake visor, and plugin stability patch release for Pawsh 2.1: introduces **cross-platform Auto-Switch OS IME to English / ASCII on terminal focus** (`[terminal].auto_switch_ime_to_english`) using native macOS Carbon/HIToolbox TIS, Windows Win32 IMM32/TSF, and Linux `fcitx5`/`fcitx`/`ibus` integrations without overriding intentional CJK input inside the same pane; upgrades **macOS Quake visor mode** with an optional **Hide Dock Icon** (`ActivationPolicy::Accessory`) toggle that also floats cleanly over macOS full-screen apps, backed by a process-wide AppKit blur/Space observer and post-grace deferred blur re-checks; and fixes a **main-thread UI wakeup spin loop** in `pawsh.ai` and `pawsh.history` when disabling and re-enabling plugins before a `HostActionSink` attaches.
+
+### Added
+
+- **Cross-Platform Auto-Switch OS IME to English on Terminal Focus (`pawsh-config`, `pawsh-app`)**: Added `[terminal].auto_switch_ime_to_english` (default `false`, updated `config.schema.json`), a **Terminal → Keyboard** toggle across all platforms, the `core.toggle_auto_switch_ime_to_english` Command Palette action, bilingual EN/zh-CN copy, and Settings Search indexing; implemented pure-Rust, non-blocking OS IME switching in `workbench/ime_switch.rs` (macOS Carbon/HIToolbox TIS preserving the user's preferred ASCII-capable layout, Windows Win32 `WM_IME_CONTROL` with `SMTO_ABORTIFHUNG` plus IMM32 and non-Latin layout fallback preserving Western Latin layouts, and Linux background-thread `fcitx5-remote` / `fcitx-remote` / `ibus` with in-flight coalescing) driven by edge-triggered `LayoutState::last_terminal_ime_focus` tracking so entering or switching between terminal panes switches once without overriding manual CJK input within the same pane.
+- **macOS Quake Hide Dock Icon Mode & Full-Screen Floating (`pawsh-config`, `pawsh-app`)**: Added `[window.quake].hide_dock_icon` (macOS only, default `false`, updated `config.schema.json`) with a **Workspace & Window → Quake Visor** toggle and bilingual Settings Search coverage; synchronizes `NSApplication` activation policy between `Regular` and `Accessory` (including headless startup when enabled at launch) so the Quake visor stays out of the Dock and `Cmd+Tab` switcher and floats cleanly over macOS full-screen Spaces, and clears mutually exclusive `NSWindowCollectionBehaviorFullScreenPrimary` when applying `MoveToActiveSpace | FullScreenAuxiliary`.
+
+### Fixed
+
+- **macOS Quake Blur-Hide Reliability & Space Transitions (`pawsh-app`)**: Added a process-wide AppKit `MacosQuakeBlurMonitor` observing `NSApplicationDidResignActiveNotification`, `NSWorkspaceDidActivateApplicationNotification` (for external processes), and `NSWorkspaceActiveSpaceDidChangeNotification`, along with `is_window_blurred_away` / `is_window_on_active_space` checks and single-shot post-grace deferred blur re-checks so quick clicks away, Spotlight/Menu Bar/Control Center focus changes, or Space transitions never leave the visor stranded on screen; deferred `[NSApp activateIgnoringOtherApps:]` until after Space placement on macOS, unhid without activation before showing, and skipped `[NSApp hide:]` during blur-hide so focus already moved to another app is never disturbed.
+- **Main-Thread UI Freeze on AI & History Plugin Re-Enable (`pawsh.ai`, `pawsh.history`)**: Extracted event-driven `run_ai_wakeup_loop` and `run_history_wakeup_loop` tasks that drain refresh-only `NotifyPluginUi` / `NotifyUi` events when `sink_slot` is `None` and suspend on `AwaitingSink` so GPUI can render and call `attach_sink()` instead of spinning the main thread after disabling and re-enabling `pawsh.ai` or `pawsh.history`; also cleared stale `pending_actions` after canceling tasks on AI deactivation, guarded inactive keychain refresh callbacks, and eliminated nested `ui.read()` re-acquisition in `CMD_EXPLAIN_FAILED_COMMAND`.
+
 ## [2.1.3] - 2026-12-30
 
 ### Highlights

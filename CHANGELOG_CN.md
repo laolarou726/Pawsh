@@ -8,6 +8,22 @@
 
 ## [Unreleased]
 
+## [2.1.4] - 2026-12-31
+
+### 亮点
+
+面向 Pawsh 2.1 的输入法体验、macOS Quake 下拉终端与插件稳定性精修补丁版本：推出**全平台终端区域自动切换系统英文输入法**（`[terminal].auto_switch_ime_to_english`），基于 macOS Carbon/HIToolbox TIS、Windows Win32 IMM32/TSF 与 Linux `fcitx5`/`fcitx`/`ibus` 实现无阻塞切换且绝不干扰同一窗格内的手动中文输入；升级 **macOS Quake 模式**，新增**隐藏程序坞图标**（`ActivationPolicy::Accessory`）选项并支持在全屏应用上方呼出，配合进程级 AppKit 失焦/空间切换监听与宽限期后延迟复检彻底消除浮窗残留；并修复禁用后重新启用 **`pawsh.ai` 与 `pawsh.history`** 插件时在 `HostActionSink` 挂载前触发主线程忙等假死的问题。
+
+### 新增
+
+- **全平台终端区域自动切换英文输入法（`pawsh-config`、`pawsh-app`）**：新增 `[terminal].auto_switch_ime_to_english` 配置项（默认关闭，同步更新 `config.schema.json`）、全平台可见的 **终端 → 键盘** 开关、`core.toggle_auto_switch_ime_to_english` 命令面板动作及双语设置搜索；在 `workbench/ime_switch.rs` 中实现零外部依赖、非阻塞的跨平台输入法切换（macOS Carbon/HIToolbox TIS 保留用户偏好的 ASCII 键盘布局、Windows Win32 `WM_IME_CONTROL` 配合 `SMTO_ABORTIFHUNG` 超时及 IMM32/非拉丁键盘回退并保护西方拉丁布局、Linux 后台线程驱动 `fcitx5-remote`/`fcitx-remote`/`ibus` 并在途合并），通过边沿触发的 `LayoutState::last_terminal_ime_focus` 仅在焦点进入或切换终端窗格时触发一次切换，不覆盖同一窗格内主动切回的中文输入法。
+- **macOS Quake 隐藏程序坞图标与全屏上方呼出（`pawsh-config`、`pawsh-app`）**：新增 `[window.quake].hide_dock_icon`（仅 macOS，默认关闭，同步更新 `config.schema.json`）及 **工作区与窗口 → Quake 下拉终端** 开关与双语搜索索引；动态同步 `NSApplication` 激活策略（`Regular` ↔ `Accessory`，并在启动时以无界面模式直接生效），在 Quake 模式启用期间隐藏程序坞与 `Cmd+Tab` 图标并支持浮于全屏应用上方；同时在应用 `MoveToActiveSpace | FullScreenAuxiliary` 时清除互斥的 `FullScreenPrimary` 标志。
+
+### 修复
+
+- **macOS Quake 失焦自动隐藏可靠性与空间切换修复（`pawsh-app`）**：新增进程级 AppKit 监听器 `MacosQuakeBlurMonitor`，统一订阅 `NSApplicationDidResignActiveNotification`、外部应用的 `NSWorkspaceDidActivateApplicationNotification` 与 `NSWorkspaceActiveSpaceDidChangeNotification`，配合 `is_window_blurred_away` / `is_window_on_active_space` 检测与呼出宽限期结束后的单次延迟复检，确保点击外部应用、聚焦聚光灯/菜单栏/控制中心或切换桌面空间时浮窗可靠自动收起；修正 macOS 呼出激活时机防止跳回旧桌面空间，显示前先无激活取消隐藏，且失焦隐藏时不再调用 `[NSApp hide:]` 干扰目标应用焦点。
+- **AI 助手与命令历史插件禁用重启用主线程假死修复（`pawsh.ai`、`pawsh.history`）**：重构事件驱动的 `run_ai_wakeup_loop` 与 `run_history_wakeup_loop` 唤醒循环，在 `HostActionSink` 尚未挂载时自动消费纯刷新类 `NotifyPluginUi`/`NotifyUi` 事件并在保留其他动作时于 `AwaitingSink` 挂起让出主线程，避免禁用后立即重新启用 `pawsh.ai` 或 `pawsh.history` 造成 GPUI 渲染被饿死；同步在 AI 停用取消后台任务后清理残留 `pending_actions`、为异步密钥检查回调增加活跃守卫，并消除 `CMD_EXPLAIN_FAILED_COMMAND` 中的嵌套 `ui.read()` 锁重入。
+
 ## [2.1.3] - 2026-12-30
 
 ### 亮点
