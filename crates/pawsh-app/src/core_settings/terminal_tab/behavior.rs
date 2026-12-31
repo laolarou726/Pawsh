@@ -23,7 +23,6 @@ use super::{
     dispatch_advanced_action,
 };
 
-#[cfg(target_os = "macos")]
 pub(super) fn render_keyboard_section(
     terminal: &TerminalSettings,
     i18n: &I18nSnapshot,
@@ -32,44 +31,76 @@ pub(super) fn render_keyboard_section(
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
     let comp = &theme.components;
-    let mode = terminal.option_as_alt;
+    let mut group = SettingsGroup::new(comp).motion(*motion);
 
-    let items = vec![
-        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltOff)),
-        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltLeft)),
-        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltRight)),
-        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltBoth)),
-    ];
-    let cb = on_action.clone();
-    let segmented =
-        SegmentedControl::new("term-option-as-alt-segmented", items, mode.to_index(), comp)
-            .size(ControlSize::Sm)
-            .motion(*motion)
-            .on_change(move |idx, window, cx| {
-                cb(
-                    CoreTerminalAction::SetOptionAsAlt(OptionAsAlt::from_index(idx)),
-                    window,
-                    cx,
-                );
-            });
+    #[cfg(target_os = "macos")]
+    {
+        let mode = terminal.option_as_alt;
+        let items = vec![
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltOff)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltLeft)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltRight)),
+            SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltBoth)),
+        ];
+        let cb = on_action.clone();
+        let segmented =
+            SegmentedControl::new("term-option-as-alt-segmented", items, mode.to_index(), comp)
+                .size(ControlSize::Sm)
+                .motion(*motion)
+                .on_change(move |idx, window, cx| {
+                    cb(
+                        CoreTerminalAction::SetOptionAsAlt(OptionAsAlt::from_index(idx)),
+                        window,
+                        cx,
+                    );
+                });
 
-    let desc_key = match mode {
-        OptionAsAlt::None => AppSettingsKey::KeyboardOptionAsAltDescNone,
-        OptionAsAlt::Left => AppSettingsKey::KeyboardOptionAsAltDescLeft,
-        OptionAsAlt::Right => AppSettingsKey::KeyboardOptionAsAltDescRight,
-        OptionAsAlt::Both => AppSettingsKey::KeyboardOptionAsAltDescBoth,
+        let desc_key = match mode {
+            OptionAsAlt::None => AppSettingsKey::KeyboardOptionAsAltDescNone,
+            OptionAsAlt::Left => AppSettingsKey::KeyboardOptionAsAltDescLeft,
+            OptionAsAlt::Right => AppSettingsKey::KeyboardOptionAsAltDescRight,
+            OptionAsAlt::Both => AppSettingsKey::KeyboardOptionAsAltDescBoth,
+        };
+
+        group = group.child(
+            SettingRow::new(
+                "term-option-as-alt-row",
+                i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltLabel),
+                comp,
+            )
+            .subtitle(i18n.msg_shared(desc_key))
+            .stacked(true)
+            .control(segmented)
+            .motion(*motion),
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_action;
+
+    let next_auto_ime = !terminal.auto_switch_ime_to_english;
+    let auto_ime_pos = if cfg!(target_os = "macos") {
+        GroupRowPosition::Last
+    } else {
+        GroupRowPosition::Only
     };
-
-    let group = SettingsGroup::new(comp).motion(*motion).child(
-        SettingRow::new(
-            "term-option-as-alt-row",
-            i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltLabel),
+    group = group.child(
+        ToggleRow::new(
+            "toggle-auto-switch-ime-english",
+            i18n.msg_shared(AppSettingsKey::KeyboardAutoSwitchImeLabel),
+            terminal.auto_switch_ime_to_english,
             comp,
         )
-        .subtitle(i18n.msg_shared(desc_key))
-        .stacked(true)
-        .control(segmented)
-        .motion(*motion),
+        .subtitle(i18n.msg_shared(AppSettingsKey::KeyboardAutoSwitchImeDesc))
+        .group_position(auto_ime_pos)
+        .motion(*motion)
+        .on_toggle(move |window, cx| {
+            dispatch_advanced_action(
+                TerminalAdvancedAction::SetAutoSwitchImeToEnglish(next_auto_ime),
+                window,
+                cx,
+            );
+        }),
     );
 
     div()

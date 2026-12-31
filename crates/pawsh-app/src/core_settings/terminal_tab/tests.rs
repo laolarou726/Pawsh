@@ -192,3 +192,49 @@ fn show_line_timestamps_action_and_en_zh_i18n_parity() {
         assert_ne!(en, zh);
     }
 }
+
+#[test]
+fn auto_switch_ime_to_english_action_and_en_zh_i18n_parity() {
+    use crate::i18n::AppCmdKey;
+    use pawsh_core::Locale;
+
+    let mut cfg = TerminalSettings::default();
+    assert!(!cfg.auto_switch_ime_to_english);
+    assert!(apply_terminal_advanced_action(
+        &mut cfg,
+        &TerminalAdvancedAction::SetAutoSwitchImeToEnglish(true),
+    ));
+    assert!(cfg.auto_switch_ime_to_english);
+    assert!(!apply_terminal_advanced_action(
+        &mut cfg,
+        &TerminalAdvancedAction::SetAutoSwitchImeToEnglish(true),
+    ));
+    assert!(apply_terminal_advanced_action(
+        &mut cfg,
+        &TerminalAdvancedAction::SetAutoSwitchImeToEnglish(false),
+    ));
+    assert!(!cfg.auto_switch_ime_to_english);
+
+    for (en, zh) in [
+        (
+            AppSettingsKey::KeyboardAutoSwitchImeLabel.resolve(Locale::En),
+            AppSettingsKey::KeyboardAutoSwitchImeLabel.resolve(Locale::ZhCn),
+        ),
+        (
+            AppSettingsKey::KeyboardAutoSwitchImeDesc.resolve(Locale::En),
+            AppSettingsKey::KeyboardAutoSwitchImeDesc.resolve(Locale::ZhCn),
+        ),
+        (
+            AppCmdKey::CoreToggleAutoSwitchImeTitle.resolve(Locale::En),
+            AppCmdKey::CoreToggleAutoSwitchImeTitle.resolve(Locale::ZhCn),
+        ),
+        (
+            AppCmdKey::CoreToggleAutoSwitchImeDesc.resolve(Locale::En),
+            AppCmdKey::CoreToggleAutoSwitchImeDesc.resolve(Locale::ZhCn),
+        ),
+    ] {
+        assert_ne!(en.trim(), "");
+        assert_ne!(zh.trim(), "");
+        assert_ne!(en, zh);
+    }
+}

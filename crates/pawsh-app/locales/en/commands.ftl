@@ -129,6 +129,8 @@ cmd-core-manage_launch_configs-title = Manage Launch Configs & Workspaces…
 cmd-core-manage_launch_configs-desc = Launch, delete, or revoke trust for saved launch configurations and `.pawsh/workspace.toml` project workspaces
 cmd-core-toggle_line_timestamps-title = Toggle Line Output Timestamps
 cmd-core-toggle_line_timestamps-desc = Show or hide per-line [HH:MM:SS] timestamps in the left gutter for local and remote sessions
+cmd-core-toggle_auto_switch_ime_to_english-title = Toggle Auto-Switch IME to English
+cmd-core-toggle_auto_switch_ime_to_english-desc = Automatically switch the system input method to English / ASCII mode when focusing the terminal area
 
 # Canonical Command Palette categories (queried as `cmd.category.<lower>` by palette search)
 cmd-category-terminal = Terminal

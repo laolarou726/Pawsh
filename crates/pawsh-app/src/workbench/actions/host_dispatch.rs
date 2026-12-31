@@ -1399,6 +1399,15 @@ impl PawshWorkbench {
                 cx.notify();
                 return;
             }
+            "core.toggle_auto_switch_ime_to_english" => {
+                let next = !self.state.config.terminal.auto_switch_ime_to_english;
+                self.handle_terminal_advanced_action(
+                    &crate::core_settings::TerminalAdvancedAction::SetAutoSwitchImeToEnglish(next),
+                    window,
+                    cx,
+                );
+                return;
+            }
             "core.history_search" => {
                 self.open_history_search_overlay(window, cx);
                 return;

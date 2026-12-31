@@ -129,6 +129,8 @@ cmd-core-manage_launch_configs-title = 管理启动配置与项目工作区…
 cmd-core-manage_launch_configs-desc = 打开、删除已保存的启动配置，或管理 `.pawsh/workspace.toml` 项目工作区的信任状态
 cmd-core-toggle_line_timestamps-title = 切换输出行时间戳
 cmd-core-toggle_line_timestamps-desc = 在本地与远程会话的左侧边栏显示或隐藏每行 [HH:MM:SS] 时间戳
+cmd-core-toggle_auto_switch_ime_to_english-title = 切换终端自动英文输入法
+cmd-core-toggle_auto_switch_ime_to_english-desc = 开启或关闭焦点进入终端区域时自动将系统输入法切换为英文模式
 
 # Canonical Command Palette categories (queried as `cmd.category.<lower>` by palette search)
 cmd-category-terminal = 终端

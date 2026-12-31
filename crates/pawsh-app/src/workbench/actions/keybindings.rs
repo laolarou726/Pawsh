@@ -333,6 +333,16 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         )
         .with_category("Terminal")
         .with_icon(IconName::Clock.asset_path()),
+        CommandSpec::new(
+            "core.toggle_auto_switch_ime_to_english",
+            owner.clone(),
+            "Toggle Auto-Switch IME to English",
+        )
+        .with_description(
+            "Automatically switch the system input method to English / ASCII mode when focusing the terminal area",
+        )
+        .with_category("Terminal")
+        .with_icon(IconName::Keyboard.asset_path()),
         CommandSpec::new("core.history_search", owner.clone(), "Search Command History")
             .with_description(
                 "Fuzzy-search Pawsh command history with directory, host, failed, and date filters",

@@ -281,6 +281,27 @@ fn search_covers_core_tabs_bilingual_fuzzy_external_fallback_and_cache() {
         );
     }
 
+    search_ui.search_input.set_text("auto switch ime");
+    let r_ime = search_ui.evaluate(&ctx);
+    assert!(
+        r_ime
+            .displayed
+            .iter()
+            .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("keyboard")),
+        "expected 'auto switch ime' to match Terminal -> keyboard, got {:?}",
+        r_ime.displayed
+    );
+    search_ui.search_input.set_text("英文输入法");
+    let r_ime_zh = search_ui.evaluate(&ctx);
+    assert!(
+        r_ime_zh
+            .displayed
+            .iter()
+            .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("keyboard")),
+        "expected Chinese query '英文输入法' to match Terminal -> keyboard, got {:?}",
+        r_ime_zh.displayed
+    );
+
     // Bilingual ranking parity: English query "scrollback" must rank Terminal -> Scrollback
     // #1 over the "Clear Scrollback" keybinding in BOTH English and Chinese locales.
     let mut sb_commands = CommandRegistry::new();

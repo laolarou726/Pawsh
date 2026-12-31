@@ -222,6 +222,7 @@ impl PawshWorkbench {
         tracing::debug!(?reason, "auto-hiding Quake visor on focus loss");
         self.services.quake_blur_recheck_task = None;
         self.chrome.quake_controller.visible = false;
+        self.layout.last_terminal_ime_focus = None;
         self.apply_quake_layout_with_focus(window, false, false, cx);
         cx.notify();
         true
@@ -322,6 +323,7 @@ impl PawshWorkbench {
             self.apply_quake_layout(window, true, cx);
         } else {
             self.chrome.quake_controller.visible = false;
+            self.layout.last_terminal_ime_focus = None;
             self.apply_quake_layout(window, false, cx);
         }
         cx.notify();
@@ -443,6 +445,7 @@ impl PawshWorkbench {
         let prev_plugins = self.state.config.plugins.clone();
         let prev_always_on_top = self.state.config.window.always_on_top;
         let prev_quake = self.state.config.window.quake.clone();
+        let prev_auto_ime = self.state.config.terminal.auto_switch_ime_to_english;
 
         self.services.suppress_config_saved_event = true;
         self.state.config = next_cfg;
@@ -614,6 +617,10 @@ impl PawshWorkbench {
         self.sync_all_session_watermarks(cx);
         self.sync_all_pane_scrollbars(cx);
         self.sync_window_title(window);
+        if self.state.config.terminal.auto_switch_ime_to_english != prev_auto_ime {
+            self.layout.last_terminal_ime_focus = None;
+            self.sync_terminal_auto_ime(window, cx);
+        }
         self.broadcast_host_event(
             &HostEvent::ConfigReloadedExternally { revision },
             &mut follow,
@@ -1281,6 +1288,7 @@ impl PawshWorkbench {
 
         let prev_locale = self.state.config.ui.locale;
         let prev_plugins = self.state.config.plugins.clone();
+        let prev_auto_ime = self.state.config.terminal.auto_switch_ime_to_english;
 
         if let Err(err) = self.state.config_store.save_config(&next_cfg) {
             tracing::warn!(%err, "failed to persist synced config.toml");
@@ -1432,6 +1440,10 @@ impl PawshWorkbench {
         self.sync_all_session_watermarks(cx);
         self.sync_all_pane_scrollbars(cx);
         self.sync_window_title(window);
+        if self.state.config.terminal.auto_switch_ime_to_english != prev_auto_ime {
+            self.layout.last_terminal_ime_focus = None;
+            self.sync_terminal_auto_ime(window, cx);
+        }
         self.broadcast_host_event(&HostEvent::AppearanceChanged, &mut follow, window, cx);
         self.broadcast_host_event(&HostEvent::TerminalConfigChanged, &mut follow, window, cx);
         self.bump_shared_appearance_revision(cx);

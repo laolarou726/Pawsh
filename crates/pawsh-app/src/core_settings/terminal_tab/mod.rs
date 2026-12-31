@@ -33,11 +33,9 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
-#[cfg(target_os = "macos")]
-use behavior::render_keyboard_section;
 use behavior::{
-    render_audio_bell_section, render_clipboard_section, render_paste_safety_section,
-    render_window_and_title_section,
+    render_audio_bell_section, render_clipboard_section, render_keyboard_section,
+    render_paste_safety_section, render_window_and_title_section,
 };
 use font_display::{
     render_cursor_blink_section, render_cursor_style_section, render_font_fallback_section,
@@ -369,7 +367,6 @@ pub(crate) fn render_terminal_tab_with_highlight(
     }
 
     // Category 3: Input & Bell
-    #[cfg(target_os = "macos")]
     if show("keyboard") {
         root = root.child(wrap(
             "keyboard",

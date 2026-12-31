@@ -94,6 +94,11 @@ pub struct LayoutState {
     pub panel_dock_registry: Arc<PanelDockRegistry>,
     pub(super) last_drawer_animating: bool,
     pub(crate) plugin_blocks_terminal_ime: bool,
+    /// Last terminal pane observed with active terminal-area IME focus (used for edge-triggered
+    /// auto-switch to English/ASCII IME without overriding manual CJK switches within the same pane).
+    pub(crate) last_terminal_ime_focus: Option<PaneId>,
+    #[cfg(test)]
+    pub(crate) test_ime_switch_count: usize,
 }
 
 /// Visual chrome, theme & motion policy, OS appearance signals, cached i18n snapshot,

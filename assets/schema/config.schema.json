@@ -967,6 +967,11 @@
           "default": "off",
           "description": "Audible bell mode (`off`, `system`, or `{ custom = \"<path>\" }`).\n\nPlaced after scalar fields so TOML table serialization stays valid when `Custom` is set."
         },
+        "auto_switch_ime_to_english": {
+          "default": false,
+          "description": "Automatically switch the OS input method (IME) to English / ASCII mode whenever focus\nenters the terminal area (default `false`).",
+          "type": "boolean"
+        },
         "bold_as_bright": {
           "default": true,
           "type": "boolean"
@@ -1513,6 +1518,7 @@
       "default": {
         "ambiguous_width": "narrow",
         "audio_bell": "off",
+        "auto_switch_ime_to_english": false,
         "bold_as_bright": true,
         "click_to_move_cursor": "click",
         "clipboard_read_policy": "disabled",

@@ -140,6 +140,7 @@ pub enum TerminalAdvancedAction {
     SetMinimumContrastTenths(u16),
     SetExperimentalBidi(bool),
     SetShowLineTimestamps(bool),
+    SetAutoSwitchImeToEnglish(bool),
 }
 
 /// Optional GPUI [`Global`] handler registered by the workbench to handle
@@ -304,6 +305,13 @@ pub fn apply_terminal_advanced_action(
                 return false;
             }
             settings.show_line_timestamps = *enabled;
+            true
+        }
+        TerminalAdvancedAction::SetAutoSwitchImeToEnglish(enabled) => {
+            if settings.auto_switch_ime_to_english == *enabled {
+                return false;
+            }
+            settings.auto_switch_ime_to_english = *enabled;
             true
         }
     }

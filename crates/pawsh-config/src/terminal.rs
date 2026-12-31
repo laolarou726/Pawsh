@@ -489,6 +489,10 @@ pub struct TerminalSettings {
     /// sequences instead of OS-composed layout characters (`none`, `left`, `right`, `both`).
     #[serde(default)]
     pub option_as_alt: OptionAsAlt,
+    /// Automatically switch the OS input method (IME) to English / ASCII mode whenever focus
+    /// enters the terminal area (default `false`).
+    #[serde(default)]
+    pub auto_switch_ime_to_english: bool,
     /// Allow terminal applications (e.g. `tmux`, `vim` over local PTY or SSH) to write the
     /// system clipboard via OSC 52 sequences.
     pub osc52_clipboard: bool,
@@ -563,6 +567,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             middle_click_action: Option<MiddleClickAction>,
             click_to_move_cursor: ClickToMoveCursorMode,
             option_as_alt: OptionAsAlt,
+            auto_switch_ime_to_english: bool,
             osc52_clipboard: bool,
             clipboard_read_policy: ClipboardReadPolicy,
             font_ligatures: bool,
@@ -606,6 +611,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                     middle_click_action: None,
                     click_to_move_cursor: d.click_to_move_cursor,
                     option_as_alt: d.option_as_alt,
+                    auto_switch_ime_to_english: d.auto_switch_ime_to_english,
                     osc52_clipboard: d.osc52_clipboard,
                     clipboard_read_policy: d.clipboard_read_policy,
                     font_ligatures: d.font_ligatures,
@@ -667,6 +673,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             middle_click_action,
             click_to_move_cursor: raw.click_to_move_cursor,
             option_as_alt: raw.option_as_alt,
+            auto_switch_ime_to_english: raw.auto_switch_ime_to_english,
             osc52_clipboard: raw.osc52_clipboard,
             clipboard_read_policy: raw.clipboard_read_policy,
             font_ligatures: raw.font_ligatures,
@@ -716,6 +723,7 @@ impl Default for TerminalSettings {
             middle_click_action: MiddleClickAction::Paste,
             click_to_move_cursor: ClickToMoveCursorMode::default(),
             option_as_alt: OptionAsAlt::default(),
+            auto_switch_ime_to_english: false,
             osc52_clipboard: true,
             clipboard_read_policy: ClipboardReadPolicy::Disabled,
             font_ligatures: false,
@@ -1053,6 +1061,7 @@ impl TerminalSettings {
             middle_click_action,
             click_to_move_cursor: self.click_to_move_cursor,
             option_as_alt: self.option_as_alt,
+            auto_switch_ime_to_english: self.auto_switch_ime_to_english,
             osc52_clipboard: self.osc52_clipboard,
             clipboard_read_policy: self.clipboard_read_policy,
             font_ligatures: self.font_ligatures,
@@ -1704,5 +1713,32 @@ obsolete_terminal_flag = true
         let encoded = toml::to_string_pretty(&full_cfg).unwrap();
         let decoded: crate::AppConfig = toml::from_str(&encoded).unwrap();
         assert!(decoded.terminal.show_line_timestamps);
+    }
+
+    #[test]
+    fn auto_switch_ime_to_english_defaults_false_and_roundtrips_toml() {
+        let legacy: TerminalSettings = toml::from_str("font_size = 14.0\n").unwrap();
+        assert!(!legacy.auto_switch_ime_to_english);
+        assert!(!TerminalSettings::default().auto_switch_ime_to_english);
+
+        let enabled: TerminalSettings =
+            toml::from_str("auto_switch_ime_to_english = true\n").unwrap();
+        assert!(enabled.auto_switch_ime_to_english);
+        assert!(enabled.clamped().auto_switch_ime_to_english);
+
+        let full_cfg = crate::AppConfig {
+            terminal: TerminalSettings {
+                auto_switch_ime_to_english: true,
+                ..TerminalSettings::default()
+            },
+            ..crate::AppConfig::default()
+        };
+        let encoded = toml::to_string_pretty(&full_cfg).unwrap();
+        assert!(
+            encoded.contains("auto_switch_ime_to_english = true"),
+            "expected serialized TOML to contain auto_switch_ime_to_english = true, got:\n{encoded}"
+        );
+        let decoded: crate::AppConfig = toml::from_str(&encoded).unwrap();
+        assert!(decoded.terminal.auto_switch_ime_to_english);
     }
 }

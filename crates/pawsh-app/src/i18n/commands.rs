@@ -40,6 +40,8 @@ pawsh_core::define_catalog! {
         CoreClearScrollbackDesc => "core.clear_scrollback.desc",
         CoreToggleLineTimestampsTitle => "core.toggle_line_timestamps.title",
         CoreToggleLineTimestampsDesc => "core.toggle_line_timestamps.desc",
+        CoreToggleAutoSwitchImeTitle => "core.toggle_auto_switch_ime_to_english.title",
+        CoreToggleAutoSwitchImeDesc => "core.toggle_auto_switch_ime_to_english.desc",
         CoreCopySelectionTitle => "core.copy_selection.title",
         CoreCopySelectionDesc => "core.copy_selection.desc",
         CorePasteClipboardTitle => "core.paste_clipboard.title",

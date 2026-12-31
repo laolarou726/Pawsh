@@ -59,6 +59,7 @@ fn register_core_commands_gates_check_updates_on_platform() {
         "core.copy_last_output",
         "core.copy_last_command",
         "core.rerun_last_command",
+        "core.toggle_auto_switch_ime_to_english",
     ] {
         let spec = registry
             .get(&CommandId::from(id))

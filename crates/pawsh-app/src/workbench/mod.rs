@@ -16,6 +16,7 @@ pub mod external_plugins;
 mod external_plugins_input;
 pub mod external_ui;
 pub mod history_overlay;
+pub(crate) mod ime_switch;
 pub mod input;
 pub mod ipc_handler;
 pub mod launch_configs;

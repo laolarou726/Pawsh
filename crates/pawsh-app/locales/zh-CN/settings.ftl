@@ -225,6 +225,8 @@ core-keyboard-option_as_alt-desc-none = 保留 macOS 键盘字符组合（@、�
 core-keyboard-option_as_alt-desc-left = 左侧 Option 发送 Meta/Alt 转义序列；右侧 Option 保留字符组合（依赖硬件修饰键标志）
 core-keyboard-option_as_alt-desc-right = 右侧 Option 发送 Meta/Alt 转义序列；左侧 Option 保留字符组合（依赖硬件修饰键标志）
 core-keyboard-option_as_alt-desc-both = 两侧 Option 均发送 Meta/Alt 转义序列（ESC + 按键或 Kitty CSI u Alt 修饰符）
+core-keyboard-auto_switch_ime-label = 终端区域自动切换英文输入法
+core-keyboard-auto_switch_ime-desc = 当焦点进入终端区域时，自动将系统输入法切换为英文 / ASCII 模式
 
 # Clipboard & mouse + OSC 52 read policy
 core-clipboard-section = 剪贴板与鼠标

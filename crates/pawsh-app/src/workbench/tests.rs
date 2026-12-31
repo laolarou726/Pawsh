@@ -558,6 +558,8 @@ impl PawshWorkbench {
                 panel_dock_registry: Arc::new(PanelDockRegistry::new()),
                 last_drawer_animating: false,
                 plugin_blocks_terminal_ime: false,
+                last_terminal_ime_focus: None,
+                test_ime_switch_count: 0,
             },
             chrome: ChromeState {
                 theme: Arc::clone(&theme),
@@ -1387,6 +1389,8 @@ impl PawshWorkbench {
                 panel_dock_registry: Arc::new(PanelDockRegistry::new()),
                 last_drawer_animating: false,
                 plugin_blocks_terminal_ime: false,
+                last_terminal_ime_focus: None,
+                test_ime_switch_count: 0,
             },
             chrome: ChromeState {
                 theme: Arc::clone(&theme),

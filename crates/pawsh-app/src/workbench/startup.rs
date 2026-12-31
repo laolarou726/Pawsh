@@ -737,6 +737,7 @@ impl PawshWorkbench {
                     cx,
                 );
                 this.chrome.window_active = false;
+                this.layout.last_terminal_ime_focus = None;
                 for pane in this.sessions.pane_views.values() {
                     pane.update(cx, |p, cx| p.set_window_active(false, cx));
                 }
@@ -774,6 +775,7 @@ impl PawshWorkbench {
             for pane in this.sessions.desktop_pane_views.values() {
                 pane.update(cx, |p, cx| p.set_window_active(true, cx));
             }
+            this.sync_terminal_auto_ime(window, cx);
             if this.chrome.quake_controller.visor_active && !this.chrome.quake_controller.visible {
                 this.chrome.quake_controller.mark_shown(Instant::now());
             }
@@ -1496,6 +1498,9 @@ impl PawshWorkbench {
                 panel_dock_registry,
                 last_drawer_animating: false,
                 plugin_blocks_terminal_ime: false,
+                last_terminal_ime_focus: None,
+                #[cfg(test)]
+                test_ime_switch_count: 0,
             },
             chrome: super::ChromeState {
                 theme,

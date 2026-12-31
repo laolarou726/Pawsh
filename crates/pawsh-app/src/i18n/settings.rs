@@ -234,6 +234,8 @@ pawsh_core::define_catalog! {
         KeyboardOptionAsAltDescLeft => "keyboard.option_as_alt.desc.left",
         KeyboardOptionAsAltDescRight => "keyboard.option_as_alt.desc.right",
         KeyboardOptionAsAltDescBoth => "keyboard.option_as_alt.desc.both",
+        KeyboardAutoSwitchImeLabel => "keyboard.auto_switch_ime.label",
+        KeyboardAutoSwitchImeDesc => "keyboard.auto_switch_ime.desc",
 
         // Clipboard & mouse + OSC 52 read policy
         ClipboardSection => "clipboard.section",

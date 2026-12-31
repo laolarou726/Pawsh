@@ -776,6 +776,13 @@ impl PawshWorkbench {
                     persist = true;
                 }
             }
+            TerminalAdvancedAction::SetAutoSwitchImeToEnglish(_) => {
+                if apply_terminal_advanced_action(&mut self.state.config.terminal, action) {
+                    self.layout.last_terminal_ime_focus = None;
+                    self.sync_terminal_auto_ime(window, cx);
+                    persist = true;
+                }
+            }
             other => {
                 if matches!(other, TerminalAdvancedAction::SetFontLigatures(false)) {
                     self.state.terminal_ui.font_features_focused = false;

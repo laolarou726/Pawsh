@@ -1863,10 +1863,25 @@ impl Render for PawshWorkbench {
         }
 
         let ime_entity = cx.entity();
+        let ime_entity_prepaint = ime_entity.clone();
         let ime_focus = self.layout.focus_handle.clone();
         let ime_bridge = canvas(
-            |_, window, cx| {
+            move |_, window, cx| {
                 pawsh_components::finish_window_ime_caret_frame(window, cx);
+                let should_sync_ime = {
+                    let wb = ime_entity_prepaint.read(cx);
+                    wb.state.config.terminal.auto_switch_ime_to_english
+                        && wb.focused_terminal_pane_for_ime(window, cx)
+                            != wb.layout.last_terminal_ime_focus
+                };
+                if should_sync_ime {
+                    let weak = ime_entity_prepaint.downgrade();
+                    window.defer(cx, move |window, cx| {
+                        let _ = weak.update(cx, |wb, cx| {
+                            wb.sync_terminal_auto_ime(window, cx);
+                        });
+                    });
+                }
             },
             move |bounds, (), window, cx| {
                 window.handle_input(&ime_focus, ElementInputHandler::new(bounds, ime_entity), cx);

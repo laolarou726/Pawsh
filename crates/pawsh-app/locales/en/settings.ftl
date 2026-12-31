@@ -242,6 +242,8 @@ core-keyboard-option_as_alt-desc-none = Compose macOS layout characters (@, €,
 core-keyboard-option_as_alt-desc-left = Left Option sends Meta/Alt escape sequences; Right Option composes layout characters (requires hardware Option flags)
 core-keyboard-option_as_alt-desc-right = Right Option sends Meta/Alt escape sequences; Left Option composes layout characters (requires hardware Option flags)
 core-keyboard-option_as_alt-desc-both = Both Option keys send Meta/Alt escape sequences (ESC + key or Kitty CSI u Alt modifier)
+core-keyboard-auto_switch_ime-label = Auto-Switch IME to English
+core-keyboard-auto_switch_ime-desc = Automatically switch the system input method to English / ASCII mode when focusing the terminal area
 
 # Clipboard & mouse + OSC 52 read policy
 core-clipboard-section = CLIPBOARD & MOUSE

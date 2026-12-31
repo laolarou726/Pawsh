@@ -2646,6 +2646,60 @@ impl PawshWorkbench {
         }
         None
     }
+
+    /// Returns the active terminal [`PaneId`] currently owning keyboard/IME focus inside an active
+    /// workbench window, or `None` when the window is inactive, a modal/settings/overlay/popover/
+    /// textbox/plugin input owns focus, or the active view is a non-terminal plugin/desktop pane.
+    pub(crate) fn focused_terminal_pane_for_ime(
+        &self,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> Option<pawsh_core::PaneId> {
+        if !self.chrome.window_active
+            || !self.layout.focus_handle.is_focused(window)
+            || !self.terminal_owns_ime_focus()
+            || pawsh_components::focused_text_input_ime_rect(window, cx).is_some()
+        {
+            return None;
+        }
+        let (pane_id, _) = self.state.active_pane_and_session()?;
+        if self.sessions.desktop_pane_views.contains_key(&pane_id) {
+            return None;
+        }
+        let pane = self.sessions.pane_views.get(&pane_id)?;
+        let pane_ref = pane.read(cx);
+        (pane_ref.is_focused() && pane_ref.is_visible() && !pane_ref.has_pending_paste())
+            .then_some(pane_id)
+    }
+
+    /// Synchronizes edge-triggered terminal focus tracking and switches the OS IME to English /
+    /// ASCII mode whenever focus enters a terminal pane (or moves to a different terminal pane)
+    /// while `terminal.auto_switch_ime_to_english` is enabled.
+    ///
+    /// Staying within the same focused terminal pane never re-triggers the switch, so users who
+    /// intentionally switch to a CJK IME inside a pane are never overridden while typing there.
+    pub(crate) fn sync_terminal_auto_ime(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.state.config.terminal.auto_switch_ime_to_english {
+            self.layout.last_terminal_ime_focus = None;
+            return false;
+        }
+        let current = self.focused_terminal_pane_for_ime(window, cx);
+        let prev = self.layout.last_terminal_ime_focus;
+        self.layout.last_terminal_ime_focus = current;
+        if current.is_some() && current != prev {
+            #[cfg(test)]
+            {
+                self.layout.test_ime_switch_count += 1;
+            }
+            super::ime_switch::request_switch_ime_to_english(window, &self.chrome.window_alive, cx);
+            return true;
+        }
+        false
+    }
 }
 
 impl EntityInputHandler for PawshWorkbench {
@@ -4459,6 +4513,233 @@ mod tests {
                     "committed IME text must not leak to terminal behind an open popover"
                 );
                 wb.set_active_popover(None, cx);
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn auto_switch_ime_to_english_tracks_terminal_focus_transitions(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::core_settings::TerminalAdvancedAction;
+        use crate::workbench::external_ui::{
+            ActiveExternalDrawerState, ExternalFormFieldKindUi, ExternalFormFieldUi,
+            ExternalPanelNodeUi, ExternalPanelUi,
+        };
+        use gpui_kit::AppContext as _;
+
+        let mut pane1_out = None;
+        let mut pane2_out = None;
+        let window = cx.open_window(size(px(1100.0), px(720.0)), |window, cx| {
+            let (mut wb, pane1, _sess1, pane2, _sess2) =
+                PawshWorkbench::new_split_for_test(window, cx);
+            wb.chrome.motion = pawsh_motion::MotionPolicy::instant();
+            wb.layout.focus_handle.focus(window, cx);
+            pane1_out = Some(pane1);
+            pane2_out = Some(pane2);
+            wb
+        });
+        let pane1 = pane1_out.expect("pane1");
+        let pane2 = pane2_out.expect("pane2");
+
+        let draw_and_flush = |cx: &mut gpui_kit::TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            cx.run_until_parked();
+        };
+
+        // 1. Feature defaults to `false`: drawing and focus changes never trigger an OS IME switch.
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, window, cx| {
+                assert!(!wb.state.config.terminal.auto_switch_ime_to_english);
+                assert_eq!(wb.layout.test_ime_switch_count, 0);
+                wb.focus_pane_by_id(pane2, window, cx);
+                wb.focus_pane_by_id(pane1, window, cx);
+            })
+            .unwrap();
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.layout.test_ime_switch_count, 0);
+            })
+            .unwrap();
+
+        // 2. Enabling the option while terminal `pane1` is focused immediately switches once.
+        window
+            .update(cx, |wb, window, cx| {
+                wb.handle_terminal_advanced_action(
+                    &TerminalAdvancedAction::SetAutoSwitchImeToEnglish(true),
+                    window,
+                    cx,
+                );
+                assert!(wb.state.config.terminal.auto_switch_ime_to_english);
+                assert_eq!(wb.layout.last_terminal_ime_focus, Some(pane1));
+                assert_eq!(wb.layout.test_ime_switch_count, 1);
+            })
+            .unwrap();
+
+        // 3. Repeated frames within the same focused terminal pane must NOT re-trigger
+        //    (so manual CJK switching inside a pane is never overridden).
+        draw_and_flush(cx);
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.layout.last_terminal_ime_focus, Some(pane1));
+                assert_eq!(wb.layout.test_ime_switch_count, 1);
+            })
+            .unwrap();
+
+        // 4. Opening Settings leaves terminal focus (`None`) without switching; closing Settings
+        //    returns focus to `pane1` and triggers a switch.
+        window
+            .update(cx, |wb, _, cx| {
+                wb.state.settings_open = true;
+                cx.notify();
+            })
+            .unwrap();
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, _, cx| {
+                assert_eq!(wb.layout.last_terminal_ime_focus, None);
+                assert_eq!(wb.layout.test_ime_switch_count, 1);
+                wb.state.settings_open = false;
+                cx.notify();
+            })
+            .unwrap();
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.layout.last_terminal_ime_focus, Some(pane1));
+                assert_eq!(wb.layout.test_ime_switch_count, 2);
+            })
+            .unwrap();
+
+        // 5. Focusing a docked drawer text input clears terminal focus; clicking back into the
+        //    terminal pane blurs the drawer and triggers a switch.
+        window
+            .update(cx, |wb, _, cx| {
+                let mut drawer = ActiveExternalDrawerState::open(ExternalPanelUi {
+                    plugin_id: "test.ime.auto".to_string(),
+                    id: "main".to_string(),
+                    title: "Drawer".to_string(),
+                    subtitle: None,
+                    children: vec![ExternalPanelNodeUi::Form {
+                        id: "f".to_string(),
+                        submit_label: "Go".to_string(),
+                        command: "cmd".to_string(),
+                        fields: vec![ExternalFormFieldUi {
+                            name: "query".to_string(),
+                            label: "Query".to_string(),
+                            placeholder: Some("Type...".to_string()),
+                            value: String::new(),
+                            kind: ExternalFormFieldKindUi::Text,
+                            options: Vec::new(),
+                        }],
+                    }],
+                });
+                drawer.focused_field = drawer.text_fields.keys().next().cloned();
+                assert!(drawer.focused_field.is_some());
+                wb.overlays.external_drawer = Some(drawer);
+                cx.notify();
+            })
+            .unwrap();
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, window, cx| {
+                assert_eq!(wb.layout.last_terminal_ime_focus, None);
+                assert_eq!(wb.layout.test_ime_switch_count, 2);
+                wb.focus_pane_by_id(pane1, window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.layout.last_terminal_ime_focus, Some(pane1));
+                assert_eq!(wb.layout.test_ime_switch_count, 3);
+                wb.overlays.external_drawer = None;
+            })
+            .unwrap();
+
+        // 6. Moving focus to a different split pane (`pane2`) triggers an English switch.
+        window
+            .update(cx, |wb, window, cx| {
+                wb.focus_pane_by_id(pane2, window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.layout.last_terminal_ime_focus, Some(pane2));
+                assert_eq!(wb.layout.test_ime_switch_count, 4);
+            })
+            .unwrap();
+
+        // 7. Window deactivation clears tracked terminal focus; window reactivation triggers once.
+        window
+            .update(cx, |wb, window, cx| {
+                wb.chrome.window_active = false;
+                wb.layout.last_terminal_ime_focus = None;
+                assert!(!wb.sync_terminal_auto_ime(window, cx));
+                assert_eq!(wb.layout.test_ime_switch_count, 4);
+
+                wb.chrome.window_active = true;
+                assert!(wb.sync_terminal_auto_ime(window, cx));
+                assert_eq!(wb.layout.last_terminal_ime_focus, Some(pane2));
+                assert_eq!(wb.layout.test_ime_switch_count, 5);
+            })
+            .unwrap();
+
+        // 8. Opening a blocking popover suspends terminal focus; closing it triggers again.
+        window
+            .update(cx, |wb, _, cx| {
+                wb.set_active_popover(
+                    Some(pawsh_plugin_api::OverlayId::from("pawsh.test.popover")),
+                    cx,
+                );
+                cx.notify();
+            })
+            .unwrap();
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, _, cx| {
+                assert_eq!(wb.layout.last_terminal_ime_focus, None);
+                assert_eq!(wb.layout.test_ime_switch_count, 5);
+                wb.set_active_popover(None, cx);
+                cx.notify();
+            })
+            .unwrap();
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.layout.last_terminal_ime_focus, Some(pane2));
+                assert_eq!(wb.layout.test_ime_switch_count, 6);
+            })
+            .unwrap();
+
+        // 9. Toggling off via core command disables further switches cleanly.
+        window
+            .update(cx, |wb, window, cx| {
+                wb.dispatch_host_actions(
+                    vec![pawsh_plugin_api::HostAction::invoke_command(
+                        "core.toggle_auto_switch_ime_to_english",
+                    )],
+                    window,
+                    cx,
+                );
+                assert!(!wb.state.config.terminal.auto_switch_ime_to_english);
+                assert_eq!(wb.layout.last_terminal_ime_focus, None);
+                wb.focus_pane_by_id(pane1, window, cx);
+                cx.notify();
+            })
+            .unwrap();
+        draw_and_flush(cx);
+        window
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.layout.test_ime_switch_count, 6);
             })
             .unwrap();
     }
