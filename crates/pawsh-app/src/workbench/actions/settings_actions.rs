@@ -1508,6 +1508,10 @@ impl PawshWorkbench {
             CoreWorkspaceAction::SetQuakeHideOnBlur(enabled) => {
                 self.state.config.window.quake.hide_on_blur = enabled;
             }
+            CoreWorkspaceAction::SetQuakeHideDockIcon(enabled) => {
+                self.state.config.window.quake.hide_dock_icon = enabled;
+                self.sync_macos_quake_dock_icon(window, cx);
+            }
             CoreWorkspaceAction::SetQuakeWidthPercent(pct) => {
                 self.state.config.window.quake.width_percent = pct.clamp(
                     pawsh_config::QuakeSettings::MIN_WIDTH_PERCENT,

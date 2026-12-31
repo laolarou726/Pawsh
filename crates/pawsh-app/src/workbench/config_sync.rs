@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 impl PawshWorkbench {
     // --- P2.6 Window Modes (Always on Top & Quake Visor) ---
@@ -75,16 +75,156 @@ impl PawshWorkbench {
         visible: bool,
         cx: &gpui_kit::App,
     ) {
+        self.apply_quake_layout_with_focus(window, visible, true, cx);
+    }
+
+    pub(super) fn apply_quake_layout_with_focus(
+        &mut self,
+        window: &mut Window,
+        visible: bool,
+        return_focus_to_prev_app: bool,
+        cx: &gpui_kit::App,
+    ) {
         let can_hide = Self::quake_can_hide_completely(cx);
-        window_modes::apply_quake_window_geometry(
+        window_modes::apply_quake_window_geometry_with_focus(
             window,
             &self.state.config.window.quake,
             visible,
             can_hide,
+            return_focus_to_prev_app,
             Some(&self.chrome.quake_controller.saved_macos_collection_behavior),
             &self.chrome.window_alive,
             cx,
         );
+    }
+
+    /// Synchronizes macOS's Dock icon visibility (`NSApplicationActivationPolicyAccessory` vs
+    /// `Regular`) with `config.window.quake.enabled && config.window.quake.hide_dock_icon`.
+    ///
+    /// When exiting Quake mode, this always restores the Dock icon cleanly regardless of whether
+    /// `hide_dock_icon` remains opted-in for the next time Quake mode is enabled.
+    pub(crate) fn sync_macos_quake_dock_icon(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let should_hide_dock =
+            self.state.config.window.quake.enabled && self.state.config.window.quake.hide_dock_icon;
+        if window_modes::apply_macos_dock_icon_hidden(
+            should_hide_dock,
+            window,
+            &self.chrome.window_alive,
+            cx,
+        ) && self.chrome.quake_controller.visor_active
+            && self.chrome.quake_controller.visible
+        {
+            // macOS briefly deactivates the app when switching Regular -> Accessory; refresh the
+            // summon grace window so that transition bounce never triggers `hide_on_blur`.
+            self.chrome.quake_controller.mark_shown(Instant::now());
+            self.services.quake_blur_recheck_task = None;
+        }
+    }
+
+    /// Returns `true` when this window currently owns the active Quake drop-down visor.
+    #[must_use]
+    pub const fn is_quake_visor_active(&self) -> bool {
+        self.chrome.quake_controller.visor_active
+    }
+
+    /// Returns `true` when this window currently owns a visible Quake visor with `hide_on_blur`
+    /// active and no blocking modal, settings overlay, popover, or file transfer open.
+    #[must_use]
+    pub(crate) fn is_quake_blur_hide_eligible(&self) -> bool {
+        self.chrome.quake_controller.visor_active
+            && self.state.config.window.quake.enabled
+            && self.state.config.window.quake.hide_on_blur
+            && !self.chrome.quake_controller.keep_open_pinned
+            && self.chrome.quake_controller.visible
+            && !self.state.settings_open
+            && self.state.active_overlay.is_none()
+            && self.state.active_popover.is_none()
+            && !self.overlays.close_confirm_open
+            && self.overlays.command_guard_pending.is_none()
+            && self.overlays.mcp_approval_pending.is_none()
+            && self.sessions.active_transfer.is_none()
+            && !self.has_blocking_launch_modal()
+    }
+
+    /// Evaluates whether the Quake visor should auto-hide in response to a window deactivation,
+    /// native macOS `NSApplicationDidResignActive` / `NSWorkspace` activation notification,
+    /// Space transition, or post-grace deferred re-check.
+    ///
+    /// Returns `true` when the visor was hidden.
+    pub fn handle_quake_blur(
+        &mut self,
+        reason: window_modes::QuakeBlurReason,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_quake_blur_hide_eligible() {
+            return false;
+        }
+
+        let now = Instant::now();
+        if let Some(remaining) = self.chrome.quake_controller.remaining_show_grace(now) {
+            // If focus genuinely left during the summon grace window (e.g. quick click away or
+            // Space transition blur that never re-focuses), schedule a single post-grace recheck
+            // so the visor does not stay stranded on screen forever.
+            let win_handle = window.window_handle();
+            let delay = remaining + Duration::from_millis(25);
+            self.services.quake_blur_recheck_task = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = win_handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |wb, cx| {
+                        let _ = wb.handle_quake_blur(
+                            window_modes::QuakeBlurReason::PostGraceRecheck,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+            }));
+            tracing::debug!(
+                ?reason,
+                remaining_ms = remaining.as_millis(),
+                "deferred Quake blur-hide recheck until summon grace window expires"
+            );
+            return false;
+        }
+
+        let should_hide = match reason {
+            window_modes::QuakeBlurReason::SpaceChanged => {
+                !window_modes::is_native_window_on_active_space(window)
+                    || window_modes::is_native_window_blurred_to_external_app(window)
+            }
+            window_modes::QuakeBlurReason::PostGraceRecheck => {
+                #[cfg(target_os = "macos")]
+                {
+                    window_modes::is_native_window_blurred_to_external_app(window)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    !window.is_window_active()
+                        && window_modes::is_native_window_blurred_to_external_app(window)
+                }
+            }
+            window_modes::QuakeBlurReason::WindowDeactivated
+            | window_modes::QuakeBlurReason::AppDeactivated => {
+                window_modes::is_native_window_blurred_to_external_app(window)
+            }
+        };
+
+        if !should_hide {
+            tracing::debug!(
+                ?reason,
+                window_active = window.is_window_active(),
+                "skipped Quake blur-hide because focus remained within Pawsh"
+            );
+            return false;
+        }
+
+        tracing::debug!(?reason, "auto-hiding Quake visor on focus loss");
+        self.services.quake_blur_recheck_task = None;
+        self.chrome.quake_controller.visible = false;
+        self.apply_quake_layout_with_focus(window, false, false, cx);
+        cx.notify();
+        true
     }
 
     /// Enables or disables Quake visor mode on this window, saving/restoring normal window
@@ -95,6 +235,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.services.quake_blur_recheck_task = None;
         if enabled {
             if !self.chrome.quake_controller.visor_active
                 && self.chrome.quake_controller.saved_normal_bounds.is_none()
@@ -106,6 +247,7 @@ impl PawshWorkbench {
             self.chrome.quake_controller.visor_active = true;
             self.chrome.quake_controller.mark_shown(Instant::now());
             self.sync_quake_global_hotkey(window, cx);
+            self.sync_macos_quake_dock_icon(window, cx);
             self.apply_quake_layout(window, true, cx);
         } else {
             let was_visor = self.chrome.quake_controller.visor_active;
@@ -115,6 +257,7 @@ impl PawshWorkbench {
             self.chrome.quake_controller.keep_open_pinned = false;
             self.chrome.quake_controller.saved_pre_zen_layout = None;
             self.sync_quake_global_hotkey(window, cx);
+            self.sync_macos_quake_dock_icon(window, cx);
             if was_visor {
                 let saved = self.chrome.quake_controller.saved_normal_bounds.take();
                 window_modes::restore_normal_window_geometry(
@@ -173,6 +316,7 @@ impl PawshWorkbench {
         let currently_hidden = !self.chrome.quake_controller.visible
             || window_modes::is_native_window_hidden_or_minimized(window);
         let next_visible = currently_hidden;
+        self.services.quake_blur_recheck_task = None;
         if next_visible {
             self.chrome.quake_controller.mark_shown(now);
             self.apply_quake_layout(window, true, cx);
@@ -205,6 +349,7 @@ impl PawshWorkbench {
             && (!self.chrome.quake_controller.visible
                 || window_modes::is_native_window_hidden_or_minimized(window))
         {
+            self.services.quake_blur_recheck_task = None;
             self.chrome.quake_controller.mark_shown(Instant::now());
             self.apply_quake_layout(window, true, cx);
             cx.notify();
@@ -415,27 +560,32 @@ impl PawshWorkbench {
         }
         if self.state.config.window.quake != prev_quake {
             let now_enabled = self.state.config.window.quake.enabled;
-            if now_enabled != prev_quake.enabled {
-                if now_enabled {
-                    if self.chrome.quake_controller.visor_active
-                        || !any_other_workbench_visor_active(window.window_handle(), cx)
-                    {
-                        self.set_quake_enabled(true, window, cx);
+            if now_enabled == prev_quake.enabled {
+                if self.state.config.window.quake.hide_dock_icon != prev_quake.hide_dock_icon {
+                    self.sync_macos_quake_dock_icon(window, cx);
+                }
+                if self.chrome.quake_controller.visor_active {
+                    self.sync_quake_global_hotkey(window, cx);
+                    let geom_changed = self.state.config.window.quake.edge != prev_quake.edge
+                        || self.state.config.window.quake.height_percent
+                            != prev_quake.height_percent
+                        || self.state.config.window.quake.width_percent != prev_quake.width_percent
+                        || self.state.config.window.quake.edge_margin_px
+                            != prev_quake.edge_margin_px
+                        || self.state.config.window.quake.monitor != prev_quake.monitor;
+                    if geom_changed && self.chrome.quake_controller.visible {
+                        self.chrome.quake_controller.mark_shown(Instant::now());
+                        self.apply_quake_layout(window, true, cx);
                     }
-                } else {
-                    self.set_quake_enabled(false, window, cx);
                 }
-            } else if self.chrome.quake_controller.visor_active {
-                self.sync_quake_global_hotkey(window, cx);
-                let geom_changed = self.state.config.window.quake.edge != prev_quake.edge
-                    || self.state.config.window.quake.height_percent != prev_quake.height_percent
-                    || self.state.config.window.quake.width_percent != prev_quake.width_percent
-                    || self.state.config.window.quake.edge_margin_px != prev_quake.edge_margin_px
-                    || self.state.config.window.quake.monitor != prev_quake.monitor;
-                if geom_changed && self.chrome.quake_controller.visible {
-                    self.chrome.quake_controller.mark_shown(Instant::now());
-                    self.apply_quake_layout(window, true, cx);
+            } else if now_enabled {
+                if self.chrome.quake_controller.visor_active
+                    || !any_other_workbench_visor_active(window.window_handle(), cx)
+                {
+                    self.set_quake_enabled(true, window, cx);
                 }
+            } else {
+                self.set_quake_enabled(false, window, cx);
             }
         } else if self.chrome.quake_controller.visor_active {
             self.sync_quake_global_hotkey(window, cx);

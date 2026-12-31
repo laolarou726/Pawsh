@@ -29,9 +29,102 @@ pub use quake::compute_macos_quake_nsrect;
 #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos")), test))]
 pub use quake::compute_physical_quake_rect;
 pub use quake::{
-    MACOS_COLLECTION_BEHAVIOR_UNSET, QUAKE_SHOW_BLUR_GRACE, QUAKE_TOGGLE_DEBOUNCE,
+    MACOS_COLLECTION_BEHAVIOR_UNSET, QUAKE_SHOW_BLUR_GRACE, QUAKE_TOGGLE_DEBOUNCE, QuakeBlurReason,
     QuakeWindowController, compute_quake_bounds, resolve_quake_display,
 };
+
+#[cfg(target_os = "macos")]
+pub use macos_native::MacosQuakeBlurMonitor;
+
+#[cfg(target_os = "macos")]
+static MACOS_DOCK_ICON_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Records the initial macOS `NSApplicationActivationPolicy` applied before `application.run`
+/// (`WindowingRequest::Headless` -> `ActivationPolicy::Accessory`) so subsequent workbench syncs
+/// avoid redundant policy flips.
+pub fn mark_macos_dock_icon_hidden_initial(hidden: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        MACOS_DOCK_ICON_HIDDEN.store(hidden, Ordering::Release);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = hidden;
+    }
+}
+
+/// Applies the macOS Dock icon visibility policy (`ActivationPolicy::Accessory` when `hidden`,
+/// `ActivationPolicy::Regular` otherwise) only when it differs from the currently active policy.
+///
+/// Returns `true` when the activation policy actually transitioned (so callers can refresh the
+/// Quake blur grace window across macOS's brief `Regular -> Accessory` deactivation bounce).
+pub fn apply_macos_dock_icon_hidden(
+    hidden: bool,
+    window: &Window,
+    window_alive: &Arc<AtomicBool>,
+    cx: &mut App,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let prev = MACOS_DOCK_ICON_HIDDEN.swap(hidden, Ordering::AcqRel);
+        if prev == hidden {
+            return false;
+        }
+        let policy = if hidden {
+            gpui_kit::ActivationPolicy::Accessory
+        } else {
+            gpui_kit::ActivationPolicy::Regular
+        };
+        cx.set_activation_policy(policy);
+        if let Some(ns_view_addr) = macos_native::resolve_ns_view_addr(window) {
+            let alive = Arc::clone(window_alive);
+            cx.spawn(async move |cx| {
+                // Allow WindowServer to complete the activation-policy transition before restoring
+                // key/active status on the visible window (fixes both Regular -> Accessory blur
+                // bounce and Accessory -> Regular menu bar reactivation).
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                if !alive.load(Ordering::Acquire) {
+                    return;
+                }
+                cx.foreground_executor()
+                    .spawn(async move {
+                        if !alive.load(Ordering::Acquire) {
+                            return;
+                        }
+                        macos_native::reactivate_window_if_visible(ns_view_addr);
+                    })
+                    .detach();
+            })
+            .detach();
+        }
+        tracing::info!(
+            hide_dock_icon = hidden,
+            "updated macOS Quake Dock icon activation policy"
+        );
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (hidden, window, window_alive, cx);
+        false
+    }
+}
+
+/// Returns `true` when `window` currently resides on the active macOS Space (always `true` on
+/// non-macOS targets or headless test windows).
+pub fn is_native_window_on_active_space(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_native::is_window_on_active_space(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        true
+    }
+}
 
 #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"))))]
 use quake::f64_to_i32;
@@ -127,7 +220,7 @@ pub fn is_native_window_blurred_to_external_app(window: &Window) -> bool {
 
     #[cfg(target_os = "macos")]
     {
-        macos_native::is_app_inactive(window)
+        macos_native::is_window_blurred_away(window)
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -320,10 +413,40 @@ pub fn apply_quake_window_geometry(
     window_alive: &Arc<AtomicBool>,
     cx: &App,
 ) {
+    apply_quake_window_geometry_with_focus(
+        window,
+        quake_cfg,
+        visible,
+        can_hide_completely,
+        true,
+        saved_macos_behavior,
+        window_alive,
+        cx,
+    );
+}
+
+/// Variant of [`apply_quake_window_geometry`] controlling whether hiding on macOS should also
+/// call `[NSApp hide:]` to return focus to the previously active application (`true` for manual
+/// toggle-hide; `false` for blur-hide where focus already moved to the user's target surface).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Quake geometry application threads window, config, visibility, hotkey flag, focus-return flag, macOS restore slot, liveness flag, and App"
+)]
+pub fn apply_quake_window_geometry_with_focus(
+    window: &mut Window,
+    quake_cfg: &QuakeSettings,
+    visible: bool,
+    can_hide_completely: bool,
+    return_focus_to_prev_app: bool,
+    saved_macos_behavior: Option<&Arc<AtomicUsize>>,
+    window_alive: &Arc<AtomicBool>,
+    cx: &App,
+) {
     let clamped = quake_cfg.clamped();
     let _ = (
         &clamped,
         can_hide_completely,
+        return_focus_to_prev_app,
         saved_macos_behavior,
         window_alive,
     );
@@ -363,6 +486,7 @@ pub fn apply_quake_window_geometry(
                         ns_view_addr,
                         &clamped,
                         visible,
+                        return_focus_to_prev_app,
                         behavior_slot.as_ref(),
                     );
                 })

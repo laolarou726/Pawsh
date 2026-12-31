@@ -261,6 +261,7 @@ pub enum CoreWorkspaceAction {
     SetQuakeEdgeMarginPx(u8),
     SetQuakeMonitor(QuakeMonitor),
     SetQuakeHideOnBlur(bool),
+    SetQuakeHideDockIcon(bool),
     ApplyQuakeLayoutPreset(QuakeLayoutPreset),
     SetQuakeSwapBars(bool),
     SetQuakeCompactBars(bool),
@@ -1485,7 +1486,11 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 )
                 .indent(true)
                 .disabled(!quake.enabled)
-                .group_position(GroupRowPosition::Last)
+                .group_position(if cfg!(target_os = "macos") {
+                    GroupRowPosition::Middle
+                } else {
+                    GroupRowPosition::Last
+                })
                 .motion(*motion)
                 .on_toggle(move |window, cx| {
                     quake_blur_cb(
@@ -1495,6 +1500,31 @@ pub(crate) fn render_workspace_tab_with_highlight(
                     );
                 }),
             );
+        #[cfg(target_os = "macos")]
+        {
+            let quake_hide_dock_icon = quake.hide_dock_icon;
+            let quake_dock_cb = Rc::clone(on_action);
+            quake_group = quake_group.child(
+                ToggleRow::new(
+                    "ws-quake-hide-dock-icon",
+                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideDockIconTitle),
+                    quake.hide_dock_icon,
+                    ct,
+                )
+                .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideDockIconDesc))
+                .indent(true)
+                .disabled(!quake.enabled)
+                .group_position(GroupRowPosition::Last)
+                .motion(*motion)
+                .on_toggle(move |window, cx| {
+                    quake_dock_cb(
+                        CoreWorkspaceAction::SetQuakeHideDockIcon(!quake_hide_dock_icon),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+        }
     } else {
         quake_group = quake_group.child(
             div()

@@ -359,6 +359,8 @@ pub struct QuakeSettings {
     pub edge_margin_px: u8,
     /// Automatically hide the Quake window when it loses OS focus (default `true`).
     pub hide_on_blur: bool,
+    /// Hide the macOS Dock icon while Quake visor mode is active (macOS only; default `false`).
+    pub hide_dock_icon: bool,
     /// Target monitor (`"active"`, `"primary"`, monitor index, or OS display name).
     pub monitor: QuakeMonitor,
     /// UI chrome layout overrides applied while this window is in Quake visor mode.
@@ -375,6 +377,7 @@ impl Default for QuakeSettings {
             width_percent: Self::DEFAULT_WIDTH_PERCENT,
             edge_margin_px: 0,
             hide_on_blur: true,
+            hide_dock_icon: false,
             monitor: QuakeMonitor::Active,
             layout: QuakeLayoutSettings::default(),
         }
@@ -411,6 +414,7 @@ impl QuakeSettings {
                 .clamp(Self::MIN_WIDTH_PERCENT, Self::MAX_WIDTH_PERCENT),
             edge_margin_px: self.edge_margin_px.min(Self::MAX_EDGE_MARGIN_PX),
             hide_on_blur: self.hide_on_blur,
+            hide_dock_icon: self.hide_dock_icon,
             monitor: self.monitor.sanitized(),
             layout: self.layout.clone(),
         }
@@ -627,6 +631,7 @@ mod tests {
         assert_eq!(def.quake.edge, QuakeEdge::Top);
         assert_eq!(def.quake.height_percent, 45);
         assert!(def.quake.hide_on_blur);
+        assert!(!def.quake.hide_dock_icon);
         assert_eq!(def.quake.monitor, QuakeMonitor::Active);
 
         for monitor in [
@@ -653,6 +658,7 @@ mod tests {
                         width_percent: 80,
                         edge_margin_px: 12,
                         hide_on_blur: false,
+                        hide_dock_icon: true,
                         monitor,
                         layout: QuakeLayoutSettings {
                             swap_bars: true,
@@ -740,6 +746,7 @@ mod tests {
         assert_eq!(legacy_quake.window.quake.height_percent, 40);
         assert_eq!(legacy_quake.window.quake.width_percent, 100);
         assert_eq!(legacy_quake.window.quake.edge_margin_px, 0);
+        assert!(!legacy_quake.window.quake.hide_dock_icon);
         assert_eq!(
             legacy_quake.window.quake.layout,
             QuakeLayoutSettings::default()

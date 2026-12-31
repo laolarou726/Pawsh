@@ -853,6 +853,10 @@ fn settings_search_covers_individual_core_settings_in_en_and_zh_cn() {
         ("外部智能体", crate::core_settings::TAB_AI_MCP, "mcp_server"),
         ("hide on blur", TAB_WORKSPACE, "quake_visor"),
         ("失焦隐藏", TAB_WORKSPACE, "quake_visor"),
+        #[cfg(target_os = "macos")]
+        ("hide dock icon", TAB_WORKSPACE, "quake_visor"),
+        #[cfg(target_os = "macos")]
+        ("隐藏程序坞", TAB_WORKSPACE, "quake_visor"),
         (
             "factory reset",
             crate::core_settings::TAB_ABOUT,

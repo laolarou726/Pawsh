@@ -424,8 +424,13 @@ mod tests {
                         "[{theme_name} {locale:?} w={content_w}] workspace tab overflowed width: {:.1}px",
                         f32::from(tab_b.size.width)
                     );
+                    let max_tab_h = if cfg!(target_os = "macos") {
+                        2220.0
+                    } else {
+                        2120.0
+                    };
                     assert!(
-                        f32::from(tab_b.size.height) <= 2120.0,
+                        f32::from(tab_b.size.height) <= max_tab_h,
                         "[{theme_name} {locale:?} w={content_w}] workspace tab height exploded (possible 1-char squish): {:.1}px",
                         f32::from(tab_b.size.height)
                     );

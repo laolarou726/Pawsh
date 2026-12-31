@@ -371,6 +371,27 @@ pub(super) fn append_core_and_plugin_records(
         None,
         &["quake", "hide on blur", "auto hide", "失焦隐藏"],
     );
+    #[cfg(target_os = "macos")]
+    push_ws(
+        out,
+        "quake_visor",
+        AppSettingsKey::WorkspaceSectionQuake,
+        AppSettingsKey::WorkspaceQuakeHideDockIconTitle,
+        Some(AppSettingsKey::WorkspaceQuakeHideDockIconDesc),
+        &[
+            "quake",
+            "dock",
+            "hide dock",
+            "dock icon",
+            "accessory",
+            "cmd+tab",
+            "fullscreen",
+            "macos",
+            "程序坞",
+            "隐藏程序坞",
+            "隐藏图标",
+        ],
+    );
     push_ws(
         out,
         "quake_layout",

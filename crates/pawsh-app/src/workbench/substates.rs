@@ -219,6 +219,7 @@ pub struct ServicesState {
     pub(super) profile_refresh_task: Option<Task<()>>,
     pub(super) focus_probe_task: Option<Task<()>>,
     pub(super) appearance_probe_task: Option<Task<()>>,
+    pub(super) quake_blur_recheck_task: Option<Task<()>>,
     // Long-lived GPUI subscriptions, pumps, and OS watchers
     pub(super) _appearance_sub: Subscription,
     pub(super) _activation_sub: Subscription,

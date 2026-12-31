@@ -22,6 +22,20 @@ pub const QUAKE_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(80);
 /// Sentinel value indicating no original macOS `NSWindow.collectionBehavior` has been recorded yet.
 pub const MACOS_COLLECTION_BEHAVIOR_UNSET: usize = usize::MAX;
 
+/// Reason why a Quake drop-down visor is being evaluated for automatic blur-hide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuakeBlurReason {
+    /// GPUI's window activation observer reported `!window.is_window_active()`.
+    WindowDeactivated,
+    /// Native OS reported application deactivation (`NSApplicationDidResignActiveNotification` /
+    /// `NSWorkspaceDidActivateApplicationNotification` for another process).
+    AppDeactivated,
+    /// Native OS reported a macOS Space transition (`NSWorkspaceActiveSpaceDidChangeNotification`).
+    SpaceChanged,
+    /// Deferred re-check triggered right after [`QUAKE_SHOW_BLUR_GRACE`] elapsed.
+    PostGraceRecheck,
+}
+
 /// Per-window Quake / drop-down visor state.
 #[derive(Clone, Debug)]
 pub struct QuakeWindowController {
@@ -65,11 +79,21 @@ impl QuakeWindowController {
         self.last_shown_at = Some(now);
     }
 
+    /// Returns the remaining duration inside [`QUAKE_SHOW_BLUR_GRACE`] after the last summon,
+    /// or `None` once the grace window has elapsed (or when never summoned).
+    #[must_use]
+    pub fn remaining_show_grace(&self, now: Instant) -> Option<Duration> {
+        let shown = self.last_shown_at?;
+        let elapsed = now.saturating_duration_since(shown);
+        QUAKE_SHOW_BLUR_GRACE
+            .checked_sub(elapsed)
+            .filter(|rem| !rem.is_zero())
+    }
+
     /// Returns `true` when `now` falls inside [`QUAKE_SHOW_BLUR_GRACE`] after the last summon.
     #[must_use]
     pub fn is_within_show_grace(&self, now: Instant) -> bool {
-        self.last_shown_at
-            .is_some_and(|shown| now.saturating_duration_since(shown) < QUAKE_SHOW_BLUR_GRACE)
+        self.remaining_show_grace(now).is_some()
     }
 
     /// Returns `true` when a duplicate toggle arrived within [`QUAKE_TOGGLE_DEBOUNCE`], otherwise

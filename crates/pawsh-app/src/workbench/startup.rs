@@ -731,28 +731,11 @@ impl PawshWorkbench {
             if !active {
                 // Hide Quake visor BEFORE notifying panes to repaint unfocused frames so
                 // blur-hide runs in the same main-thread turn before `WM_PAINT` (zero flicker).
-                let should_hide_quake = this.chrome.quake_controller.visor_active
-                    && this.state.config.window.quake.enabled
-                    && this.state.config.window.quake.hide_on_blur
-                    && !this.chrome.quake_controller.keep_open_pinned
-                    && this.chrome.quake_controller.visible
-                    && !this.state.settings_open
-                    && this.state.active_overlay.is_none()
-                    && this.state.active_popover.is_none()
-                    && !this.overlays.close_confirm_open
-                    && this.overlays.command_guard_pending.is_none()
-                    && this.overlays.mcp_approval_pending.is_none()
-                    && this.sessions.active_transfer.is_none()
-                    && !this.has_blocking_launch_modal()
-                    && !this
-                        .chrome
-                        .quake_controller
-                        .is_within_show_grace(Instant::now())
-                    && window_modes::is_native_window_blurred_to_external_app(window);
-                if should_hide_quake {
-                    this.chrome.quake_controller.visible = false;
-                    this.apply_quake_layout(window, false, cx);
-                }
+                let _ = this.handle_quake_blur(
+                    window_modes::QuakeBlurReason::WindowDeactivated,
+                    window,
+                    cx,
+                );
                 this.chrome.window_active = false;
                 for pane in this.sessions.pane_views.values() {
                     pane.update(cx, |p, cx| p.set_window_active(false, cx));
@@ -779,6 +762,7 @@ impl PawshWorkbench {
                 return;
             }
             this.chrome.window_active = true;
+            this.services.quake_blur_recheck_task = None;
             if this.should_poll_foreground_process()
                 && this.state.has_non_osc133_live_local_session()
             {
@@ -1625,6 +1609,7 @@ impl PawshWorkbench {
                 profile_refresh_task: None,
                 focus_probe_task: None,
                 appearance_probe_task: None,
+                quake_blur_recheck_task: None,
                 _appearance_sub: appearance_sub,
                 _activation_sub: activation_sub,
                 _bounds_sub: bounds_sub,
@@ -1946,8 +1931,13 @@ impl PawshWorkbench {
             wb.chrome.quake_controller.saved_normal_bounds =
                 Some(persisted_bounds_from_window(window));
             wb.sync_quake_global_hotkey(window, cx);
+            wb.sync_macos_quake_dock_icon(window, cx);
             wb.chrome.quake_controller.mark_shown(Instant::now());
             wb.apply_quake_layout(window, true, cx);
+        } else if wb.state.config.window.quake.enabled
+            && wb.state.config.window.quake.hide_dock_icon
+        {
+            wb.sync_macos_quake_dock_icon(window, cx);
         }
 
         // Optional `--cmd` startup shell command (skip when `-e`/`--execute` ran directly).

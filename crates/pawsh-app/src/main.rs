@@ -212,8 +212,30 @@ fn handle_global_quake_hotkey(cx: &mut App) {
         })
         .unwrap_or(false);
     tracing::info!(visible, "global Quake hotkey toggled visor");
+    // On macOS, `apply_quake_deferred` activates the app right after configuring
+    // `MoveToActiveSpace | FullScreenAuxiliary` and positioning the visor on the active screen;
+    // calling `cx.activate(true)` earlier can switch macOS back to Pawsh's previous Space.
+    #[cfg(not(target_os = "macos"))]
     if visible {
         cx.activate(true);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn handle_macos_quake_blur_signal(
+    reason: pawsh_app::workbench::window_modes::QuakeBlurReason,
+    cx: &mut App,
+) {
+    let windows = all_workbench_windows(cx);
+    for (handle, wb_entity) in windows {
+        if !wb_entity.read(cx).is_quake_visor_active() {
+            continue;
+        }
+        let _ = handle.update(cx, |_, window, cx| {
+            wb_entity.update(cx, |wb, cx| {
+                let _ = wb.handle_quake_blur(reason, window, cx);
+            });
+        });
     }
 }
 
@@ -916,6 +938,18 @@ fn main() {
     let application = gpui_kit::application()
         .with_assets(assets)
         .with_quit_mode(QuitMode::LastWindowClosed);
+    #[cfg(target_os = "macos")]
+    let should_start_without_dock_icon = !cli_opts
+        .should_show_oobe(config.is_first_run() && !config_store.is_in_recovery())
+        && config.window.quake.enabled
+        && config.window.quake.hide_dock_icon;
+    #[cfg(target_os = "macos")]
+    let application = if should_start_without_dock_icon {
+        pawsh_app::workbench::window_modes::mark_macos_dock_icon_hidden_initial(true);
+        application.with_windowing(gpui_kit::WindowingRequest::Headless)
+    } else {
+        application
+    };
     application.on_open_urls(move |urls| {
         if !urls.is_empty() {
             let _ = open_urls_tx.send(urls);
@@ -937,11 +971,34 @@ fn main() {
             handle_system_notification_response(&response.tag, cx);
         });
 
+        #[cfg(target_os = "macos")]
+        let (macos_quake_blur_monitor, mut macos_quake_blur_rx) =
+            pawsh_app::workbench::window_modes::MacosQuakeBlurMonitor::start();
+        #[cfg(target_os = "macos")]
+        let macos_quake_blur_for_quit = Arc::clone(&macos_quake_blur_monitor);
+
         let log_runtime_for_quit = Arc::clone(&log_runtime);
         cx.on_app_quit(move |_cx| {
+            #[cfg(target_os = "macos")]
+            macos_quake_blur_for_quit.shutdown();
             updater_for_quit.mark_clean_shutdown_healthy();
             log_runtime_for_quit.log_shutdown_summary();
             async {}
+        })
+        .detach();
+
+        #[cfg(target_os = "macos")]
+        cx.spawn(async move |cx| {
+            let _keep_monitor_alive = macos_quake_blur_monitor;
+            loop {
+                let next = std::future::poll_fn(|wcx| macos_quake_blur_rx.poll_recv(wcx)).await;
+                let Some(reason) = next else {
+                    break;
+                };
+                cx.update(|cx| {
+                    handle_macos_quake_blur_signal(reason, cx);
+                });
+            }
         })
         .detach();
 

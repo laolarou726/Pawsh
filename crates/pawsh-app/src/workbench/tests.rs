@@ -678,6 +678,7 @@ impl PawshWorkbench {
                 profile_refresh_task: None,
                 focus_probe_task: None,
                 appearance_probe_task: None,
+                quake_blur_recheck_task: None,
                 _appearance_sub: appearance_sub,
                 _activation_sub: activation_sub,
                 _bounds_sub: bounds_sub,
@@ -1506,6 +1507,7 @@ impl PawshWorkbench {
                 profile_refresh_task: None,
                 focus_probe_task: None,
                 appearance_probe_task: None,
+                quake_blur_recheck_task: None,
                 _appearance_sub: appearance_sub,
                 _activation_sub: activation_sub,
                 _bounds_sub: bounds_sub,
@@ -2375,6 +2377,100 @@ fn quake_mode_repeated_toggles_restore_bounds_and_isolate_secondary_windows(
         wb.sessions.manager.close_all();
     })
     .expect("close win2 sessions");
+    cx.run_until_parked();
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[gpui_kit::test]
+fn quake_blur_hide_guards_post_grace_recheck_and_hide_dock_icon_setting(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let base_dir =
+        std::env::temp_dir().join(format!("pawsh-quake-blur-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&base_dir).expect("create temp dir");
+
+    let runtime = Arc::new(tokio::runtime::Runtime::new().expect("tokio runtime"));
+    let hub = Arc::new(WorkspaceHubState::new());
+
+    let win = cx.open_window(size(px(960.0), px(640.0)), {
+        let cfg_dir = base_dir.clone();
+        let runtime = Arc::clone(&runtime);
+        let hub = Arc::clone(&hub);
+        move |window, cx| {
+            PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+        }
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        wb.set_quake_enabled(true, window, cx);
+        assert!(wb.chrome.quake_controller.visor_active);
+        assert!(wb.chrome.quake_controller.visible);
+
+        // 1. Inside show grace: blur defers instead of hiding immediately, scheduling a recheck.
+        assert!(!wb.handle_quake_blur(window_modes::QuakeBlurReason::AppDeactivated, window, cx));
+        assert!(wb.chrome.quake_controller.visible);
+        assert!(wb.services.quake_blur_recheck_task.is_some());
+
+        // 2. Past show grace: keep_open_pinned, settings_open, and hide_on_blur=false each block hiding.
+        wb.chrome.quake_controller.last_shown_at =
+            Instant::now().checked_sub(Duration::from_secs(2));
+        wb.chrome.quake_controller.keep_open_pinned = true;
+        assert!(!wb.handle_quake_blur(window_modes::QuakeBlurReason::AppDeactivated, window, cx));
+        wb.chrome.quake_controller.keep_open_pinned = false;
+
+        wb.state.settings_open = true;
+        assert!(!wb.handle_quake_blur(window_modes::QuakeBlurReason::AppDeactivated, window, cx));
+        wb.state.settings_open = false;
+
+        wb.state.config.window.quake.hide_on_blur = false;
+        assert!(!wb.handle_quake_blur(window_modes::QuakeBlurReason::AppDeactivated, window, cx));
+        wb.state.config.window.quake.hide_on_blur = true;
+
+        // 3. On headless TestWindow, `window.is_window_active()` is false by default; blur hides cleanly.
+        let expected_hide = !window.is_window_active();
+        assert_eq!(
+            wb.handle_quake_blur(window_modes::QuakeBlurReason::AppDeactivated, window, cx),
+            expected_hide
+        );
+        if expected_hide {
+            assert!(!wb.chrome.quake_controller.visible);
+            assert!(wb.services.quake_blur_recheck_task.is_none());
+            // Wake back up and verify SpaceChanged also hides when unfocused past grace.
+            assert!(wb.wake_hidden_quake_if_needed(window, cx));
+            wb.chrome.quake_controller.last_shown_at =
+                Instant::now().checked_sub(Duration::from_secs(2));
+            assert!(wb.handle_quake_blur(window_modes::QuakeBlurReason::SpaceChanged, window, cx));
+            assert!(!wb.chrome.quake_controller.visible);
+            assert!(wb.wake_hidden_quake_if_needed(window, cx));
+        }
+
+        // 4. Toggling SetQuakeHideDockIcon updates config cleanly and survives Quake mode toggle.
+        assert!(!wb.state.config.window.quake.hide_dock_icon);
+        wb.handle_core_workspace_action(
+            crate::core_settings::CoreWorkspaceAction::SetQuakeHideDockIcon(true),
+            window,
+            cx,
+        );
+        assert!(wb.state.config.window.quake.hide_dock_icon);
+
+        // Disabling Quake preserves the preference while restoring Dock icon policy.
+        wb.set_quake_enabled(false, window, cx);
+        assert!(!wb.state.config.window.quake.enabled);
+        assert!(wb.state.config.window.quake.hide_dock_icon);
+
+        wb.handle_core_workspace_action(
+            crate::core_settings::CoreWorkspaceAction::SetQuakeHideDockIcon(false),
+            window,
+            cx,
+        );
+        assert!(!wb.state.config.window.quake.hide_dock_icon);
+
+        wb.sessions.manager.close_all();
+    })
+    .expect("quake blur-hide and hide_dock_icon checks");
     cx.run_until_parked();
 
     let _ = std::fs::remove_dir_all(&base_dir);

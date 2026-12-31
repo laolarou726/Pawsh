@@ -224,10 +224,19 @@ fn quake_bounds_support_centered_width_and_edge_margin_with_safe_clamping() {
 fn quake_controller_grace_and_toggle_debounce_guard_transient_events() {
     let mut ctrl = QuakeWindowController::new(true);
     let t0 = Instant::now();
+    assert_eq!(ctrl.remaining_show_grace(t0), None);
     ctrl.mark_shown(t0);
     assert!(ctrl.visible);
     assert!(ctrl.is_within_show_grace(t0 + Duration::from_millis(200)));
+    assert_eq!(
+        ctrl.remaining_show_grace(t0 + Duration::from_millis(200)),
+        Some(Duration::from_millis(200))
+    );
     assert!(!ctrl.is_within_show_grace(t0 + Duration::from_millis(450)));
+    assert_eq!(
+        ctrl.remaining_show_grace(t0 + Duration::from_millis(450)),
+        None
+    );
 
     assert!(!ctrl.should_debounce_toggle(t0));
     assert!(ctrl.should_debounce_toggle(t0 + Duration::from_millis(20)));

@@ -805,6 +805,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "hide_dock_icon": {
+          "default": false,
+          "description": "Hide the macOS Dock icon while Quake visor mode is active (macOS only; default `false`).",
+          "type": "boolean"
+        },
         "hide_on_blur": {
           "default": true,
           "description": "Automatically hide the Quake window when it loses OS focus (default `true`).",
@@ -1329,6 +1334,7 @@
             "edge_margin_px": 0,
             "enabled": false,
             "height_percent": 45,
+            "hide_dock_icon": false,
             "hide_on_blur": true,
             "hotkey": "ctrl-`",
             "layout": {
@@ -1579,6 +1585,7 @@
           "edge_margin_px": 0,
           "enabled": false,
           "height_percent": 45,
+          "hide_dock_icon": false,
           "hide_on_blur": true,
           "hotkey": "ctrl-`",
           "layout": {

@@ -515,6 +515,8 @@ pawsh_core::define_catalog! {
         WorkspaceQuakeMonitorPrimary => "workspace.quake.monitor.primary",
         WorkspaceQuakeMonitorCustom => "workspace.quake.monitor.custom",
         WorkspaceQuakeHideOnBlurTitle => "workspace.quake.hide_on_blur.title",
+        WorkspaceQuakeHideDockIconTitle => "workspace.quake.hide_dock_icon.title",
+        WorkspaceQuakeHideDockIconDesc => "workspace.quake.hide_dock_icon.desc",
         WorkspaceSectionMcpServer => "workspace.section.mcp_server",
         WorkspaceMcpServerEnabledTitle => "workspace.mcp_server.enabled.title",
         WorkspaceMcpServerEnabledDesc => "workspace.mcp_server.enabled.desc",
@@ -726,6 +728,14 @@ mod tests {
         assert_eq!(
             AppSettingsKey::KeyboardOptionAsAltLeft.resolve(Locale::ZhCn),
             "左 Option"
+        );
+        assert_eq!(
+            AppSettingsKey::WorkspaceQuakeHideDockIconTitle.resolve(Locale::En),
+            "Hide Dock Icon"
+        );
+        assert_eq!(
+            AppSettingsKey::WorkspaceQuakeHideDockIconTitle.resolve(Locale::ZhCn),
+            "隐藏程序坞图标"
         );
     }
 }
