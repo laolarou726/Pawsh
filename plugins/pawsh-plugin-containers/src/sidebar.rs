@@ -164,7 +164,12 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
                         .truncate()
                         .child(view.msg(ContainersKey::SidebarTitle)),
                 )
-                .child(Badge::new(snapshot.total_items().to_string(), ct).tone(Tone::Neutral)),
+                .child(
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .text_color(theme.text_muted)
+                        .child(snapshot.total_items().to_string()),
+                ),
         )
         .child(
             div()
@@ -1436,6 +1441,36 @@ fn render_container_row(
         format!("{} · {}", container.image, container.short_id)
     };
 
+    let mut card_header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(StatusDot::from_tone(tone, ct).size(6.5))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(ui_rem(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .truncate()
+                        .child(container.display_name().to_string()),
+                ),
+        );
+    if tone != Tone::Success {
+        card_header = card_header.child(Badge::new(state_label, ct).tone(tone));
+    }
+
     let mut card = div()
         .id(("container-card", elem_id))
         .mx(ui_rem(8.0))
@@ -1448,35 +1483,7 @@ fn render_container_row(
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(StatusDot::from_tone(tone, ct).size(6.5))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(ui_rem(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .truncate()
-                                .child(container.display_name().to_string()),
-                        ),
-                )
-                .child(Badge::new(state_label, ct).tone(tone)),
-        )
+        .child(card_header)
         .child(
             div()
                 .min_w_0()
@@ -1724,7 +1731,16 @@ fn render_pod_card(pod: &KubePodInfo, pod_idx: usize, ctx: &ContainersSidebarCtx
                 .size(ControlSize::Xs),
         );
     }
-    badges_row = badges_row.child(Badge::new(badge_text, ct).tone(tone));
+    if tone == Tone::Success {
+        badges_row = badges_row.child(
+            div()
+                .text_size(ui_rem(10.5))
+                .text_color(theme.text_muted)
+                .child(pod.ready.clone()),
+        );
+    } else {
+        badges_row = badges_row.child(Badge::new(badge_text, ct).tone(tone));
+    }
 
     let mut card = div()
         .id(("k8s-pod-card", pod_idx))

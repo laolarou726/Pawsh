@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use pawsh_core::{CoreKey, PaneId, format_bytes, format_rate};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Card, ControlSize, Elevation, Icon, ProgressBar, Toast, Tone,
+    Button, ButtonVariant, Card, ControlSize, Elevation, Icon, ProgressBar, Toast, Tone,
 };
 use pawsh_ui::motion::{
     MotionExt, MotionPolicy, MotionTokens, PrepaintMotionElement, PresenceController,
@@ -34,6 +34,22 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+#[inline]
+const fn platform_mono_font() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Consolas"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "monospace"
+    }
+}
 
 fn dispatch(sink: &HostActionSink, msg: ScpUiMsg) -> impl Fn(&mut Window, &mut App) + 'static {
     let sink = Rc::clone(sink);
@@ -301,8 +317,8 @@ pub fn render_scp_overlay(
         elements.push(render_drop_zone_view(
             ctx.pane_id.as_u64(),
             headline,
-            host_line,
-            dir_line,
+            &host_line,
+            &dir_line,
             None,
             theme,
             motion,
@@ -434,8 +450,8 @@ pub fn render_scp_overlay_with_motion(
                     render_drop_zone_view(
                         pane_u64,
                         headline,
-                        host_line,
-                        dir_line,
+                        &host_line,
+                        &dir_line,
                         Some((phase, progress)),
                         theme_arc.as_ref(),
                         motion,
@@ -500,8 +516,8 @@ fn format_drop_headline(hover: &DropHoverState, view: &WorkspaceRenderView<'_>) 
 fn render_drop_zone_view(
     pane_id_u64: u64,
     headline: SharedString,
-    host_line: SharedString,
-    dir_line: SharedString,
+    host_line: &SharedString,
+    dir_line: &SharedString,
     presence: Option<(PresencePhase, f32)>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -548,26 +564,12 @@ fn render_drop_zone_view(
                     div()
                         .w_full()
                         .min_w_0()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.0))
-                        .child(
-                            Badge::new(host_line, ct)
-                                .tone(Tone::Neutral)
-                                .size(ControlSize::Sm)
-                                .icon(IconName::Server)
-                                .max_width(316.0),
-                        )
-                        .child(
-                            Badge::new(dir_line, ct)
-                                .tone(Tone::Accent)
-                                .size(ControlSize::Sm)
-                                .icon(IconName::Folder)
-                                .monospace(true)
-                                .max_width(316.0),
-                        ),
+                        .font_family(platform_mono_font())
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.text_muted)
+                        .text_center()
+                        .truncate()
+                        .child(SharedString::from(format!("{host_line} · {dir_line}"))),
                 ),
         );
 

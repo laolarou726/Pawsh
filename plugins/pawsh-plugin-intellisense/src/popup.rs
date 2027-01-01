@@ -1172,11 +1172,14 @@ fn render_signature_pill_v2(
             && width_design >= 250.0
         {
             content = content.child(
-                Badge::new(ctx_label.to_string(), ct)
-                    .tone(Tone::Neutral)
-                    .monospace(true)
-                    .size(ControlSize::Xs)
-                    .max_width(124.0),
+                div()
+                    .flex_shrink_0()
+                    .max_w(ui_rem(124.0))
+                    .truncate()
+                    .font_family(mono)
+                    .text_size(ui_rem(10.0))
+                    .text_color(ct.text_muted)
+                    .child(ctx_label.to_string()),
             );
         }
     }
@@ -1285,11 +1288,14 @@ fn render_signature_header_strip(
             96.0
         };
         right_group = right_group.child(
-            Badge::new(ctx_label.to_string(), ct)
-                .tone(Tone::Neutral)
-                .monospace(true)
-                .size(ControlSize::Xs)
-                .max_width(ctx_max_w),
+            div()
+                .flex_shrink_0()
+                .max_w(ui_rem(ctx_max_w))
+                .truncate()
+                .font_family(mono)
+                .text_size(ui_rem(10.0))
+                .text_color(ct.text_muted)
+                .child(ctx_label.to_string()),
         );
     }
 
@@ -1393,11 +1399,14 @@ fn render_selected_docs_strip(item: &CompletionItemV2, theme: &ResolvedTheme) ->
         .filter(|s| !s.is_empty())
     {
         header_row = header_row.child(
-            Badge::new(source.to_string(), ct)
-                .tone(Tone::Neutral)
-                .bordered(true)
-                .size(ControlSize::Xs)
-                .max_width(92.0),
+            div()
+                .flex_shrink_0()
+                .max_w(ui_rem(92.0))
+                .truncate()
+                .font_family(mono)
+                .text_size(ui_rem(10.0))
+                .text_color(ct.text_muted)
+                .child(source.to_string()),
         );
     }
 
@@ -1553,7 +1562,15 @@ fn render_completion_row_v2(
 ) -> AnyElement {
     let ct = theme.components;
     let visual = completion_kind_visual(item.kind);
-    let badge_text = SharedString::new_static(visual.badge_key.resolve(locale));
+    let kind_color = match visual.tone {
+        Tone::Accent => ct.accent,
+        Tone::Success => ct.success,
+        Tone::Warning => ct.warning,
+        Tone::Danger => ct.danger,
+        Tone::Neutral => ct.text_muted,
+    };
+    let kind_label = visual.badge_key.resolve(locale);
+    let mono = monospace_font_family();
 
     let mut label_el = div()
         .flex_1()
@@ -1587,22 +1604,31 @@ fn render_completion_row_v2(
         .gap(ui_rem(6.0))
         .overflow_hidden()
         .child(
-            Badge::new(badge_text, &ct)
-                .tone(visual.tone)
-                .icon(visual.icon)
-                .size(ControlSize::Xs),
+            div()
+                .flex_shrink_0()
+                .w(ui_rem(16.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(render_icon(visual.icon, 13.0, kind_color)),
         )
         .child(label_el);
 
-    if let Some(detail) = item.detail.as_deref()
-        && !detail.is_empty()
-    {
+    let detail_text = item
+        .detail
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(kind_label);
+    if !detail_text.is_empty() {
         left_group = left_group.child(
-            Badge::new(detail.to_string(), &ct)
-                .tone(Tone::Neutral)
-                .monospace(true)
-                .size(ControlSize::Xs)
-                .max_width(detail_max_w),
+            div()
+                .flex_shrink_0()
+                .max_w(ui_rem(detail_max_w))
+                .truncate()
+                .font_family(mono)
+                .text_size(ui_rem(10.0))
+                .text_color(ct.text_muted)
+                .child(detail_text.to_string()),
         );
     }
 

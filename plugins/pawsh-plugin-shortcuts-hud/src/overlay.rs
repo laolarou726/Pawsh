@@ -142,20 +142,13 @@ pub fn render_shortcuts_hud_overlay(
         );
 
     if is_pinned {
-        header_left = header_left
-            .child(
-                Badge::new(view.msg(ShortcutsHudKey::HudPinnedBadge), ct)
-                    .tone(Tone::Accent)
-                    .size(ControlSize::Xs),
-            )
-            .child(
-                Badge::new(
-                    view.fmt(ShortcutsHudKey::hud_count_badge(total_entries)),
-                    ct,
-                )
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-            );
+        header_left = header_left.child(
+            div()
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text_muted)
+                .whitespace_nowrap()
+                .child(view.fmt(ShortcutsHudKey::hud_count_badge(total_entries))),
+        );
     } else {
         let mut trigger_pills = div()
             .flex()
@@ -387,7 +380,6 @@ pub fn render_shortcuts_hud_overlay(
 
         let labels = ShortcutRowLabels {
             conflict_badge: view.msg(ShortcutsHudKey::HudConflictRowBadge),
-            custom_badge: view.msg(ShortcutsHudKey::HudCustomRowBadge),
             unbound_dash: view.msg(ShortcutsHudKey::HudUnboundDash),
         };
         let comp_copy = *ct;
@@ -667,7 +659,6 @@ fn balance_two_columns(groups: Vec<ShortcutGroup>) -> (Vec<ShortcutGroup>, Vec<S
 
 struct ShortcutRowLabels {
     conflict_badge: SharedString,
-    custom_badge: SharedString,
     unbound_dash: SharedString,
 }
 
@@ -691,12 +682,6 @@ fn render_shortcut_row(
         keys_group = keys_group.child(
             Badge::new(labels.conflict_badge.clone(), ct)
                 .tone(Tone::Warning)
-                .size(ControlSize::Xs),
-        );
-    } else if entry.is_customized {
-        keys_group = keys_group.child(
-            Badge::new(labels.custom_badge.clone(), ct)
-                .tone(Tone::Accent)
                 .size(ControlSize::Xs),
         );
     }

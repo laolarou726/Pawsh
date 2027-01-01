@@ -344,16 +344,14 @@ pub fn render_history_search_overlay(
         .gap(ui_rem(8.0))
         .child(div().flex_1().min_w(px(0.0)).child(query_input))
         .child(
-            div().flex_shrink_0().child(
-                Badge::new(
-                    i18n.fmt_shared(WorkbenchKey::history_overlay_match_count(
-                        state.results.len(),
-                    )),
-                    ct,
-                )
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-            ),
+            div()
+                .flex_shrink_0()
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .whitespace_nowrap()
+                .child(i18n.fmt_shared(WorkbenchKey::history_overlay_match_count(
+                    state.results.len(),
+                ))),
         );
 
     // 2. Filter chip strip (This directory, This host, Failed only, Date filter)
@@ -560,20 +558,14 @@ pub fn render_history_search_overlay(
                     .items_center()
                     .gap(ui_rem(5.0));
 
-                if let Some(code) = item.record.exit_code {
-                    if code == 0 {
-                        meta_badges = meta_badges.child(
-                            Badge::new("0", ct)
-                                .tone(Tone::Success)
-                                .size(ControlSize::Xs),
-                        );
-                    } else {
-                        meta_badges = meta_badges.child(
-                            Badge::new(format!("{code}"), ct)
-                                .tone(Tone::Danger)
-                                .size(ControlSize::Xs),
-                        );
-                    }
+                if let Some(code) = item.record.exit_code
+                    && code != 0
+                {
+                    meta_badges = meta_badges.child(
+                        Badge::new(format!("{code}"), ct)
+                            .tone(Tone::Danger)
+                            .size(ControlSize::Xs),
+                    );
                 }
 
                 meta_badges = meta_badges
@@ -688,7 +680,22 @@ pub fn render_history_search_overlay(
         let rel_time = format_relative_age(rec.timestamp_ms, now_ms, locale);
         let utc_time = format_utc_datetime_compact(rec.timestamp_ms);
 
-        let mut meta_row = div()
+        let mut meta_parts: Vec<String> = Vec::with_capacity(5);
+        if let Some(dur) = rec.duration_ms {
+            meta_parts.push(format_duration_ms(dur));
+        }
+        if !rec.shell.is_empty() {
+            meta_parts.push(rec.shell.clone());
+        }
+        if !rec.host.is_empty() {
+            meta_parts.push(rec.host.clone());
+        }
+        if !rec.cwd.is_empty() {
+            meta_parts.push(rec.cwd.clone());
+        }
+        meta_parts.push(format!("{rel_time} · {utc_time}"));
+
+        let meta_row = div()
             .w_full()
             .min_w(px(0.0))
             .flex()
@@ -700,49 +707,16 @@ pub fn render_history_search_overlay(
                 Badge::new(exit_label, ct)
                     .tone(exit_tone)
                     .size(ControlSize::Xs),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(ui_rem(10.5))
+                    .text_color(ct.text_muted)
+                    .truncate()
+                    .child(meta_parts.join(" · ")),
             );
-
-        if let Some(dur) = rec.duration_ms {
-            meta_row = meta_row.child(
-                Badge::new(format_duration_ms(dur), ct)
-                    .tone(Tone::Neutral)
-                    .monospace(true)
-                    .size(ControlSize::Xs),
-            );
-        }
-        if !rec.shell.is_empty() {
-            meta_row = meta_row.child(
-                Badge::new(rec.shell.clone(), ct)
-                    .tone(Tone::Neutral)
-                    .icon(IconName::Terminal)
-                    .size(ControlSize::Xs),
-            );
-        }
-        if !rec.host.is_empty() {
-            meta_row = meta_row.child(
-                Badge::new(rec.host.clone(), ct)
-                    .tone(Tone::Neutral)
-                    .icon(IconName::Server)
-                    .max_width(180.0)
-                    .size(ControlSize::Xs),
-            );
-        }
-        if !rec.cwd.is_empty() {
-            meta_row = meta_row.child(
-                Badge::new(rec.cwd.clone(), ct)
-                    .tone(Tone::Neutral)
-                    .icon(IconName::Folder)
-                    .monospace(true)
-                    .max_width(240.0)
-                    .size(ControlSize::Xs),
-            );
-        }
-        meta_row = meta_row.child(
-            div()
-                .text_size(ui_rem(10.5))
-                .text_color(ct.text_muted)
-                .child(format!("{rel_time} · {utc_time}")),
-        );
 
         Card::new(ct)
             .padding(dm.card_pad.min(10.0))

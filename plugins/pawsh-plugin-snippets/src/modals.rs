@@ -285,7 +285,7 @@ pub fn render_param_prompt_modal(
     for (idx, (spec, edit)) in prompt.vars.iter().zip(prompt.inputs.iter()).enumerate() {
         let focused = idx == prompt.focused_index;
 
-        let field_header = div()
+        let mut field_header = div()
             .w_full()
             .flex()
             .items_center()
@@ -300,16 +300,17 @@ pub fn render_param_prompt_modal(
                     .text_color(if focused { theme.accent } else { ct.text })
                     .truncate()
                     .child(spec.display_label().to_string()),
-            )
-            .child(
-                Badge::new(format!("{{{{{}}}}}", spec.name), ct)
-                    .tone(if spec.is_choice() {
-                        Tone::Accent
-                    } else {
-                        Tone::Neutral
-                    })
-                    .size(ControlSize::Xs),
             );
+        if spec.display_label() != spec.name {
+            field_header = field_header.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family("monospace")
+                    .text_size(ui_rem(10.5))
+                    .text_color(theme.text_muted)
+                    .child(format!("{{{{{}}}}}", spec.name)),
+            );
+        }
 
         let control: AnyElement = if spec.is_choice() {
             has_any_choice = true;

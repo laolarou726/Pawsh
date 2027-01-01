@@ -308,10 +308,7 @@ fn render_history_row(
         entry.item_summary.contributor_scopes,
     ));
 
-    let mut scope_pills = div().flex().items_center().flex_wrap().gap(px(4.0));
-    for sc in &entry.scopes {
-        scope_pills = scope_pills.child(Badge::new(sc.clone(), comp).tone(Tone::Neutral));
-    }
+    let scope_line = entry.scopes.join(" · ");
 
     Card::new(comp)
         .padding(10.0)
@@ -410,6 +407,11 @@ fn render_history_row(
                         .child(hash_line),
                 ),
         )
-        .child(scope_pills)
+        .child(
+            div()
+                .text_size(ui_rem(10.5))
+                .text_color(theme.text_muted)
+                .child(scope_line),
+        )
         .into_any_element()
 }

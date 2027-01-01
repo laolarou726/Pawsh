@@ -268,9 +268,10 @@ pub fn render_snippets_drawer(
                         .child(view.msg(SnippetsKey::DrawerTitle)),
                 )
                 .child(
-                    Badge::new(count_s, ct)
-                        .tone(Tone::Neutral)
-                        .size(ControlSize::Xs),
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .text_color(theme.text_muted)
+                        .child(count_s),
                 ),
         )
         .child(

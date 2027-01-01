@@ -38,8 +38,8 @@ mux-panel-info_clients = { $clients } 个已连接客户端
 
 # Settings tab
 mux-settings-tab_label = 终端复用器
-mux-settings-sec_tmux = TMUX -CC 控制模式
-mux-settings-sec_daemon = PAWSH MUX 服务
+mux-settings-sec_tmux = tmux -CC 控制模式
+mux-settings-sec_daemon = Pawsh Mux 服务
 mux-settings-tmux_binary_title = tmux 可执行文件
 mux-settings-sync_layout_title = 同步分屏布局
 mux-settings-scrollback_title = 历史回放缓冲

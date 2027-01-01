@@ -136,47 +136,31 @@ fn render_team_vault_card(
         None => (view.msg(CloudSyncKey::TeamRoleReadWrite), Tone::Success),
     };
     let role_badge = Badge::new(role_label, comp).tone(role_tone);
-    let lock_badge = if is_unlocked {
-        Badge::new(view.msg(CloudSyncKey::TeamUnlocked), comp).tone(Tone::Accent)
-    } else {
-        Badge::new(view.msg(CloudSyncKey::TeamLocked), comp).tone(Tone::Neutral)
-    };
-
-    let mut cat_badges = div().flex().items_center().flex_wrap().gap(px(4.0));
+    let mut summary_parts: Vec<String> = vec![
+        view.msg(if is_unlocked {
+            CloudSyncKey::TeamUnlocked
+        } else {
+            CloudSyncKey::TeamLocked
+        })
+        .to_string(),
+    ];
     if team.categories.shared_hosts {
-        cat_badges = cat_badges
-            .child(Badge::new(view.msg(CloudSyncKey::TeamCatHosts), comp).tone(Tone::Neutral));
+        summary_parts.push(view.msg(CloudSyncKey::TeamCatHosts).to_string());
     }
     if team.categories.environment_tags {
-        cat_badges = cat_badges
-            .child(Badge::new(view.msg(CloudSyncKey::TeamCatEnvTags), comp).tone(Tone::Neutral));
+        summary_parts.push(view.msg(CloudSyncKey::TeamCatEnvTags).to_string());
     }
     if team.categories.ssh_tunnels {
-        cat_badges = cat_badges
-            .child(Badge::new(view.msg(CloudSyncKey::TeamCatTunnels), comp).tone(Tone::Neutral));
+        summary_parts.push(view.msg(CloudSyncKey::TeamCatTunnels).to_string());
     }
     if team.categories.snippets {
-        cat_badges = cat_badges
-            .child(Badge::new(view.msg(CloudSyncKey::TeamCatSnippets), comp).tone(Tone::Neutral));
+        summary_parts.push(view.msg(CloudSyncKey::TeamCatSnippets).to_string());
     }
     if team.categories.shared_credentials {
-        cat_badges = cat_badges.child(
-            Badge::new(view.msg(CloudSyncKey::TeamCatCredentials), comp).tone(Tone::Warning),
-        );
+        summary_parts.push(view.msg(CloudSyncKey::TeamCatCredentials).to_string());
     }
     if team.local_signing_key_id.is_some() || team.trusted_manifest_epoch > 0 {
-        cat_badges = cat_badges.child(
-            Badge::new(view.msg(CloudSyncKey::TeamSignedBadge), comp)
-                .tone(Tone::Success)
-                .icon(IconName::ShieldCheck),
-        );
-    }
-    if team.encryption_key_rotation_required {
-        cat_badges = cat_badges.child(
-            Badge::new(view.msg(CloudSyncKey::TeamEncRotationBadge), comp)
-                .tone(Tone::Warning)
-                .icon(IconName::AlertTriangle),
-        );
+        summary_parts.push(view.msg(CloudSyncKey::TeamSignedBadge).to_string());
     }
     if !synced_items.is_empty() {
         let badge_msg = if is_read_only {
@@ -184,13 +168,18 @@ fn render_team_vault_card(
         } else {
             CloudSyncKey::team_synced_items_badge(synced_items.len())
         };
-        cat_badges =
-            cat_badges.child(Badge::new(view.fmt(badge_msg), comp).tone(if is_read_only {
-                Tone::Warning
-            } else {
-                Tone::Accent
-            }));
+        summary_parts.push(view.fmt(badge_msg).to_string());
     }
+    let summary_row = div()
+        .w_full()
+        .text_size(ui_rem(11.0))
+        .text_color(theme.text_muted)
+        .child(summary_parts.join(" · "));
+    let rotation_badge = team.encryption_key_rotation_required.then(|| {
+        Badge::new(view.msg(CloudSyncKey::TeamEncRotationBadge), comp)
+            .tone(Tone::Warning)
+            .icon(IconName::AlertTriangle)
+    });
 
     let viewer_locked = team.verified_role.is_some_and(|r| !r.can_push());
     let next_role = if is_read_only {
@@ -347,6 +336,11 @@ fn render_team_vault_card(
         );
     }
 
+    let mut header_badges = div().flex().items_center().gap(px(4.0)).child(role_badge);
+    if let Some(badge) = rotation_badge {
+        header_badges = header_badges.child(badge);
+    }
+
     let mut card = Card::new(comp)
         .padding(10.0)
         .gap(8.0)
@@ -378,16 +372,9 @@ fn render_team_vault_card(
                                 .child(team.namespace()),
                         ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(role_badge)
-                        .child(lock_badge),
-                ),
+                .child(header_badges),
         )
-        .child(cat_badges)
+        .child(summary_row)
         .child(actions);
 
     if let Some(status) = status_line

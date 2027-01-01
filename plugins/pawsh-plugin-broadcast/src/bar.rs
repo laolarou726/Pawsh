@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 use pawsh_core::{CoreKey, SessionId, WindowId};
 use pawsh_plugin_api::{BroadcastTargetInfo, HostAction};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Chip, ComponentTheme, ControlSize, Divider, IconButton,
+    Badge, Banner, Button, ButtonVariant, ComponentTheme, ControlSize, Divider, Icon, IconButton,
     StatusDot, TextInput, Tone,
 };
 use pawsh_ui::motion::{
@@ -273,53 +273,78 @@ fn build_broadcast_bar_div(
         total_count,
     ));
 
-    // Header row: badge + counts + quick target selection chips
+    // Header row: plain muted title + counts + quick target selection actions
+    let header_accent = if prod_count > 0 { ct.danger } else { ct.accent };
     let mut header_left = div()
         .flex()
         .items_center()
         .flex_wrap()
         .min_w(px(0.0))
-        .gap(px(8.0))
+        .gap(px(6.0))
         .child(
-            Badge::new(view.msg(BroadcastKey::BarBadge), ct)
-                .tone(if prod_count > 0 {
-                    Tone::Danger
-                } else {
-                    Tone::Accent
-                })
-                .size(ControlSize::Sm)
-                .icon(IconName::Zap),
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(header_accent)
+                .child(Icon::new(IconName::Zap, 12.0, header_accent))
+                .child(view.msg(BroadcastKey::BarBadge)),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .child("·"),
         )
         .child(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .text_size(ui_rem(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ct.text)
+                .text_color(ct.text_muted)
                 .child(count_label),
         );
 
     if multi_window {
-        header_left = header_left.child(
-            Badge::new(
-                view.fmt(BroadcastKey::bar_windows_count(distinct_windows.len())),
-                ct,
+        header_left = header_left
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_rem(11.0))
+                    .text_color(ct.text_muted)
+                    .child("·"),
             )
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs),
-        );
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(ui_rem(11.0))
+                    .text_color(ct.text_muted)
+                    .child(view.fmt(BroadcastKey::bar_windows_count(distinct_windows.len()))),
+            );
     }
 
     if let Some((sent_targets, sent_bytes)) = state.last_broadcast {
-        header_left = header_left.child(
-            Badge::new(
-                view.fmt(BroadcastKey::bar_sent_summary(sent_bytes, sent_targets)),
-                ct,
+        header_left = header_left
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_rem(11.0))
+                    .text_color(ct.text_muted)
+                    .child("·"),
             )
-            .tone(Tone::Success)
-            .size(ControlSize::Xs),
-        );
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(ui_rem(11.0))
+                    .text_color(ct.success)
+                    .child(view.fmt(BroadcastKey::bar_sent_summary(sent_bytes, sent_targets))),
+            );
     }
 
     let window_all_selected = !window_ids.is_empty()
@@ -337,27 +362,29 @@ fn build_broadcast_bar_div(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(4.0))
+        .gap(px(2.0))
         .child(
-            Chip::new(
+            Button::new(
                 "broadcast-select-all",
                 view.msg(BroadcastKey::BarSelectAll),
                 ct,
             )
+            .variant(ButtonVariant::Ghost)
             .size(ControlSize::Xs)
-            .active(total_count > 0 && selected_count == total_count)
+            .selected(total_count > 0 && selected_count == total_count)
             .disabled(total_count == 0)
             .motion(motion)
             .on_click(dispatch_msg(sink, BroadcastMessage::SelectAll(all_ids))),
         )
         .child(
-            Chip::new(
+            Button::new(
                 "broadcast-select-window",
                 view.msg(BroadcastKey::BarSelectWindow),
                 ct,
             )
+            .variant(ButtonVariant::Ghost)
             .size(ControlSize::Xs)
-            .active(window_all_selected)
+            .selected(window_all_selected)
             .disabled(window_ids.is_empty())
             .motion(motion)
             .on_click(dispatch_msg(
@@ -366,13 +393,14 @@ fn build_broadcast_bar_div(
             )),
         )
         .child(
-            Chip::new(
+            Button::new(
                 "broadcast-select-non-prod",
                 view.msg(BroadcastKey::BarSelectNonProd),
                 ct,
             )
+            .variant(ButtonVariant::Ghost)
             .size(ControlSize::Xs)
-            .active(non_prod_all_selected)
+            .selected(non_prod_all_selected)
             .disabled(non_prod_ids.is_empty())
             .motion(motion)
             .on_click(dispatch_msg(
@@ -381,11 +409,12 @@ fn build_broadcast_bar_div(
             )),
         )
         .child(
-            Chip::new(
+            Button::new(
                 "broadcast-select-none",
                 view.msg(BroadcastKey::BarSelectNone),
                 ct,
             )
+            .variant(ButtonVariant::Ghost)
             .size(ControlSize::Xs)
             .disabled(selected_count == 0)
             .motion(motion)
@@ -669,11 +698,7 @@ fn render_target_chip(
     } else {
         theme.control_active
     };
-    let dot_tone = if target.connected {
-        Tone::Success
-    } else {
-        Tone::Neutral
-    };
+    let connected = target.connected;
     let allow_detent = !motion.effective_reduced_motion();
 
     let display_label = if multi_window && !is_current_window {
@@ -747,24 +772,30 @@ fn render_target_chip(
                         })
                         .on_click(move |_, window, cx| {
                             on_toggle(window, cx);
-                        })
-                        .child(StatusDot::from_tone(dot_tone, &theme).size(6.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(chip_label),
-                        );
+                        });
+                    if !connected {
+                        chip = chip.child(StatusDot::from_tone(Tone::Neutral, &theme).size(5.0));
+                    }
+                    chip = chip.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(chip_label),
+                    );
 
                     if let Some(tag) = env_tag {
-                        let tag_tone = if is_prod { Tone::Danger } else { Tone::Warning };
+                        let tag_fg = if is_prod { theme.danger } else { theme.warning };
                         chip = chip.child(
-                            Badge::new(tag, &theme)
-                                .tone(tag_tone)
-                                .max_width(72.0)
-                                .size(ControlSize::Xs),
+                            div()
+                                .flex_shrink_0()
+                                .max_w(ui_rem(72.0))
+                                .truncate()
+                                .text_size(ui_rem(10.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(tag_fg)
+                                .child(tag),
                         );
                     }
                     chip

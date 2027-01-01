@@ -20,9 +20,7 @@ use gpui_kit::{
     AnyElement, FontWeight, IntoElement, ListSizingBehavior, ParentElement, SharedString, Styled,
     div,
 };
-use pawsh_plugin_api::{
-    HostAction, PluginActions, SettingsBadgeTone, SettingsSubSectionDescriptor,
-};
+use pawsh_plugin_api::{HostAction, PluginActions, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Divider,
     GroupRowPosition, IconButton, NumericStepper, SecretInput, SectionHeader, SettingsGroup,
@@ -108,92 +106,24 @@ fn settings_section(header: impl IntoElement, body: impl IntoElement) -> AnyElem
 fn key_status_badge_spec(
     snap: &AiSettingsSnapshot,
     view: &WorkspaceRenderView<'_>,
-) -> (SharedString, Tone, SettingsBadgeTone) {
+) -> (SharedString, Tone) {
     let provider = snap.config.provider;
     if !provider.supports_api_key() {
-        (
-            view.msg(AiKey::KeychainNotRequired),
-            Tone::Success,
-            SettingsBadgeTone::Success,
-        )
+        (view.msg(AiKey::KeychainNotRequired), Tone::Success)
     } else if snap.has_stored_key {
-        (
-            view.msg(AiKey::KeychainStored),
-            Tone::Success,
-            SettingsBadgeTone::Success,
-        )
+        (view.msg(AiKey::KeychainStored), Tone::Success)
     } else if provider.requires_api_key() {
-        (
-            view.msg(AiKey::KeychainMissing),
-            Tone::Warning,
-            SettingsBadgeTone::Warning,
-        )
+        (view.msg(AiKey::KeychainMissing), Tone::Warning)
     } else {
-        (
-            view.msg(AiKey::KeychainMissing),
-            Tone::Neutral,
-            SettingsBadgeTone::Neutral,
-        )
+        (view.msg(AiKey::KeychainMissing), Tone::Neutral)
     }
 }
 
 /// Builds the 4 macOS-style sub-menu descriptors for Preferences -> AI Assistant.
 pub fn build_settings_sub_sections(
-    snap: &AiSettingsSnapshot,
-    view: &WorkspaceRenderView<'_>,
+    _snap: &AiSettingsSnapshot,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let cfg = &snap.config;
-    let provider = cfg.provider;
-    let profile = cfg.active_profile();
-    let (_, _, key_badge_tone) = key_status_badge_spec(snap, view);
-    let provider_badge = format!(
-        "{} · {}",
-        view.msg(provider.key()),
-        if profile.model.trim().is_empty() {
-            provider.default_model()
-        } else {
-            profile.model.trim()
-        }
-    );
-
-    let limits_badge = view
-        .fmt(AiKey::overview_limits_badge(profile.max_tokens))
-        .to_string();
-
-    let custom_rules = cfg.redaction_denylist.len() + cfg.redaction_allowlist.len();
-    let safety_badge = view
-        .fmt(AiKey::overview_safety_badge(custom_rules))
-        .to_string();
-    let safety_tone = if custom_rules > 0 {
-        SettingsBadgeTone::Accent
-    } else {
-        SettingsBadgeTone::Neutral
-    };
-
-    let enabled_mcp = cfg.mcp_servers.iter().filter(|s| s.enabled).count();
-    let total_mcp = cfg.mcp_servers.len();
-    let (agent_badge, agent_tone) = if view.mcp_server_enabled {
-        (
-            view.msg(AiKey::OverviewPawshMcpOn).to_string(),
-            SettingsBadgeTone::Success,
-        )
-    } else if enabled_mcp > 0 {
-        (
-            view.fmt(AiKey::overview_mcp_clients(enabled_mcp, total_mcp))
-                .to_string(),
-            SettingsBadgeTone::Success,
-        )
-    } else {
-        (
-            view.fmt(AiKey::overview_agent_limits(
-                cfg.max_agent_steps,
-                cfg.effective_max_agent_timeout_secs(),
-            ))
-            .to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    };
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_PROVIDER,
@@ -201,7 +131,6 @@ pub fn build_settings_sub_sections(
             AiKey::SubProviderDesc.key(),
         )
         .with_icon_path(IconName::Key.asset_path())
-        .with_badge(provider_badge, key_badge_tone)
         .with_keywords([
             AiKey::SectionProvider.key(),
             AiKey::SectionCredentials.key(),
@@ -218,7 +147,6 @@ pub fn build_settings_sub_sections(
             AiKey::SubLimitsPricingDesc.key(),
         )
         .with_icon_path(IconName::Sliders.asset_path())
-        .with_badge(limits_badge, SettingsBadgeTone::Neutral)
         .with_keywords([
             AiKey::SectionLimits.key(),
             AiKey::SectionPricing.key(),
@@ -233,7 +161,6 @@ pub fn build_settings_sub_sections(
             AiKey::SubSafetyDesc.key(),
         )
         .with_icon_path(IconName::ShieldCheck.asset_path())
-        .with_badge(safety_badge, safety_tone)
         .with_keywords([
             AiKey::SectionContext.key(),
             AiKey::SectionRedaction.key(),
@@ -249,7 +176,6 @@ pub fn build_settings_sub_sections(
             AiKey::SubAgentMcpDesc.key(),
         )
         .with_icon_path(IconName::Plug.asset_path())
-        .with_badge(agent_badge, agent_tone)
         .with_keywords([
             AiAgentKey::SectionAgent.key(),
             AiAgentKey::SectionPawshMcpServer.key(),
@@ -293,7 +219,7 @@ pub fn render_settings_overview_header(
         profile.base_url.trim()
     };
 
-    let (key_badge_label, key_badge_tone, _) = key_status_badge_spec(snap, view);
+    let (key_badge_label, _key_badge_tone) = key_status_badge_spec(snap, view);
     let enabled_mcp = cfg.mcp_servers.iter().filter(|s| s.enabled).count();
     let total_mcp = cfg.mcp_servers.len();
 
@@ -312,6 +238,21 @@ pub fn render_settings_overview_header(
         AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand),
     ));
 
+    let summary_line = format!(
+        "{} · {} · {} · {}",
+        key_badge_label,
+        view.fmt(AiKey::overview_agent_limits(
+            cfg.max_agent_steps,
+            cfg.effective_max_agent_timeout_secs(),
+        )),
+        view.fmt(AiKey::overview_mcp_clients(enabled_mcp, total_mcp)),
+        view.msg(if view.mcp_server_enabled {
+            AiKey::OverviewPawshMcpOn
+        } else {
+            AiKey::OverviewPawshMcpOff
+        }),
+    );
+
     let header_row = div()
         .w_full()
         .min_w(ui_rem(0.0))
@@ -326,7 +267,6 @@ pub fn render_settings_overview_header(
                 .min_w(ui_rem(0.0))
                 .flex()
                 .items_center()
-                .flex_wrap()
                 .gap(ui_rem(6.0))
                 .child(render_icon(IconName::Sparkles, ICON_SM, ct.accent))
                 .child(
@@ -337,64 +277,9 @@ pub fn render_settings_overview_header(
                         .text_color(ct.text)
                         .truncate()
                         .child(format!("{} · {}", view.msg(provider.key()), model_display)),
-                )
-                .child(
-                    Badge::new(key_badge_label, ct)
-                        .tone(key_badge_tone)
-                        .size(ControlSize::Xs),
                 ),
         )
         .child(open_assistant_btn);
-
-    let badges_row = div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(6.0))
-        .child(
-            Badge::new(
-                view.fmt(AiKey::overview_agent_limits(
-                    cfg.max_agent_steps,
-                    cfg.effective_max_agent_timeout_secs(),
-                )),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .icon(IconName::ShieldCheck)
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(AiKey::overview_mcp_clients(enabled_mcp, total_mcp)),
-                ct,
-            )
-            .tone(if enabled_mcp > 0 {
-                Tone::Accent
-            } else {
-                Tone::Neutral
-            })
-            .icon(IconName::Plug)
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.msg(if view.mcp_server_enabled {
-                    AiKey::OverviewPawshMcpOn
-                } else {
-                    AiKey::OverviewPawshMcpOff
-                }),
-                ct,
-            )
-            .tone(if view.mcp_server_enabled {
-                Tone::Success
-            } else {
-                Tone::Neutral
-            })
-            .icon(IconName::Terminal)
-            .size(ControlSize::Xs),
-        );
 
     let summary_card = Card::new(ct)
         .gap(m.card_pad.min(8.0))
@@ -410,7 +295,15 @@ pub fn render_settings_overview_header(
                 .truncate()
                 .child(base_url_display.to_string()),
         )
-        .child(badges_row);
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.0))
+                .text_color(muted_color)
+                .truncate()
+                .child(summary_line),
+        );
 
     let mut root = div()
         .w_full()
@@ -629,7 +522,7 @@ fn render_credentials_section(
     sink: &HostActionSink,
 ) -> AnyElement {
     let provider = snap.config.provider;
-    let (key_badge_label, key_badge_tone, _) = key_status_badge_spec(snap, view);
+    let (key_badge_label, key_badge_tone) = key_status_badge_spec(snap, view);
 
     let mut cred_card = Card::new(ct).gap(10.0).motion(motion).child(
         div()
@@ -808,25 +701,10 @@ fn render_pawsh_mcp_server_section(
 ) -> AnyElement {
     let enabled = view.mcp_server_enabled;
     let sink_mcp = Rc::clone(sink);
-    let status_badge = Badge::new(
-        view.msg(if enabled {
-            AiAgentKey::PawshMcpServerBadgeOn
-        } else {
-            AiAgentKey::PawshMcpServerBadgeOff
-        }),
-        ct,
-    )
-    .tone(if enabled {
-        Tone::Success
-    } else {
-        Tone::Neutral
-    })
-    .size(ControlSize::Xs);
 
     settings_section(
         SectionHeader::new(view.msg(AiAgentKey::SectionPawshMcpServer), ct)
-            .icon(IconName::Terminal)
-            .trailing_element(status_badge),
+            .icon(IconName::Terminal),
         SettingsGroup::new(ct).motion(motion).child(
             ToggleRow::new(
                 "ai-pawsh-mcp-server-enabled",

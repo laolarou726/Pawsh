@@ -1142,7 +1142,7 @@ fn render_secret_field(
     }
 
     let clear_sink = Rc::clone(sink);
-    let banner = if clear_saved {
+    let saved_note: AnyElement = if clear_saved {
         Banner::new(
             ("ssh-host-secret-undo", field as usize),
             clear_banner_text.into(),
@@ -1153,18 +1153,39 @@ fn render_secret_field(
         .action(view.msg(SshKey::EditorUndo), move |window, cx| {
             clear_sink(ACTIONS.message(toggle_clear_msg.clone()), window, cx);
         })
+        .into_any_element()
     } else {
-        Banner::new(
-            ("ssh-host-secret-clr", field as usize),
-            view.fmt(SshKey::saved_in_vault(vault_label)),
-            ct,
-        )
-        .tone(Tone::Accent)
-        .icon(IconName::Lock)
-        .motion(motion)
-        .action(view.msg(SshKey::EditorClear), move |window, cx| {
-            clear_sink(ACTIONS.message(toggle_clear_msg.clone()), window, cx);
-        })
+        div()
+            .id(("ssh-host-secret-clr", field as usize))
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(ui_rem(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(ui_rem(11.0))
+                    .text_color(theme.text_muted)
+                    .truncate()
+                    .child(view.fmt(SshKey::saved_in_vault(vault_label))),
+            )
+            .child(
+                Button::new(
+                    ("ssh-host-secret-clear-btn", field as usize),
+                    view.msg(SshKey::EditorClear),
+                    ct,
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    clear_sink(ACTIONS.message(toggle_clear_msg.clone()), window, cx);
+                }),
+            )
+            .into_any_element()
     };
 
     div()
@@ -1174,7 +1195,7 @@ fn render_secret_field(
         .flex_col()
         .gap(ui_rem(ct.metrics.form_field_gap))
         .child(field_el)
-        .child(banner)
+        .child(saved_note)
         .into_any_element()
 }
 

@@ -2,10 +2,10 @@
 
 # Settings tab
 ssh-settings-tab_label = SSH
-ssh-settings-sec_vault = SYSTEM CREDENTIAL MANAGER
-ssh-settings-sec_policy = CREDENTIAL STORAGE POLICY
-ssh-settings-sec_agents = SSH AGENTS & HARDWARE KEYS
-ssh-settings-sec_reconnect = AUTO-RECONNECT
+ssh-settings-sec_vault = System Credential Manager
+ssh-settings-sec_policy = Credential Storage Policy
+ssh-settings-sec_agents = SSH Agents & Hardware Keys
+ssh-settings-sec_reconnect = Auto-Reconnect
 ssh-settings-badge_unavailable = Unavailable
 ssh-settings-badge_active = Active
 ssh-settings-badge_dpapi_only = Standard
@@ -39,7 +39,7 @@ ssh-folders-move_destination = Destination:
 ssh-folders-move_root_option = No folder (Root)
 ssh-folders-move_confirm = Move
 ssh-folders-move_keyboard_hint = ↑↓ choose · ↵ Move · Esc Cancel
-ssh-settings-sec_sync = SSH CONFIG SYNC
+ssh-settings-sec_sync = SSH Config Sync
 ssh-settings-sync_enable_title = Enable Two-Way Sync
 ssh-settings-sync_enable_desc = Sync edits with ~/.ssh/config and Include files.
 ssh-settings-sync_watch_title = Watch for External Changes
@@ -56,13 +56,13 @@ ssh-settings-sync_counts =
         [one] { $synced } synced host
        *[other] { $synced } synced hosts
     } · { $imported } imported
-ssh-settings-tab_desc = Configure OS credential vaults, SSH agents, ~/.ssh/config sync, reconnect, and live latency.
+ssh-settings-tab_desc = Credential vaults, agents, config sync, reconnect, and latency.
 ssh-sub-credentials_title = Credentials & Agents
-ssh-sub-credentials_desc = Manage OS keychain storage policy, verification prompts, and discovered SSH agents.
+ssh-sub-credentials_desc = OS keychain policy, verification, and SSH agents.
 ssh-sub-config_sync_title = SSH Config Sync
-ssh-sub-config_sync_desc = Two-way synchronization and file watching for ~/.ssh/config and Include files.
+ssh-sub-config_sync_desc = Two-way sync and watching for ~/.ssh/config.
 ssh-sub-connection_title = Reconnect & Latency
-ssh-sub-connection_desc = Configure seamless auto-reconnect policies and live RTT latency probing.
+ssh-sub-connection_desc = Auto-reconnect policy and live RTT latency probing.
 ssh-settings-agents_count =
     { $count ->
         [one] { $count } agent
@@ -191,7 +191,7 @@ ssh-editor-forward_x11_trusted_toggle = Trusted X11 Forwarding
 ssh-editor-gssapi_auth_toggle = GSSAPI / Kerberos Auth
 ssh-editor-gssapi_delegate_toggle = Delegate GSSAPI Credentials
 ssh-editor-legacy_compat_toggle = Legacy compatibility
-ssh-editor-legacy_compat_desc = Enables weak legacy SSH crypto (ssh-rsa/SHA-1, DH group1/14-sha1, AES-CBC, HMAC-SHA1) for older routers, switches, and embedded devices. Only enable for trusted legacy hosts.
+ssh-editor-legacy_compat_desc = Enables weak legacy crypto (SHA-1, DH group1, CBC) for older devices. Use only on trusted hosts.
 ssh-badge-legacy = LEGACY
 ssh-tooltip-legacy_badge = Legacy weak crypto compatibility enabled for this host
 ssh-banner-legacy_crypto = Legacy weak SSH crypto compatibility is enabled for { $host } (SHA-1 / DH-group1 / AES-CBC). Use only for trusted legacy devices.
@@ -228,12 +228,12 @@ ssh-editor-placeholder_set_env = COLORTERM=truecolor, LANG=en_US.UTF-8
 ssh-editor-field_send_env = SendEnv
 ssh-editor-placeholder_send_env = LANG LC_* -LC_ALL
 ssh-editor-openssh_active_summary = Active OpenSSH options: { $summary }
-ssh-editor-section_remote_shell = REMOTE SHELL INTEGRATION
+ssh-editor-section_remote_shell = Remote Shell Integration
 ssh-editor-remote_shell-off = Off
 ssh-editor-remote_shell-inject_memory = In-Memory
 ssh-editor-remote_shell-install_remote = Install Remote
 ssh-editor-remote_shell-desc_off = Disabled for this host
-ssh-editor-remote_shell-desc_inject_memory = In-memory OSC 133/7/1337 for bash/zsh (no remote files)
+ssh-editor-remote_shell-desc_inject_memory = In-memory shell integration for bash/zsh (no remote files)
 ssh-editor-remote_shell-desc_install_remote = Install ~/.config/pawsh/shell-integration.sh (.fish) for bash/zsh/fish
 ssh-editor-field_startup_cmd = Startup Command
 ssh-editor-placeholder_startup_cmd = tmux attach || tmux

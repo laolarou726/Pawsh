@@ -27,6 +27,7 @@ pawsh_core::define_catalog! {
         DialogViaSshMissingHost => "dialog.via_ssh_missing_host",
         DialogViaSshClear => "dialog.via_ssh_clear",
         DialogViaSshBadge => "dialog.via_ssh_badge",
+        DialogViaSshHost => "dialog.via_ssh_host" (fn dialog_via_ssh_host(host)),
         NoticeTunnelUnavailable => "notice.tunnel_unavailable",
         NoticeTunnelTimedOut => "notice.tunnel_timed_out" (fn notice_tunnel_timed_out(secs)),
         NoticeTunnelFailed => "notice.tunnel_failed" (fn notice_tunnel_failed(detail)),
@@ -87,6 +88,12 @@ pawsh_core::define_catalog! {
         LiveKeyboardMode => "live.keyboard_mode",
         LiveKbAuto => "live.kb_auto",
         LiveKbKeysym => "live.kb_keysym",
+        LiveCapContinuous => "live.cap_continuous",
+        LiveCapResize => "live.cap_resize",
+        LiveCapExtKeys => "live.cap_ext_keys",
+        CertPolicyTofu => "cert_policy.tofu",
+        CertPolicyStrict => "cert_policy.strict",
+        CertPolicyAcceptInvalid => "cert_policy.accept_invalid",
 
         // Quick-Connect & Sidebar
         SidebarSectionTitle => "sidebar.section_title",

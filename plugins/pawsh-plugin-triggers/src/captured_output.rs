@@ -324,9 +324,10 @@ pub fn render_captured_output_panel(
                         .child(view.msg(TriggersKey::CapturedPanelTitle)),
                 )
                 .child(
-                    Badge::new(filtered.len().to_string(), ct)
-                        .tone(Tone::Accent)
-                        .size(ControlSize::Xs),
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .text_color(theme.text_muted)
+                        .child(filtered.len().to_string()),
                 ),
         )
         .child(
@@ -517,9 +518,12 @@ pub fn render_captured_output_panel(
                         .child(entry.session_label.clone()),
                 )
                 .child(
-                    Badge::new(format!("L{abs_line}"), ct)
-                        .tone(Tone::Neutral)
-                        .size(ControlSize::Xs),
+                    div()
+                        .flex_shrink_0()
+                        .font_family(platform_mono_font())
+                        .text_size(ui_rem(10.0))
+                        .text_color(theme.text_muted)
+                        .child(format!("L{abs_line}")),
                 )
                 .child(
                     div()

@@ -27,7 +27,7 @@ use pawsh_plugin_api::{
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, Elevation, EmptyState,
     GroupRowPosition, IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem,
-    SettingRow, SettingsGroup, StatusDot, SwatchPill, Switch, TextInput, ToggleRow, Tone,
+    SettingRow, SettingsGroup, SwatchPill, Switch, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, ICON_SM, IconName, WorkspaceRenderView, rgb_to_hsla};
@@ -104,108 +104,59 @@ pub fn build_triggers_sub_sections(
     shared: &TriggersSharedState,
     view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let guard = shared.read();
     let compiled = shared.engine.snapshot();
     let error_count = compiled.errors().len();
-    let status = guard.guardrails.status_snapshot();
-    let active_count = guard.config.rules.iter().filter(|r| r.enabled).count();
-    let total_count = guard.config.rules.len();
 
-    let (rules_badge, rules_tone) = if error_count > 0 {
-        (
+    let mut rules_desc = SettingsSubSectionDescriptor::new(
+        SUB_RULES,
+        TriggersKey::SectionRules.key(),
+        TriggersKey::SubRulesDesc.key(),
+    )
+    .with_icon_path(IconName::Zap.asset_path())
+    .with_keywords([
+        TriggersKey::MasterTitle.key(),
+        TriggersKey::ActionAddRule.key(),
+        TriggersKey::FieldPattern.key(),
+        TriggersKey::FieldActionType.key(),
+        TriggersKey::FieldGuardrails.key(),
+        "rules",
+        "trigger",
+        "automation",
+        "webhook",
+        "script",
+        "regex",
+    ]);
+    if error_count > 0 {
+        rules_desc = rules_desc.with_badge(
             view.fmt(TriggersKey::status_errors_count(error_count))
                 .to_string(),
             SettingsBadgeTone::Danger,
-        )
-    } else {
-        (
-            view.fmt(TriggersKey::status_rules_active(active_count, total_count))
-                .to_string(),
-            if guard.config.enabled {
-                SettingsBadgeTone::Accent
-            } else {
-                SettingsBadgeTone::Neutral
-            },
-        )
-    };
-
-    let mut tester_desc = SettingsSubSectionDescriptor::new(
-        SUB_TESTER,
-        TriggersKey::SectionTester.key(),
-        TriggersKey::SubTesterDesc.key(),
-    )
-    .with_icon_path(IconName::Play.asset_path())
-    .with_keywords([
-        TriggersKey::TesterLineLabel.key(),
-        TriggersKey::TesterHostLabel.key(),
-        TriggersKey::ActionTestRun.key(),
-        "tester",
-        "regex",
-        "sample",
-        "match",
-    ]);
-    if guard.tester_ran {
-        let matched = guard.tester_results.len();
-        let (label, tone) = if matched > 0 {
-            (
-                view.fmt(TriggersKey::tester_matched_count(matched))
-                    .to_string(),
-                SettingsBadgeTone::Success,
-            )
-        } else {
-            (
-                view.msg(TriggersKey::TesterNoMatch).to_string(),
-                SettingsBadgeTone::Neutral,
-            )
-        };
-        tester_desc = tester_desc.with_badge(label, tone);
+        );
     }
 
-    let (audit_badge, audit_tone) = if status.total_suppressed > 0 {
-        (
-            view.fmt(TriggersKey::status_suppressed_count(
-                status.total_suppressed,
-            ))
-            .to_string(),
-            SettingsBadgeTone::Warning,
-        )
-    } else {
-        (
-            view.fmt(TriggersKey::badge_audit_count(guard.audit_log.len()))
-                .to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    };
-
     vec![
+        rules_desc,
         SettingsSubSectionDescriptor::new(
-            SUB_RULES,
-            TriggersKey::SectionRules.key(),
-            TriggersKey::SubRulesDesc.key(),
+            SUB_TESTER,
+            TriggersKey::SectionTester.key(),
+            TriggersKey::SubTesterDesc.key(),
         )
-        .with_icon_path(IconName::Zap.asset_path())
-        .with_badge(rules_badge, rules_tone)
+        .with_icon_path(IconName::Play.asset_path())
         .with_keywords([
-            TriggersKey::MasterTitle.key(),
-            TriggersKey::ActionAddRule.key(),
-            TriggersKey::FieldPattern.key(),
-            TriggersKey::FieldActionType.key(),
-            TriggersKey::FieldGuardrails.key(),
-            "rules",
-            "trigger",
-            "automation",
-            "webhook",
-            "script",
+            TriggersKey::TesterLineLabel.key(),
+            TriggersKey::TesterHostLabel.key(),
+            TriggersKey::ActionTestRun.key(),
+            "tester",
             "regex",
+            "sample",
+            "match",
         ]),
-        tester_desc,
         SettingsSubSectionDescriptor::new(
             SUB_AUDIT,
             TriggersKey::SectionAudit.key(),
             TriggersKey::SubAuditDesc.key(),
         )
         .with_icon_path(IconName::History.asset_path())
-        .with_badge(audit_badge, audit_tone)
         .with_keywords([
             TriggersKey::ActionClearLog.key(),
             TriggersKey::ActionResetGuardrails.key(),
@@ -238,72 +189,49 @@ pub fn render_triggers_overview_header(
     let captured_count = guard.captured_output.len();
     let enabled = guard.config.enabled;
 
-    let status_tone = if enabled {
-        Tone::Success
+    let mut summary_parts: Vec<String> = Vec::with_capacity(5);
+    if enabled {
+        summary_parts.push(
+            view.fmt(TriggersKey::status_rules_active(active_count, total_count))
+                .to_string(),
+        );
+        summary_parts.push(
+            view.fmt(TriggersKey::status_fired_count(status.total_fired))
+                .to_string(),
+        );
+        if status.total_suppressed > 0 {
+            summary_parts.push(
+                view.fmt(TriggersKey::status_suppressed_count(
+                    status.total_suppressed,
+                ))
+                .to_string(),
+            );
+        }
+        if captured_count > 0 {
+            summary_parts.push(
+                view.fmt(TriggersKey::badge_captured_count(captured_count))
+                    .to_string(),
+            );
+        }
     } else {
-        Tone::Neutral
-    };
-    let status_label = view.msg(if enabled {
-        TriggersKey::StatusEnabled
-    } else {
-        TriggersKey::StatusDisabled
-    });
+        summary_parts.push(view.msg(TriggersKey::StatusDisabled).to_string());
+    }
 
-    let mut pills = div()
+    let mut summary_row = div()
         .w_full()
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(ui_rem(6.0))
+        .gap(ui_rem(8.0))
         .child(
-            Badge::new(status_label, ct)
-                .tone(status_tone)
-                .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(TriggersKey::status_rules_active(active_count, total_count)),
-                ct,
-            )
-            .tone(if enabled { Tone::Accent } else { Tone::Neutral })
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(TriggersKey::status_fired_count(status.total_fired)),
-                ct,
-            )
-            .tone(Tone::Success)
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(TriggersKey::status_suppressed_count(
-                    status.total_suppressed,
-                )),
-                ct,
-            )
-            .tone(if status.total_suppressed > 0 {
-                Tone::Warning
-            } else {
-                Tone::Neutral
-            })
-            .size(ControlSize::Xs),
+            div()
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text_muted)
+                .child(summary_parts.join(" · ")),
         );
-
-    if captured_count > 0 {
-        pills = pills.child(
-            Badge::new(
-                view.fmt(TriggersKey::badge_captured_count(captured_count)),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs),
-        );
-    }
 
     if error_count > 0 {
-        pills = pills.child(
+        summary_row = summary_row.child(
             Badge::new(view.fmt(TriggersKey::status_errors_count(error_count)), ct)
                 .tone(Tone::Danger)
                 .bordered(true)
@@ -320,7 +248,7 @@ pub fn render_triggers_overview_header(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(ui_rem(8.0))
+                .gap(ui_rem(6.0))
                 .child(
                     div()
                         .w_full()
@@ -330,21 +258,13 @@ pub fn render_triggers_overview_header(
                         .gap(ui_rem(8.0))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(ui_rem(8.0))
                                 .min_w(ui_rem(0.0))
                                 .flex_1()
-                                .child(StatusDot::from_tone(status_tone, ct).size(7.0))
-                                .child(
-                                    div()
-                                        .min_w(ui_rem(0.0))
-                                        .text_size(ui_rem(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .truncate()
-                                        .child(view.msg(TriggersKey::MasterTitle)),
-                                ),
+                                .text_size(ui_rem(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(view.msg(TriggersKey::MasterTitle)),
                         )
                         .child(
                             Switch::new("trig-overview-master-sw", enabled, ct)
@@ -356,7 +276,7 @@ pub fn render_triggers_overview_header(
                                 )),
                         ),
                 )
-                .child(pills)
+                .child(summary_row)
                 .child(
                     div()
                         .w_full()
@@ -420,18 +340,12 @@ pub fn render_triggers_sub_section(
                 .flex_wrap()
                 .gap(px(6.0))
                 .child(
-                    div().flex().items_center().flex_wrap().gap(px(6.0)).child(
-                        Badge::new(
+                    div()
+                        .text_size(ui_rem(11.5))
+                        .text_color(ct.text_muted)
+                        .child(
                             view.fmt(TriggersKey::status_rules_active(active_count, total_count)),
-                            ct,
-                        )
-                        .tone(if guard.config.enabled {
-                            Tone::Accent
-                        } else {
-                            Tone::Neutral
-                        })
-                        .size(ControlSize::Sm),
-                    ),
+                        ),
                 )
                 .child(
                     Button::new(
@@ -497,27 +411,20 @@ pub fn render_triggers_sub_section(
                         .items_center()
                         .flex_wrap()
                         .gap(px(6.0))
+                        .text_size(ui_rem(11.5))
+                        .text_color(ct.text_muted)
+                        .child(view.fmt(TriggersKey::status_fired_count(status.total_fired)))
+                        .child("·")
                         .child(
-                            Badge::new(
-                                view.fmt(TriggersKey::status_fired_count(status.total_fired)),
-                                ct,
-                            )
-                            .tone(Tone::Success)
-                            .size(ControlSize::Sm),
-                        )
-                        .child(
-                            Badge::new(
-                                view.fmt(TriggersKey::status_suppressed_count(
+                            div()
+                                .text_color(if status.total_suppressed > 0 {
+                                    ct.warning
+                                } else {
+                                    ct.text_muted
+                                })
+                                .child(view.fmt(TriggersKey::status_suppressed_count(
                                     status.total_suppressed,
-                                )),
-                                ct,
-                            )
-                            .tone(if status.total_suppressed > 0 {
-                                Tone::Warning
-                            } else {
-                                Tone::Neutral
-                            })
-                            .size(ControlSize::Sm),
+                                ))),
                         ),
                 )
                 .child(
@@ -571,40 +478,30 @@ pub fn render_triggers_tab(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .child(
-            Badge::new(
-                view.fmt(TriggersKey::status_rules_active(active_count, total_count)),
-                ct,
-            )
-            .tone(if guard.config.enabled {
-                Tone::Accent
-            } else {
-                Tone::Neutral
-            })
-            .size(ControlSize::Sm),
-        )
-        .child(
-            Badge::new(
-                view.fmt(TriggersKey::status_fired_count(status.total_fired)),
-                ct,
-            )
-            .tone(Tone::Success)
-            .size(ControlSize::Sm),
-        )
-        .child(
-            Badge::new(
-                view.fmt(TriggersKey::status_suppressed_count(
-                    status.total_suppressed,
-                )),
-                ct,
-            )
-            .tone(if status.total_suppressed > 0 {
-                Tone::Warning
-            } else {
-                Tone::Neutral
-            })
-            .size(ControlSize::Sm),
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(px(6.0))
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text_muted)
+                .child(view.fmt(TriggersKey::status_rules_active(active_count, total_count)))
+                .child("·")
+                .child(view.fmt(TriggersKey::status_fired_count(status.total_fired)))
+                .child("·")
+                .child(
+                    div()
+                        .text_color(if status.total_suppressed > 0 {
+                            ct.warning
+                        } else {
+                            ct.text_muted
+                        })
+                        .child(view.fmt(TriggersKey::status_suppressed_count(
+                            status.total_suppressed,
+                        ))),
+                ),
         );
 
     if !errors.is_empty() {
@@ -822,14 +719,13 @@ fn render_tester_section(
                 .flex_col()
                 .gap(px(4.0))
                 .child(
-                    Badge::new(
-                        view.fmt(TriggersKey::tester_matched_count(
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ct.success)
+                        .child(view.fmt(TriggersKey::tester_matched_count(
                             guard.tester_results.len(),
-                        )),
-                        ct,
-                    )
-                    .tone(Tone::Success)
-                    .size(ControlSize::Xs),
+                        ))),
                 );
             for res in &guard.tester_results {
                 let cap_str = if res.captures.is_empty() {
@@ -949,38 +845,40 @@ fn render_rule_card(
     };
 
     let action_badge = view.msg(rule.action.kind().msg_key());
-    let action_tone = match rule.action.kind() {
-        TriggerActionKind::SendText | TriggerActionKind::RunScript => Tone::Warning,
+    let action_color = match rule.action.kind() {
+        TriggerActionKind::SendText | TriggerActionKind::RunScript => ct.warning,
         TriggerActionKind::Notify
         | TriggerActionKind::SendWebhook
-        | TriggerActionKind::CaptureOutput => Tone::Accent,
-        TriggerActionKind::HighlightBadge | TriggerActionKind::HighlightInline => Tone::Danger,
-        TriggerActionKind::OverrideEnvPreset => Tone::Success,
-        TriggerActionKind::ToggleSessionLogging => Tone::Neutral,
+        | TriggerActionKind::CaptureOutput => ct.accent,
+        TriggerActionKind::HighlightBadge | TriggerActionKind::HighlightInline => ct.danger,
+        TriggerActionKind::OverrideEnvPreset => ct.success,
+        TriggerActionKind::ToggleSessionLogging => ct.text_muted,
     };
 
     let mut badges = div()
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(4.0))
+        .gap(px(5.0))
+        .text_size(ui_rem(10.5))
         .child(
-            Badge::new(action_badge, ct)
-                .tone(action_tone)
-                .size(ControlSize::Xs),
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(action_color)
+                .child(action_badge),
         )
+        .child(div().text_color(ct.text_muted).child("·"))
         .child(
-            Badge::new(scope_badge, ct)
-                .tone(Tone::Neutral)
-                .max_width(180.0)
-                .size(ControlSize::Xs),
+            div()
+                .max_w(ui_rem(180.0))
+                .truncate()
+                .text_color(ct.text_muted)
+                .child(scope_badge),
         );
     if rule.guardrails.fire_once {
-        badges = badges.child(
-            Badge::new("1×", ct)
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
-        );
+        badges = badges
+            .child(div().text_color(ct.text_muted).child("·"))
+            .child(div().text_color(ct.accent).child("1×"));
     }
 
     let top_row = div()
@@ -1146,109 +1044,79 @@ fn render_inline_editor(
     let validation_err =
         validate_trigger_pattern(rule.match_mode, &rule.pattern, rule.case_insensitive).err();
 
-    let match_mode_ctrl = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(px(6.0))
-        .child(
-            Chip::new(
-                SharedString::from(format!("trig-ed-mode-kw-{idx}")),
-                view.msg(TriggersKey::MatchKeyword),
-                ct,
-            )
-            .active(rule.match_mode == TriggerMatchMode::Keyword)
-            .bordered(true)
-            .size(ControlSize::Sm)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
+    let mode_idx = match rule.match_mode {
+        TriggerMatchMode::Keyword => 0,
+        TriggerMatchMode::Regex => 1,
+    };
+    let mode_sink = Rc::clone(sink);
+    let mode_rid = rule_id.clone();
+    let match_mode_ctrl = SegmentedControl::new(
+        SharedString::from(format!("trig-ed-mode-seg-{idx}")),
+        vec![
+            SegmentedItem::new(view.msg(TriggersKey::MatchKeyword)),
+            SegmentedItem::new(view.msg(TriggersKey::MatchRegex)),
+        ],
+        mode_idx,
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .motion(motion)
+    .on_change(move |sel, window, cx| {
+        let mode = if sel == 0 {
+            TriggerMatchMode::Keyword
+        } else {
+            TriggerMatchMode::Regex
+        };
+        mode_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
                 TriggersMessage::SetRuleMatchMode {
-                    rule_id: rule_id.clone(),
-                    mode: TriggerMatchMode::Keyword,
+                    rule_id: mode_rid.clone(),
+                    mode,
                 },
-            )),
-        )
-        .child(
-            Chip::new(
-                SharedString::from(format!("trig-ed-mode-re-{idx}")),
-                view.msg(TriggersKey::MatchRegex),
-                ct,
-            )
-            .active(rule.match_mode == TriggerMatchMode::Regex)
-            .bordered(true)
-            .size(ControlSize::Sm)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
-                TriggersMessage::SetRuleMatchMode {
-                    rule_id: rule_id.clone(),
-                    mode: TriggerMatchMode::Regex,
-                },
-            )),
+            ),
+            window,
+            cx,
         );
+    });
 
-    let scope_ctrl = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(px(6.0))
-        .child(
-            Chip::new(
-                SharedString::from(format!("trig-ed-scope-global-{idx}")),
-                view.msg(TriggersKey::ScopeGlobal),
-                ct,
-            )
-            .active(rule.scope.kind() == TriggerScopeKind::Global)
-            .bordered(true)
-            .size(ControlSize::Sm)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
+    let scope_idx = match rule.scope.kind() {
+        TriggerScopeKind::Global => 0,
+        TriggerScopeKind::RemoteOnly => 1,
+        TriggerScopeKind::Scoped => 2,
+    };
+    let scope_sink = Rc::clone(sink);
+    let scope_rid = rule_id.clone();
+    let scope_ctrl = SegmentedControl::new(
+        SharedString::from(format!("trig-ed-scope-seg-{idx}")),
+        vec![
+            SegmentedItem::new(view.msg(TriggersKey::ScopeGlobal)),
+            SegmentedItem::new(view.msg(TriggersKey::ScopeRemoteOnly)),
+            SegmentedItem::new(view.msg(TriggersKey::ScopeScoped)),
+        ],
+        scope_idx,
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .motion(motion)
+    .on_change(move |sel, window, cx| {
+        let kind = match sel {
+            1 => TriggerScopeKind::RemoteOnly,
+            2 => TriggerScopeKind::Scoped,
+            _ => TriggerScopeKind::Global,
+        };
+        scope_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
                 TriggersMessage::SetRuleScopeKind {
-                    rule_id: rule_id.clone(),
-                    kind: TriggerScopeKind::Global,
+                    rule_id: scope_rid.clone(),
+                    kind,
                 },
-            )),
-        )
-        .child(
-            Chip::new(
-                SharedString::from(format!("trig-ed-scope-remote-{idx}")),
-                view.msg(TriggersKey::ScopeRemoteOnly),
-                ct,
-            )
-            .active(rule.scope.kind() == TriggerScopeKind::RemoteOnly)
-            .bordered(true)
-            .size(ControlSize::Sm)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
-                TriggersMessage::SetRuleScopeKind {
-                    rule_id: rule_id.clone(),
-                    kind: TriggerScopeKind::RemoteOnly,
-                },
-            )),
-        )
-        .child(
-            Chip::new(
-                SharedString::from(format!("trig-ed-scope-scoped-{idx}")),
-                view.msg(TriggersKey::ScopeScoped),
-                ct,
-            )
-            .active(rule.scope.kind() == TriggerScopeKind::Scoped)
-            .bordered(true)
-            .size(ControlSize::Sm)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
-                TriggersMessage::SetRuleScopeKind {
-                    rule_id: rule_id.clone(),
-                    kind: TriggerScopeKind::Scoped,
-                },
-            )),
+            ),
+            window,
+            cx,
         );
+    });
 
     let mut action_ctrl = div()
         .w_full()
@@ -1513,27 +1381,38 @@ fn render_inline_editor(
                     )),
                 );
             }
-            let mut ttl_row = div().flex().items_center().flex_wrap().gap(px(6.0));
-            for (tidx, &(label, ms)) in BADGE_TTL_PRESETS.iter().enumerate() {
-                ttl_row = ttl_row.child(
-                    Chip::new(
-                        SharedString::from(format!("trig-ttl-{idx}-{tidx}")),
-                        label,
-                        ct,
-                    )
-                    .active(*ttl_ms == ms)
-                    .bordered(true)
-                    .size(ControlSize::Xs)
-                    .motion(motion)
-                    .on_click(dispatch(
-                        sink,
-                        TriggersMessage::SetBadgeTtl {
-                            rule_id: rule_id.clone(),
-                            ttl_ms: ms,
-                        },
-                    )),
-                );
-            }
+            let active_ttl_idx = BADGE_TTL_PRESETS
+                .iter()
+                .position(|&(_, ms)| *ttl_ms == ms)
+                .unwrap_or(0);
+            let ttl_sink = Rc::clone(sink);
+            let ttl_rid = rule_id.clone();
+            let ttl_row = SegmentedControl::new(
+                SharedString::from(format!("trig-ttl-seg-{idx}")),
+                BADGE_TTL_PRESETS
+                    .iter()
+                    .map(|&(label, _)| SegmentedItem::new(label))
+                    .collect(),
+                active_ttl_idx,
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_change(move |sel, window, cx| {
+                if let Some(&(_, ms)) = BADGE_TTL_PRESETS.get(sel) {
+                    ttl_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TriggersMessage::SetBadgeTtl {
+                                rule_id: ttl_rid.clone(),
+                                ttl_ms: ms,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                }
+            });
             form = form
                 .child(labeled_input(
                     format!("trig-ed-badge-{idx}"),
@@ -1545,27 +1424,38 @@ fn render_inline_editor(
                 .child(ttl_row);
         }
         TriggerAction::OverrideEnvPreset { preset_id } => {
-            let mut env_row = div().flex().items_center().flex_wrap().gap(px(6.0));
-            for (eidx, &(pid, label)) in ENV_PRESET_CHOICES.iter().enumerate() {
-                env_row = env_row.child(
-                    Chip::new(
-                        SharedString::from(format!("trig-env-{idx}-{eidx}")),
-                        label,
-                        ct,
-                    )
-                    .active(preset_id.eq_ignore_ascii_case(pid))
-                    .bordered(true)
-                    .size(ControlSize::Sm)
-                    .motion(motion)
-                    .on_click(dispatch(
-                        sink,
-                        TriggersMessage::SetEnvPreset {
-                            rule_id: rule_id.clone(),
-                            preset_id: pid.to_string(),
-                        },
-                    )),
-                );
-            }
+            let active_env_idx = ENV_PRESET_CHOICES
+                .iter()
+                .position(|&(pid, _)| preset_id.eq_ignore_ascii_case(pid))
+                .unwrap_or(0);
+            let env_sink = Rc::clone(sink);
+            let env_rid = rule_id.clone();
+            let env_row = SegmentedControl::new(
+                SharedString::from(format!("trig-env-seg-{idx}")),
+                ENV_PRESET_CHOICES
+                    .iter()
+                    .map(|&(_, label)| SegmentedItem::new(label))
+                    .collect(),
+                active_env_idx,
+                ct,
+            )
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_change(move |sel, window, cx| {
+                if let Some(&(pid, _)) = ENV_PRESET_CHOICES.get(sel) {
+                    env_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TriggersMessage::SetEnvPreset {
+                                rule_id: env_rid.clone(),
+                                preset_id: pid.to_string(),
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                }
+            });
             form = form.child(env_row);
         }
         TriggerAction::ToggleSessionLogging { mode } => {
@@ -1855,11 +1745,18 @@ fn render_audit_row(entry: &TriggerAuditEntry, view: &WorkspaceRenderView<'_>) -
                         .child(format!("{} · {}", entry.rule_name, entry.session_label)),
                 )
                 .child(
-                    div().flex_shrink_0().child(
-                        Badge::new(status_badge, ct)
-                            .tone(status_tone)
-                            .size(ControlSize::Xs),
-                    ),
+                    div()
+                        .flex_shrink_0()
+                        .text_size(ui_rem(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(match status_tone {
+                            Tone::Success => ct.success,
+                            Tone::Warning => ct.warning,
+                            Tone::Danger => ct.danger,
+                            Tone::Accent => ct.accent,
+                            Tone::Neutral => ct.text_muted,
+                        })
+                        .child(status_badge),
                 ),
         )
         .child(

@@ -13,9 +13,9 @@ use gpui_kit::{
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Modal, SectionHeader,
-    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot, TextInput, ToggleRow,
-    Tone, labeled_input,
+    Banner, Button, ButtonVariant, Card, ControlSize, Divider, Modal, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
+    labeled_input,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -104,7 +104,6 @@ pub fn render_mux_panel_modal(
                             .flex_row()
                             .items_center()
                             .gap(ui_rem(8.0))
-                            .child(StatusDot::from_tone(Tone::Success, ct).size(6.0))
                             .child(
                                 div()
                                     .flex_1()
@@ -116,10 +115,11 @@ pub fn render_mux_panel_modal(
                                     .child(sess.mux_session_name.clone()),
                             )
                             .child(
-                                div().flex_shrink_0().child(
-                                    Badge::new(view.msg(sess.mode.message_key()), ct)
-                                        .tone(Tone::Accent),
-                                ),
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui_rem(11.0))
+                                    .text_color(theme.text_muted)
+                                    .child(view.msg(sess.mode.message_key())),
                             ),
                     )
                     .child(
@@ -311,9 +311,13 @@ pub fn render_mux_settings_tab(
                                 ct,
                             )
                             .control(
-                                Badge::new(config.tmux_binary.clone(), ct)
-                                    .tone(Tone::Neutral)
-                                    .max_width(220.0),
+                                div()
+                                    .max_w(ui_rem(220.0))
+                                    .font_family("monospace")
+                                    .text_size(ui_rem(11.5))
+                                    .text_color(theme.text_muted)
+                                    .truncate()
+                                    .child(config.tmux_binary.clone()),
                             )
                             .motion(motion),
                         )
@@ -353,13 +357,13 @@ pub fn render_mux_settings_tab(
                                 ct,
                             )
                             .control(
-                                Badge::new(
-                                    view.fmt(MuxKey::settings_scrollback_kb(
+                                div()
+                                    .font_family("monospace")
+                                    .text_size(ui_rem(11.5))
+                                    .text_color(theme.text_muted)
+                                    .child(view.fmt(MuxKey::settings_scrollback_kb(
                                         config.scrollback_bytes / 1024,
-                                    )),
-                                    ct,
-                                )
-                                .tone(Tone::Accent),
+                                    ))),
                             )
                             .motion(motion),
                         )

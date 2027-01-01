@@ -255,8 +255,7 @@ pub(crate) fn render_drawer_cached(
                         .text_color(theme.text)
                         .truncate()
                         .child(view.msg(SftpKey::DrawerTitle)),
-                )
-                .child(mode_pill(snap, view, theme)),
+                ),
         )
         .child(
             div()
@@ -601,11 +600,12 @@ pub(crate) fn render_workspace_view_cached(
             .on_click(dispatch(sink, SftpUiMsg::ToggleFollowTerminalCwd(key)))
         }))
         .child(
-            Chip::new(
+            Button::new(
                 format!("sftp-{slug}-conflict-policy"),
                 view.msg(conflict_policy_key(snap.conflict_policy)),
                 ct,
             )
+            .variant(ButtonVariant::Ghost)
             .size(ControlSize::Xs)
             .icon(IconName::Sliders)
             .tooltip(view.msg(SftpKey::TooltipConflictPolicy))
@@ -613,11 +613,10 @@ pub(crate) fn render_workspace_view_cached(
             .on_click(dispatch(sink, SftpUiMsg::CycleConflictPolicy(key))),
         )
         .child(
-            Chip::new(format!("sftp-{slug}-ext-editor-cfg"), editor_label, ct)
+            Button::new(format!("sftp-{slug}-ext-editor-cfg"), editor_label, ct)
+                .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Xs)
                 .icon(IconName::Edit)
-                .active(!editor_draft.is_empty())
-                .max_width(140.0)
                 .tooltip(view.msg(SftpKey::PlaceholderExternalEditor))
                 .motion(motion)
                 .on_click(dispatch(
@@ -699,8 +698,7 @@ pub(crate) fn render_workspace_view_cached(
                         .text_color(theme.text)
                         .truncate()
                         .child(view.msg(SftpKey::Title)),
-                )
-                .child(mode_pill(snap, view, theme)),
+                ),
         )
         .child(top_right);
 
@@ -897,33 +895,6 @@ pub(crate) fn render_workspace_view_cached(
     }
 
     root.into_any_element()
-}
-
-fn mode_pill(
-    snap: &SftpInstanceSnapshot,
-    view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-) -> AnyElement {
-    let is_bound = matches!(
-        snap.connection,
-        SftpConnectionState::Connected {
-            binding: pawsh_ssh::SftpBinding::BoundToSession(_),
-            ..
-        }
-    ) || !snap.key.is_standalone();
-    let label = view.msg(if is_bound {
-        SftpKey::ModeBound
-    } else {
-        SftpKey::ModeStandalone
-    });
-    Badge::new(label, &theme.components)
-        .tone(if is_bound {
-            Tone::Accent
-        } else {
-            Tone::Neutral
-        })
-        .size(ControlSize::Xs)
-        .into_any_element()
 }
 
 fn render_connection_strip(

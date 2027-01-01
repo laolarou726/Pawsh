@@ -108,8 +108,9 @@ ssh_tunnels-tooltip-close = Close
 
 # Quick DB / Generic Port Forward Templates via SSH Host
 ssh_tunnels-quick-section_title = QUICK FORWARD VIA SSH HOST
-ssh_tunnels-quick-section_subtitle = Ephemeral 127.0.0.1 local forwards
+ssh_tunnels-quick-section_subtitle = Local 127.0.0.1 port forwards
 ssh_tunnels-quick-via_ssh_host = Via SSH Host
+ssh_tunnels-quick-via_host = via { $host }
 ssh_tunnels-quick-ssh_disabled = SSH plugin is disabled — enable SSH in Preferences → Plugins to launch quick forwards.
 ssh_tunnels-quick-no_hosts = No saved SSH hosts found — add one in the SSH sidebar.
 ssh_tunnels-quick-template-postgres = PostgreSQL
@@ -123,7 +124,7 @@ ssh_tunnels-quick-remote_port = Remote Port
 ssh_tunnels-quick-launch_custom = Forward Port
 ssh_tunnels-quick-copy_endpoint = Copy Endpoint
 ssh_tunnels-quick-stop = Stop
-ssh_tunnels-quick-active_heading = ACTIVE QUICK FORWARDS
+ssh_tunnels-quick-active_heading = Active Quick Forwards
 ssh_tunnels-quick-toast-ready_title = { $template } Tunnel Ready
 ssh_tunnels-quick-toast-ready_body = Copied { $endpoint } to clipboard (via { $host })
 ssh_tunnels-quick-toast-copied_title = Endpoint Copied

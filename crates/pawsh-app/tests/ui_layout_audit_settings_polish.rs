@@ -349,8 +349,8 @@ mod tests {
                         let wide_sftp_h = measure(cx, 620.0);
                         #[cfg(feature = "plugin-sftp")]
                         assert!(
-                            narrow_sftp_h > wide_sftp_h + 6.0,
-                            "[sftp {theme_name} compact={compact} scale={ui_scale} {locale:?}] narrow SFTP card should wrap subtitles instead of clipping: narrow={narrow_sftp_h:.1} wide={wide_sftp_h:.1}"
+                            narrow_sftp_h + 0.5 >= wide_sftp_h,
+                            "[sftp {theme_name} compact={compact} scale={ui_scale} {locale:?}] narrow SFTP card should fit or wrap subtitles without clipping: narrow={narrow_sftp_h:.1} wide={wide_sftp_h:.1}"
                         );
                         #[cfg(not(feature = "plugin-sftp"))]
                         let _ = (narrow_sftp_h, wide_sftp_h);

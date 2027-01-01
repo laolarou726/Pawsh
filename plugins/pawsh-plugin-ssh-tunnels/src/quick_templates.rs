@@ -4,14 +4,16 @@
 use crate::i18n::{SshTunnelsCmdKey, SshTunnelsKey};
 use crate::state::TunnelsSharedState;
 use crate::{PLUGIN_ID, TunnelsUiMsg};
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
+};
 use pawsh_core::Locale;
 use pawsh_plugin_api::{
     EphemeralTunnelHandle, PluginActions, SshJumpHostSummary, SshJumpTunnelError,
 };
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Chip, Divider, SectionHeader, StatusDot, TextInput,
-    Toast, Tone,
+    Badge, Button, ButtonVariant, Card, Chip, Divider, SectionHeader, StatusDot, TextInput, Toast,
+    Tone,
 };
 use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::{
@@ -511,25 +513,21 @@ pub fn render_quick_templates_section(
 
     if !ssh_available {
         card_body = card_body.child(
-            Banner::new(
-                "ssh-tunnels-quick-ssh-disabled",
-                view.msg(SshTunnelsKey::QuickSshDisabled),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .icon(IconName::Route)
-            .motion(motion),
+            div()
+                .id("ssh-tunnels-quick-ssh-disabled")
+                .w_full()
+                .text_size(ui_rem(11.5))
+                .text_color(theme.text_muted)
+                .child(view.msg(SshTunnelsKey::QuickSshDisabled)),
         );
     } else if hosts.is_empty() {
         card_body = card_body.child(
-            Banner::new(
-                "ssh-tunnels-quick-no-hosts",
-                view.msg(SshTunnelsKey::QuickNoHosts),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .icon(IconName::Server)
-            .motion(motion),
+            div()
+                .id("ssh-tunnels-quick-no-hosts")
+                .w_full()
+                .text_size(ui_rem(11.5))
+                .text_color(theme.text_muted)
+                .child(view.msg(SshTunnelsKey::QuickNoHosts)),
         );
     } else {
         // 1. Via SSH Host selector chips
@@ -543,9 +541,16 @@ pub fn render_quick_templates_section(
             let selected = effective_host_id == Some(host.id.as_str());
             let base = format!("{} ({})", host.name, host.display_address());
             let label = match (host.has_live_session, host.jump_host.as_deref()) {
-                (true, Some(jump)) => format!("● {base} · via {jump}"),
+                (true, Some(jump)) => {
+                    format!(
+                        "● {base} · {}",
+                        view.fmt(SshTunnelsKey::quick_via_host(jump))
+                    )
+                }
                 (true, None) => format!("● {base}"),
-                (false, Some(jump)) => format!("{base} · via {jump}"),
+                (false, Some(jump)) => {
+                    format!("{base} · {}", view.fmt(SshTunnelsKey::quick_via_host(jump)))
+                }
                 (false, None) => base,
             };
             host_chips = host_chips.child(
@@ -825,7 +830,7 @@ fn render_active_quick_row(
         )),
     );
 
-    let via_label = format!("via {}", item.ssh_host_label);
+    let via_label = view.fmt(SshTunnelsKey::quick_via_host(item.ssh_host_label.as_str()));
     let diagram = item.endpoint_diagram();
 
     div()
@@ -856,17 +861,15 @@ fn render_active_quick_row(
                         .motion(motion),
                 )
                 .child(
-                    Badge::new(view.msg(item.kind.key()), ct)
-                        .tone(Tone::Accent)
-                        .size(ControlSize::Xs),
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(status_dot_color)
+                        .child(status_text),
                 )
                 .child(
-                    Badge::new(status_text, ct)
-                        .tone(if item.starting {
-                            Tone::Accent
-                        } else {
-                            Tone::Success
-                        })
+                    Badge::new(view.msg(item.kind.key()), ct)
+                        .tone(Tone::Accent)
                         .size(ControlSize::Xs),
                 )
                 .child(
@@ -887,7 +890,7 @@ fn render_active_quick_row(
                         .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
                         .child(render_icon(IconName::Server, ICON_SM, theme.text_muted))
-                        .child(SharedString::from(via_label)),
+                        .child(via_label),
                 ),
         )
         .child(actions)

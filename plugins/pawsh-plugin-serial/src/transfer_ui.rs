@@ -16,7 +16,9 @@ use gpui_kit::{
 use pawsh_core::SessionId;
 use pawsh_core::fmt::{format_bytes, format_duration_ms, format_rate};
 use pawsh_plugin_api::HostAction;
-use pawsh_ui::components::{Badge, Button, ButtonVariant, Chip, ControlSize, ProgressBar, Tone};
+use pawsh_ui::components::{
+    Badge, Button, ButtonVariant, ControlSize, ProgressBar, SegmentedControl, SegmentedItem, Tone,
+};
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, ui_rem};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -183,34 +185,40 @@ pub fn render_serial_transfer_row(
         .items_center()
         .gap(ui_rem(m.input_gap));
 
-    for (id, proto) in [
-        ("serial-xfer-proto-xmodem", XyModemProtocol::XmodemCrc),
-        ("serial-xfer-proto-xmodem1k", XyModemProtocol::Xmodem1k),
-        ("serial-xfer-proto-ymodem", XyModemProtocol::Ymodem),
-    ] {
-        let active = selected_protocol == proto
-            || (selected_protocol == XyModemProtocol::XmodemChecksum
-                && proto == XyModemProtocol::XmodemCrc);
-        let proto_sink = Rc::clone(sink);
-        row = row.child(
-            Chip::new(id, proto.label(), ct)
-                .active(active)
-                .tone(if active { Tone::Accent } else { Tone::Neutral })
-                .size(ControlSize::Xs)
-                .bordered(true)
-                .motion(motion)
-                .on_click(move |w, cx| {
-                    proto_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SerialUiMsg::SetTransferProtocol(proto),
-                        ),
-                        w,
-                        cx,
-                    );
-                }),
-        );
-    }
+    let protos = [
+        XyModemProtocol::XmodemCrc,
+        XyModemProtocol::Xmodem1k,
+        XyModemProtocol::Ymodem,
+    ];
+    let selected_idx = match selected_protocol {
+        XyModemProtocol::Xmodem1k => 1,
+        XyModemProtocol::Ymodem => 2,
+        XyModemProtocol::XmodemCrc | XyModemProtocol::XmodemChecksum => 0,
+    };
+    let proto_sink = Rc::clone(sink);
+    row = row.child(
+        SegmentedControl::new(
+            "serial-xfer-proto-seg",
+            protos
+                .iter()
+                .map(|p| SegmentedItem::new(p.label()))
+                .collect(),
+            selected_idx,
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .compact()
+        .motion(motion)
+        .on_change(move |idx, w, cx| {
+            if let Some(&proto) = protos.get(idx) {
+                proto_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::SetTransferProtocol(proto)),
+                    w,
+                    cx,
+                );
+            }
+        }),
+    );
 
     let send_label = view.msg(SerialKey::XferBtnSend);
     let send_prompt: SharedString = view.msg(SerialKey::XferPickerSendPrompt);
@@ -358,12 +366,23 @@ pub fn render_serial_transfer_row(
                 view.fmt(SerialKey::xfer_status_failed(protocol.label(), error)),
             ),
         };
+        let theme = view.theme;
+        let outcome_color = match tone {
+            Tone::Success => theme.success,
+            Tone::Warning => theme.warning,
+            Tone::Danger => theme.danger,
+            _ => theme.text_muted,
+        };
         row = row.child(
             div()
                 .flex_1()
                 .min_w(px(0.0))
                 .overflow_hidden()
-                .child(Badge::new(text, ct).tone(tone).size(ControlSize::Xs)),
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(outcome_color)
+                .truncate()
+                .child(text),
         );
     }
 

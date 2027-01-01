@@ -482,34 +482,17 @@ pub fn render_usage_cost_strip(
         return None;
     }
     let m = view.density();
-    let border_col = if ct.high_contrast {
-        ct.border_overlay
+    let muted_color = if ct.high_contrast {
+        ct.text
     } else {
-        ct.border_subtle
+        ct.text_muted
     };
-
-    let mut badges = div()
-        .flex_1()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(5.0));
-
+    let mut parts: Vec<String> = Vec::new();
     if let Some(rec) = last_msg {
-        badges = badges.child(
-            Badge::new(format_message_usage_label(rec, view), ct)
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
-        );
+        parts.push(format_message_usage_label(rec, view).to_string());
     }
-
     if session.has_usage() {
-        badges = badges.child(
-            Badge::new(format_session_usage_label(session, view), ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        );
+        parts.push(format_session_usage_label(session, view).to_string());
     }
 
     let mut row = div()
@@ -518,15 +501,20 @@ pub fn render_usage_cost_strip(
         .min_w(ui_rem(0.0))
         .px(ui_rem(m.list_row_px))
         .py(ui_rem(m.list_row_py))
-        .rounded(ui_rem(m.radius_sm))
-        .bg(ct.control_bg)
-        .border_1()
-        .border_color(border_col)
         .flex()
         .items_center()
         .justify_between()
         .gap(ui_rem(m.input_gap))
-        .child(badges);
+        .child(
+            div()
+                .flex_1()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(10.5))
+                .font_family("monospace")
+                .text_color(muted_color)
+                .truncate()
+                .child(parts.join(" · ")),
+        );
 
     if session.has_usage() {
         row = row.child(

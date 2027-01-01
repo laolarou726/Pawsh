@@ -13,7 +13,7 @@ ai-agent-mcp_summary = { $servers } MCP · { $tools } tools
 ai-agent-mcp_none = No MCP servers
 ai-agent-status-planning = Planning next step…
 ai-agent-status-executing = Executing approved step…
-ai-agent-status-awaiting_approval = Awaiting Your Approval
+ai-agent-status-awaiting_approval = Awaiting Approval
 ai-agent-status-completed = Agent Completed
 ai-agent-status-stopped_user = Agent stopped by user.
 ai-agent-status-stopped_failure = Agent stopped on failure: { $reason }
@@ -67,7 +67,7 @@ ai-settings-section-mcp = External MCP Servers
 ai-settings-mcp-overview = Local stdio or remote HTTP MCP servers. Auth tokens are stored in OS Keychain.
 ai-settings-section-pawsh_mcp_server = Pawsh MCP Server (External Agents)
 ai-settings-pawsh_mcp_server-title = Enable Pawsh MCP Server (pawsh mcp)
-ai-settings-pawsh_mcp_server-desc = Expose local and SSH terminals to external AI clients (Claude, Cursor, etc.) via approval-gated MCP tools. Shares AI Assistant's Secret Redaction denylist and allowlist.
+ai-settings-pawsh_mcp_server-desc = Expose terminals to external AI clients (Claude, Cursor) via approval-gated MCP tools with shared secret redaction.
 ai-settings-pawsh_mcp_server-badge_on = Enabled
 ai-settings-pawsh_mcp_server-badge_off = Disabled
 ai-mcp-transport-stdio = Stdio
@@ -106,7 +106,7 @@ ai-mcp-feedback-refreshed = Connected to '{ $name }': discovered { $count } tool
 ai-mcp-feedback-secret_cleared = MCP auth token cleared from OS Keychain.
 
 # Localized Agent approval & MCP editor validation errors
-ai-agent-err-explicit_approval = Explicit user approval is required before executing any agent step.
+ai-agent-err-explicit_approval = User approval is required before executing any agent step.
 ai-agent-err-elevated_confirm = Check the review confirmation box before approving this elevated or critical command.
 ai-agent-err-typed_confirm = Type "{ $expected }" to confirm running this command in a protected environment.
 ai-agent-err-remote_local_exec = Local command execution is disabled while the active tab is a remote session.

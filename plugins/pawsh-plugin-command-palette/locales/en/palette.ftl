@@ -7,7 +7,6 @@ palette-section-direct_connect = Direct Connect
 palette-section-quick_connect = Quick Connect
 palette-section-snippets = Snippets
 palette-section-commands = Commands
-palette-badge-snippet = Snippet
 palette-footer-with_providers = ↑↓ Navigate   ↵ Open   ⇧↵ Split   Esc Close
 palette-footer-with_providers_no_split = ↑↓ Navigate   ↵ Open   Esc Close
 palette-footer-commands_only = ↑↓ Navigate   ↵ Run   Esc Close

@@ -557,23 +557,27 @@ pub fn render_keybindings_tab(
     .on_clear(move |window, cx| search_clear_cb(CoreKeybindingsAction::ClearSearch, window, cx));
 
     let filter_cb = Rc::clone(on_action);
+    let fmt_filter = |label: SharedString, count: usize| {
+        if count == 0 {
+            label
+        } else {
+            SharedString::from(format!("{label} ({count})"))
+        }
+    };
     let filter_seg = SegmentedControl::new(
         "core-kb-filter-seg",
         vec![
-            SegmentedItem::new(format!(
-                "{} ({})",
-                i18n.msg(AppSettingsKey::KeybindingsFilterAll),
-                total_rows
+            SegmentedItem::new(fmt_filter(
+                i18n.msg_shared(AppSettingsKey::KeybindingsFilterAll),
+                total_rows,
             )),
-            SegmentedItem::new(format!(
-                "{} ({})",
-                i18n.msg(AppSettingsKey::KeybindingsFilterCustomized),
-                total_customized
+            SegmentedItem::new(fmt_filter(
+                i18n.msg_shared(AppSettingsKey::KeybindingsFilterCustomized),
+                total_customized,
             )),
-            SegmentedItem::new(format!(
-                "{} ({})",
-                i18n.msg(AppSettingsKey::KeybindingsFilterConflicts),
-                total_conflicts
+            SegmentedItem::new(fmt_filter(
+                i18n.msg_shared(AppSettingsKey::KeybindingsFilterConflicts),
+                total_conflicts,
             )),
         ],
         ui_state.filter_mode.to_index(),
@@ -747,15 +751,7 @@ fn render_keybinding_row(
             ),
         );
     }
-    if row.is_unbound {
-        title_line = title_line.child(
-            div().flex_shrink_0().child(
-                Badge::new(i18n.msg_shared(AppSettingsKey::KeybindingsBadgeUnbound), ct)
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-            ),
-        );
-    } else if row.is_customized {
+    if !row.is_unbound && row.is_customized {
         title_line = title_line.child(
             div().flex_shrink_0().child(
                 Badge::new(i18n.msg_shared(AppSettingsKey::KeybindingsBadgeCustom), ct)

@@ -1,6 +1,6 @@
 # Fluent translation catalog `QuickLaunchKey` (`quick_launch.*`) — English (`en`)
 quick_launch-plugin-name = Taskbar & Dock Quick Launch
-quick_launch-plugin-description = Publish recent & pinned folders and remote sessions to Windows Taskbar Jump Lists, macOS Dock menus, and Linux desktop quicklists.
+quick_launch-plugin-description = Publish recent and pinned sessions to Windows Jump Lists, macOS Dock menus, and Linux quicklists.
 quick_launch-tab-title = Quick Launch
 
 # OS Right-Click Menu Labels
@@ -29,21 +29,21 @@ quick_launch-settings-overview-configs =
        *[other] { $count } configs
     }
 quick_launch-settings-overview-pinned_recent = { $pinned } pinned · { $recent } recent
-quick_launch-settings-section-general = TASKBAR & DOCK
+quick_launch-settings-section-general = Taskbar & Dock
 quick_launch-settings-enabled-title = Taskbar & Dock History
 quick_launch-settings-enabled-subtitle = Show recent folders and sessions in taskbar or dock menu
 quick_launch-settings-platform-windows = Windows Taskbar Jump List
 quick_launch-settings-platform-macos = macOS Dock Menu & Recents
 quick_launch-settings-platform-linux = Linux XDG Desktop Quicklist
 quick_launch-settings-platform-flatpak_hint = Flatpak sandbox restricts host menu edits; in-app history still works.
-quick_launch-settings-section-behavior = LAUNCH BEHAVIOR & LIMITS
+quick_launch-settings-section-behavior = Launch Behavior & Limits
 quick_launch-settings-open_behavior-title = Open Action
 quick_launch-settings-open_behavior-reuse = New Tab in Active Window
 quick_launch-settings-open_behavior-new_window = New Window
 quick_launch-settings-max_items-title = Max History Entries
 quick_launch-settings-quick_tasks-title = Show Quick Tasks
 quick_launch-settings-show_launch_configs-title = Show Launch Configs
-quick_launch-settings-section-launch_configs = LAUNCH CONFIGS & WORKSPACES
+quick_launch-settings-section-launch_configs = Launch Configs & Workspaces
 quick_launch-settings-launch_configs-empty = No launch configs saved yet
 quick_launch-settings-launch_configs-save_current = Save Current Layout…
 quick_launch-settings-launch_configs-open_tooltip = Open launch config
@@ -51,11 +51,11 @@ quick_launch-settings-launch_configs-repo_badge = Project
 quick_launch-settings-launch_configs-trusted_badge = Trusted
 quick_launch-settings-launch_configs-untrusted_badge = Untrusted
 quick_launch-settings-launch_configs-tabs_meta = { $tabs } tabs · { $panes } panes
-quick_launch-settings-section-sources = TRACKED SESSION SOURCES
+quick_launch-settings-section-sources = Tracked Session Sources
 quick_launch-settings-track-local-title = Local Folders & Shells
 quick_launch-settings-track-ssh-title = SSH Hosts
 quick_launch-settings-track-other-title = Other Transports
-quick_launch-settings-section-history = QUICK-LAUNCH HISTORY
+quick_launch-settings-section-history = Quick-Launch History
 quick_launch-settings-history-count = { $count } saved
 quick_launch-settings-history-empty-title = No quick-launch history yet
 quick_launch-settings-history-pinned = Pinned

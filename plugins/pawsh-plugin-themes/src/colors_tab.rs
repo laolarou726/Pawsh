@@ -320,54 +320,40 @@ fn render_inline_color_editor(
     } else {
         &fallback_state
     };
-    let hex_hint = if ui.hex_invalid {
-        view.msg(ThemesKey::ColorsInvalidHex)
-    } else if hex_focused {
-        view.msg(ThemesKey::ColorsEnter)
-    } else {
-        view.msg(ThemesKey::ColorsHex)
-    };
-    let hex_hint_tone = if ui.hex_invalid {
-        Tone::Danger
-    } else if hex_focused {
-        Tone::Accent
-    } else {
-        Tone::Neutral
-    };
-
     let sink_hex_focus = Rc::clone(sink);
     let sink_hex_select = Rc::clone(sink);
-    let hex_field = div().flex_1().min_w(px(0.0)).child(
-        TextInput::from_state("color-editor-hex-input", hex_state, ct)
-            .placeholder(view.msg(ThemesKey::ColorsPlaceholderHex))
-            .focused(hex_focused)
-            .invalid(ui.hex_invalid)
-            .monospace(true)
-            .size(ControlSize::Md)
-            .trailing(
-                Badge::new(hex_hint, ct)
-                    .tone(hex_hint_tone)
-                    .size(ControlSize::Xs),
-            )
-            .motion(motion)
-            .on_focus(move |window, cx| {
-                sink_hex_focus(
-                    HostAction::plugin_message(PLUGIN_ID, ThemesMessage::SetHexFocus(true)),
-                    window,
-                    cx,
-                );
-            })
-            .on_selection_change(move |anchor, cursor, window, cx| {
-                sink_hex_select(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        ThemesMessage::SetHexSelection { anchor, cursor },
-                    ),
-                    window,
-                    cx,
-                );
-            }),
-    );
+    let mut hex_input = TextInput::from_state("color-editor-hex-input", hex_state, ct)
+        .placeholder(view.msg(ThemesKey::ColorsPlaceholderHex))
+        .focused(hex_focused)
+        .invalid(ui.hex_invalid)
+        .monospace(true)
+        .size(ControlSize::Md)
+        .motion(motion)
+        .on_focus(move |window, cx| {
+            sink_hex_focus(
+                HostAction::plugin_message(PLUGIN_ID, ThemesMessage::SetHexFocus(true)),
+                window,
+                cx,
+            );
+        })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sink_hex_select(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    ThemesMessage::SetHexSelection { anchor, cursor },
+                ),
+                window,
+                cx,
+            );
+        });
+    if ui.hex_invalid {
+        hex_input = hex_input.trailing(
+            Badge::new(view.msg(ThemesKey::ColorsInvalidHex), ct)
+                .tone(Tone::Danger)
+                .size(ControlSize::Xs),
+        );
+    }
+    let hex_field = div().flex_1().min_w(px(0.0)).child(hex_input);
 
     let mode_switch = SegmentedControl::new(
         "color-mode-segmented",

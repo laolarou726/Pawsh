@@ -98,7 +98,7 @@ impl PawshPlugin for EnvIsolationPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Visual Environment Isolation",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Custom window top-bar colors, highlighted borders, subtle watermarks, and per-pane badges for Prod, Staging, Dev, and custom environments.",
+            description: "Color-coded window chrome, borders, watermarks, and pane badges for environments.",
             author: "Pawsh",
             category: PluginCategory::Appearance,
             capabilities: CAPABILITIES,
@@ -143,7 +143,7 @@ impl PawshPlugin for EnvIsolationPlugin {
                 PLUGIN_ID,
                 "Toggle Environment Watermark",
             )
-            .with_description("Show or hide subtle terminal environment watermarks")
+            .with_description("Show or hide terminal environment watermarks")
             .with_category("Appearance")
             .with_icon(IconName::Stamp.asset_path()),
         )?;
@@ -403,11 +403,6 @@ impl EnvIsolationUiPlugin {
                 }
                 let id = guard.config.command_guard.next_custom_rule_id();
                 let is_regex = guard.guard_new_is_regex;
-                let desc = if is_regex {
-                    format!("Custom regex pattern: {pattern}")
-                } else {
-                    format!("Custom command pattern: {pattern}")
-                };
                 guard
                     .config
                     .command_guard
@@ -416,7 +411,7 @@ impl EnvIsolationUiPlugin {
                         id,
                         pattern,
                         is_regex,
-                        desc,
+                        String::new(),
                         GuardSeverity::High,
                     ));
                 guard.guard_pattern_input.clear();
@@ -473,11 +468,6 @@ impl EnvIsolationUiPlugin {
                 }
                 let id = guard.config.command_guard.next_custom_rule_id();
                 let is_regex = guard.guard_new_is_regex;
-                let desc = if is_regex {
-                    format!("Custom regex pattern: {pattern}")
-                } else {
-                    format!("Custom command pattern: {pattern}")
-                };
                 guard
                     .config
                     .command_guard
@@ -486,7 +476,7 @@ impl EnvIsolationUiPlugin {
                         id,
                         pattern,
                         is_regex,
-                        desc,
+                        String::new(),
                         GuardSeverity::High,
                     ));
                 guard.guard_pattern_input.clear();

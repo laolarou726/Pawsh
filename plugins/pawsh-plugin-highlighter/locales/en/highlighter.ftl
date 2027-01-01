@@ -19,7 +19,7 @@ highlighter-status-errors_count =
         [one] { $count } regex error
        *[other] { $count } regex errors
     }
-highlighter-section-presets = BUILT-IN PRESETS
+highlighter-section-presets = Built-in Presets
 highlighter-preset-log_levels = Log Levels
 highlighter-preset-http_status = HTTP Status
 highlighter-preset-network_ids = Network & IDs
@@ -27,9 +27,9 @@ highlighter-preset-dates_times = Dates & Times
 highlighter-preset-file_permissions = File Permissions
 highlighter-preset-git_diff = Git Diff
 highlighter-preset-reset_defaults = Reset Defaults
-highlighter-section-preview = LIVE PREVIEW
+highlighter-section-preview = Live Preview
 highlighter-preview-disabled_hint = Highlighting disabled
-highlighter-section-rules = HIGHLIGHT RULES
+highlighter-section-rules = Highlight Rules
 highlighter-action-add_rule = Add Rule
 highlighter-action-delete = Delete
 highlighter-action-clear_color = None

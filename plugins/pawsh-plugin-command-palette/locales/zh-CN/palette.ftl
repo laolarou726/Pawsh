@@ -7,7 +7,6 @@ palette-section-direct_connect = 直连目标
 palette-section-quick_connect = 快速连接
 palette-section-snippets = 命令片段
 palette-section-commands = 命令
-palette-badge-snippet = 片段
 palette-footer-with_providers = ↑↓ 选择   ↵ 打开   ⇧↵ 分屏   Esc 关闭
 palette-footer-with_providers_no_split = ↑↓ 选择   ↵ 打开   Esc 关闭
 palette-footer-commands_only = ↑↓ 选择   ↵ 执行   Esc 关闭

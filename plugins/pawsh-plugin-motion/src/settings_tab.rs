@@ -10,19 +10,33 @@ use pawsh_motion::{
     MAX_DURATION_SCALE, MIN_DURATION_SCALE, MotionExt, MotionPolicy, MotionPreset, MotionSettings,
     ReducedMotionMode, TransitionDirection, TransitionPreset,
 };
-use pawsh_plugin_api::{HostAction, SettingsBadgeTone, SettingsSubSectionDescriptor};
+use pawsh_plugin_api::{HostAction, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, Elevation,
-    GroupRowPosition, IconButton, SectionHeader, SegmentedControl, SegmentedItem,
-    SegmentedPillStyle, SelectableCard, SettingsGroup, Slider, SliderPickHandler, Switch,
-    ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, CardRow, Divider, Elevation, GroupRowPosition,
+    IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard,
+    SettingsGroup, Slider, SliderPickHandler, Switch, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{ControlSize, HostActionSink, I18nUiExt, IconName, ResolvedTheme, render_icon};
 use std::rc::Rc;
 
 const FPS_CHOICES: [Option<u16>; 4] = [None, Some(60), Some(30), Some(20)];
-const SPEED_CHIPS: [f32; 5] = [0.5, 0.75, 1.0, 1.25, 1.5];
+
+#[inline]
+const fn platform_mono_font() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Consolas"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "monospace"
+    }
+}
 
 /// Sub-menu slug for Performance Presets & Interactive Sandbox.
 pub const SUB_PRESETS: &str = "presets";
@@ -31,28 +45,9 @@ pub const SUB_PACING: &str = "pacing";
 /// Sub-menu slug for Granular Feature Toggles.
 pub const SUB_EFFECTS: &str = "effects";
 
-const TOTAL_EFFECT_TOGGLES: usize = 11;
-
-fn active_effects_count(settings: &MotionSettings) -> usize {
-    usize::from(settings.springs_enabled)
-        + usize::from(settings.smooth_scrolling)
-        + usize::from(settings.control_transitions)
-        + usize::from(settings.page_transitions)
-        + usize::from(settings.page_transitions && settings.page_slide_motion)
-        + usize::from(settings.stagger_enabled)
-        + usize::from(settings.panel_animations)
-        + usize::from(settings.overlay_animations)
-        + usize::from(settings.oobe_simplified)
-        + usize::from(settings.animated_shadows)
-        + usize::from(settings.smooth_cursor_breathing)
-}
-
-fn fps_badge_text(policy: MotionPolicy, i18n: &I18nSnapshot) -> (String, SettingsBadgeTone) {
+fn fps_label_text(policy: MotionPolicy, i18n: &I18nSnapshot) -> String {
     if !policy.enabled {
-        (
-            i18n.msg(MotionKey::BadgeInstant).to_string(),
-            SettingsBadgeTone::Warning,
-        )
+        i18n.msg(MotionKey::BadgeInstant).to_string()
     } else if let Some(fps) = policy.max_fps() {
         #[expect(
             clippy::cast_possible_truncation,
@@ -60,55 +55,19 @@ fn fps_badge_text(policy: MotionPolicy, i18n: &I18nSnapshot) -> (String, Setting
             reason = "FPS cap is a small positive display refresh rate"
         )]
         let fps_cap = fps.round() as u32;
-        (
-            i18n.fmt(MotionKey::badge_fps_cap(fps_cap)),
-            SettingsBadgeTone::Success,
-        )
+        i18n.fmt(MotionKey::badge_fps_cap(fps_cap))
     } else {
-        (
-            i18n.msg(MotionKey::BadgeNativeHz).to_string(),
-            SettingsBadgeTone::Accent,
-        )
+        i18n.msg(MotionKey::BadgeNativeHz).to_string()
     }
 }
 
 /// Builds macOS-style secondary sub-menu topics for the `Motion` tab.
 #[must_use]
 pub fn build_sub_sections(
-    settings: &MotionSettings,
-    effective_policy: MotionPolicy,
-    i18n: &I18nSnapshot,
+    _settings: &MotionSettings,
+    _effective_policy: MotionPolicy,
+    _i18n: &I18nSnapshot,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let (preset_label, preset_tone) = if let Some(preset) = settings.matched_preset() {
-        let (name_key, _, _) = preset_copy_keys(preset);
-        let tone = match preset {
-            MotionPreset::LowEnd | MotionPreset::Minimal => SettingsBadgeTone::Success,
-            MotionPreset::Off => SettingsBadgeTone::Warning,
-            MotionPreset::Ultra | MotionPreset::Balanced => SettingsBadgeTone::Accent,
-        };
-        (i18n.msg(name_key).to_string(), tone)
-    } else {
-        (
-            i18n.msg(CoreKey::CommonCustom).to_string(),
-            SettingsBadgeTone::Warning,
-        )
-    };
-
-    let (fps_text, fps_tone) = fps_badge_text(effective_policy, i18n);
-    let suppressed = effective_policy.effective_reduced_motion();
-    let effects_badge = if suppressed {
-        (
-            i18n.msg(MotionKey::PresetOffName).to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    } else {
-        let active = active_effects_count(settings);
-        (
-            i18n.fmt(MotionKey::badge_effects_count(active, TOTAL_EFFECT_TOGGLES)),
-            SettingsBadgeTone::Neutral,
-        )
-    };
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_PRESETS,
@@ -116,7 +75,6 @@ pub fn build_sub_sections(
             MotionKey::SubPresetsDesc.key(),
         )
         .with_icon_path(IconName::Sparkles.asset_path())
-        .with_badge(preset_label, preset_tone)
         .with_keywords([
             MotionKey::PresetUltraName.key(),
             MotionKey::PresetBalancedName.key(),
@@ -131,7 +89,6 @@ pub fn build_sub_sections(
             MotionKey::SubPacingDesc.key(),
         )
         .with_icon_path(IconName::Spline.asset_path())
-        .with_badge(fps_text, fps_tone)
         .with_keywords([
             MotionKey::ReducedLabel.key(),
             MotionKey::SpeedLabel.key(),
@@ -145,7 +102,6 @@ pub fn build_sub_sections(
             MotionKey::SubEffectsDesc.key(),
         )
         .with_icon_path(IconName::Sliders.asset_path())
-        .with_badge(effects_badge.0, effects_badge.1)
         .with_keywords([
             MotionKey::ToggleSpringsTitle.key(),
             MotionKey::ToggleSmoothScrollTitle.key(),
@@ -167,95 +123,56 @@ pub fn render_motion_overview_header(
     let ct = &theme.components;
     let suppressed = effective_policy.effective_reduced_motion();
 
-    let (preset_label, preset_tone) = if let Some(preset) = settings.matched_preset() {
-        let (name_key, _, _) = preset_copy_keys(preset);
-        let tone = match preset {
-            MotionPreset::LowEnd | MotionPreset::Minimal => Tone::Success,
-            MotionPreset::Off => Tone::Warning,
-            MotionPreset::Ultra | MotionPreset::Balanced => Tone::Accent,
-        };
-        (i18n.msg_shared(name_key), tone)
+    let preset_label = if let Some(preset) = settings.matched_preset() {
+        let (name_key, _) = preset_copy_keys(preset);
+        i18n.msg(name_key).into_owned()
     } else {
-        (i18n.msg_shared(CoreKey::CommonCustom), Tone::Warning)
+        i18n.msg(CoreKey::CommonCustom).into_owned()
     };
 
-    let (fps_label, fps_tone) = fps_badge_text(effective_policy, i18n);
+    let fps_label = fps_label_text(effective_policy, i18n);
     let speed_text = if suppressed {
         "0×".to_string()
     } else {
         format!("{:.2}×", settings.duration_scale)
     };
+    let os_label = i18n.msg(if os_reduce_motion {
+        MotionKey::BadgeOsReduced
+    } else {
+        MotionKey::BadgeOsNormal
+    });
+    let summary = format!("{preset_label} · {fps_label} · {speed_text} · {os_label}");
 
     Card::new(ct)
         .elevation(Elevation::Flat)
         .padding(12.0)
-        .gap(8.0)
+        .gap(4.0)
         .motion(effective_policy)
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap(ui_rem(8.0))
+                .child(render_icon(IconName::Spline, 15.0, ct.accent))
                 .child(
                     div()
-                        .flex_1()
                         .min_w(ui_rem(0.0))
-                        .flex()
-                        .items_center()
-                        .gap(ui_rem(8.0))
-                        .child(render_icon(IconName::Spline, 15.0, ct.accent))
-                        .child(
-                            div()
-                                .min_w(ui_rem(0.0))
-                                .text_size(ui_rem(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ct.text)
-                                .truncate()
-                                .child(i18n.msg_shared(MotionKey::TabTitle)),
-                        ),
-                )
-                .child(
-                    Badge::new(preset_label, ct)
-                        .tone(preset_tone)
-                        .size(ControlSize::Sm),
+                        .text_size(ui_rem(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text)
+                        .truncate()
+                        .child(i18n.msg_shared(MotionKey::TabTitle)),
                 ),
         )
         .child(
             div()
                 .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(
-                    Badge::new(fps_label, ct)
-                        .tone(pawsh_ui::settings_badge_tone_to_tone(fps_tone))
-                        .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(speed_text, ct)
-                        .monospace(true)
-                        .tone(Tone::Neutral)
-                        .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        i18n.msg_shared(if os_reduce_motion {
-                            MotionKey::BadgeOsReduced
-                        } else {
-                            MotionKey::BadgeOsNormal
-                        }),
-                        ct,
-                    )
-                    .tone(if os_reduce_motion {
-                        Tone::Warning
-                    } else {
-                        Tone::Neutral
-                    })
-                    .size(ControlSize::Xs),
-                ),
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .truncate()
+                .child(summary),
         )
         .into_any_element()
 }
@@ -343,33 +260,13 @@ fn dispatch_msg(
     }
 }
 
-fn preset_copy_keys(preset: MotionPreset) -> (MotionKey, MotionKey, MotionKey) {
+fn preset_copy_keys(preset: MotionPreset) -> (MotionKey, MotionKey) {
     match preset {
-        MotionPreset::Ultra => (
-            MotionKey::PresetUltraName,
-            MotionKey::PresetUltraTag,
-            MotionKey::PresetUltraDesc,
-        ),
-        MotionPreset::Balanced => (
-            MotionKey::PresetBalancedName,
-            MotionKey::PresetBalancedTag,
-            MotionKey::PresetBalancedDesc,
-        ),
-        MotionPreset::LowEnd => (
-            MotionKey::PresetLowEndName,
-            MotionKey::PresetLowEndTag,
-            MotionKey::PresetLowEndDesc,
-        ),
-        MotionPreset::Minimal => (
-            MotionKey::PresetMinimalName,
-            MotionKey::PresetMinimalTag,
-            MotionKey::PresetMinimalDesc,
-        ),
-        MotionPreset::Off => (
-            MotionKey::PresetOffName,
-            MotionKey::PresetOffTag,
-            MotionKey::PresetOffDesc,
-        ),
+        MotionPreset::Ultra => (MotionKey::PresetUltraName, MotionKey::PresetUltraDesc),
+        MotionPreset::Balanced => (MotionKey::PresetBalancedName, MotionKey::PresetBalancedDesc),
+        MotionPreset::LowEnd => (MotionKey::PresetLowEndName, MotionKey::PresetLowEndDesc),
+        MotionPreset::Minimal => (MotionKey::PresetMinimalName, MotionKey::PresetMinimalDesc),
+        MotionPreset::Off => (MotionKey::PresetOffName, MotionKey::PresetOffDesc),
     }
 }
 
@@ -458,18 +355,6 @@ fn render_presets_section(
 ) -> AnyElement {
     let ct = &theme.components;
 
-    let status_badge = if let Some(preset) = matched_preset {
-        let (name_key, _, _) = preset_copy_keys(preset);
-        let tone = match preset {
-            MotionPreset::LowEnd | MotionPreset::Minimal => Tone::Success,
-            MotionPreset::Off => Tone::Warning,
-            MotionPreset::Ultra | MotionPreset::Balanced => Tone::Accent,
-        };
-        Badge::new(i18n.msg_shared(name_key), ct).tone(tone)
-    } else {
-        Badge::new(i18n.msg_shared(CoreKey::CommonCustom), ct).tone(Tone::Warning)
-    };
-
     let reset_btn = Button::new(
         "motion-reset-defaults",
         i18n.msg_shared(MotionKey::ActionReset),
@@ -484,11 +369,10 @@ fn render_presets_section(
     .on_click(dispatch_msg(sink, MotionMessage::ResetDefaults));
 
     let header_row = SectionHeader::new(i18n.msg_shared(MotionKey::SectionPresets), ct)
-        .badge(status_badge)
         .trailing_element(reset_btn);
 
     let make_card = |preset: MotionPreset| {
-        let (name_key, tag_key, desc_key) = preset_copy_keys(preset);
+        let (name_key, desc_key) = preset_copy_keys(preset);
         let selected = matched_preset == Some(preset);
         let tone = match preset {
             MotionPreset::LowEnd | MotionPreset::Minimal => Tone::Success,
@@ -518,26 +402,12 @@ fn render_presets_section(
                             .w_full()
                             .min_w(px(0.0))
                             .pr(ui_rem(22.0))
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_x(px(6.0))
-                            .gap_y(px(3.0))
-                            .child(
-                                div()
-                                    .min_w(px(0.0))
-                                    .text_size(ui_rem(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ct.text)
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .child(i18n.msg_shared(name_key)),
-                            )
-                            .child(
-                                Badge::new(i18n.msg_shared(tag_key), ct)
-                                    .size(ControlSize::Xs)
-                                    .tone(if selected { tone } else { Tone::Neutral }),
-                            ),
+                            .text_size(ui_rem(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ct.text)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(i18n.msg_shared(name_key)),
                     )
                     .child(
                         div()
@@ -583,33 +453,19 @@ fn render_preview_sandbox(
 ) -> AnyElement {
     let ct = &theme.components;
 
-    let fps_badge = if !policy.enabled {
-        Badge::new(i18n.msg_shared(MotionKey::BadgeInstant), ct).tone(Tone::Warning)
-    } else if let Some(fps) = policy.max_fps() {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "FPS cap is a small positive display refresh rate"
-        )]
-        let fps_cap = fps.round() as u32;
-        Badge::new(i18n.fmt_shared(MotionKey::badge_fps_cap(fps_cap)), ct).tone(Tone::Success)
-    } else {
-        Badge::new(i18n.msg_shared(MotionKey::BadgeNativeHz), ct).tone(Tone::Accent)
+    let readout_text = {
+        let fps_text = fps_label_text(policy, i18n);
+        if policy.enabled {
+            format!("{fps_text} · {:.2}×", policy.duration_scale)
+        } else {
+            fps_text
+        }
     };
-
-    let speed_badge = policy
-        .enabled
-        .then(|| Badge::new(format!("{:.2}×", policy.duration_scale), ct).tone(Tone::Neutral));
-
-    let mut readout_row = div()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(px(5.0))
-        .child(fps_badge);
-    if let Some(b) = speed_badge {
-        readout_row = readout_row.child(b);
-    }
+    let readout_row = div()
+        .font_family(platform_mono_font())
+        .text_size(ui_rem(11.0))
+        .text_color(ct.text_muted)
+        .child(readout_text);
 
     // Interactive sandbox controls (explicitly using `effective_policy`)
     let seg_sink = Rc::clone(sink);
@@ -858,27 +714,6 @@ fn render_system_and_pacing_section(
         format!("{:.2}×", settings.duration_scale)
     };
 
-    let mut speed_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
-    for (idx, chip_scale) in SPEED_CHIPS.into_iter().enumerate() {
-        let active = !animations_suppressed && (settings.duration_scale - chip_scale).abs() < 0.03;
-        speed_chips = speed_chips.child(
-            Chip::new(
-                format!("motion-speed-chip-{idx}"),
-                format!("{chip_scale}×"),
-                ct,
-            )
-            .active(active)
-            .disabled(animations_suppressed)
-            .bordered(true)
-            .size(ControlSize::Sm)
-            .motion(policy)
-            .on_click(dispatch_msg(
-                sink,
-                MotionMessage::SetDurationScale(chip_scale),
-            )),
-        );
-    }
-
     let speed_block = div()
         .w_full()
         .flex()
@@ -908,16 +743,10 @@ fn render_system_and_pacing_section(
                         .flex_shrink_0()
                         .flex()
                         .justify_end()
-                        .child(
-                            Badge::new(speed_readout, ct)
-                                .size(ControlSize::Sm)
-                                .monospace(true)
-                                .tone(if animations_suppressed {
-                                    Tone::Neutral
-                                } else {
-                                    Tone::Accent
-                                }),
-                        ),
+                        .font_family(platform_mono_font())
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.text_muted)
+                        .child(speed_readout),
                 ),
         )
         .child(
@@ -966,8 +795,7 @@ fn render_system_and_pacing_section(
                             MotionMessage::SetDurationScale(inc_scale),
                         )),
                 ),
-        )
-        .child(speed_chips);
+        );
 
     // Frame rate cap segmented control
     let fps_idx = FPS_CHOICES
@@ -1067,17 +895,12 @@ fn render_granular_toggles_section(
                        checked: bool,
                        disabled: bool,
                        indent: bool,
-                       badge_key: Option<MotionKey>,
                        msg: MotionMessage| {
-        let mut row = ToggleRow::new(id, i18n.msg_shared(title_key), checked, ct)
+        ToggleRow::new(id, i18n.msg_shared(title_key), checked, ct)
             .disabled(disabled)
             .indent(indent)
             .motion(policy)
-            .on_toggle(dispatch_msg(sink, msg));
-        if let Some(bk) = badge_key {
-            row = row.badge(i18n.msg_shared(bk));
-        }
-        row
+            .on_toggle(dispatch_msg(sink, msg))
     };
 
     let group_card = |heading_key: MotionKey, rows: Vec<ToggleRow>| -> AnyElement {
@@ -1097,8 +920,6 @@ fn render_granular_toggles_section(
     };
 
     let slides_disabled = animations_suppressed || !settings.page_transitions;
-    let slides_badge = (!animations_suppressed && !settings.page_transitions)
-        .then_some(MotionKey::BadgeRequiresPages);
 
     let core_group = group_card(
         MotionKey::SectionEffectsCore,
@@ -1109,7 +930,6 @@ fn render_granular_toggles_section(
                 settings.springs_enabled,
                 animations_suppressed,
                 false,
-                None,
                 MotionMessage::SetSpringsEnabled(!settings.springs_enabled),
             ),
             make_toggle(
@@ -1118,7 +938,6 @@ fn render_granular_toggles_section(
                 settings.smooth_scrolling,
                 animations_suppressed,
                 false,
-                None,
                 MotionMessage::SetSmoothScrolling(!settings.smooth_scrolling),
             ),
             make_toggle(
@@ -1127,7 +946,6 @@ fn render_granular_toggles_section(
                 settings.control_transitions,
                 animations_suppressed,
                 false,
-                None,
                 MotionMessage::SetControlTransitions(!settings.control_transitions),
             ),
         ],
@@ -1142,7 +960,6 @@ fn render_granular_toggles_section(
                 settings.page_transitions,
                 animations_suppressed,
                 false,
-                None,
                 MotionMessage::SetPageTransitions(!settings.page_transitions),
             ),
             make_toggle(
@@ -1151,7 +968,6 @@ fn render_granular_toggles_section(
                 settings.page_slide_motion,
                 slides_disabled,
                 true,
-                slides_badge,
                 MotionMessage::SetPageSlideMotion(!settings.page_slide_motion),
             ),
             make_toggle(
@@ -1160,7 +976,6 @@ fn render_granular_toggles_section(
                 settings.stagger_enabled,
                 animations_suppressed,
                 false,
-                None,
                 MotionMessage::SetStaggerEnabled(!settings.stagger_enabled),
             ),
             make_toggle(
@@ -1169,7 +984,6 @@ fn render_granular_toggles_section(
                 settings.panel_animations,
                 animations_suppressed,
                 false,
-                None,
                 MotionMessage::SetPanelAnimations(!settings.panel_animations),
             ),
             make_toggle(
@@ -1178,7 +992,6 @@ fn render_granular_toggles_section(
                 settings.overlay_animations,
                 animations_suppressed,
                 false,
-                None,
                 MotionMessage::SetOverlayAnimations(!settings.overlay_animations),
             ),
         ],
@@ -1193,7 +1006,6 @@ fn render_granular_toggles_section(
                 settings.oobe_simplified,
                 animations_suppressed,
                 false,
-                None,
                 MotionMessage::SetOobeSimplified(!settings.oobe_simplified),
             ),
             make_toggle(
@@ -1202,7 +1014,6 @@ fn render_granular_toggles_section(
                 settings.animated_shadows,
                 animations_suppressed,
                 false,
-                None,
                 MotionMessage::SetAnimatedShadows(!settings.animated_shadows),
             ),
             make_toggle(
@@ -1211,7 +1022,6 @@ fn render_granular_toggles_section(
                 settings.smooth_cursor_breathing,
                 animations_suppressed,
                 false,
-                None,
                 MotionMessage::SetSmoothCursorBreathing(!settings.smooth_cursor_breathing),
             ),
         ],

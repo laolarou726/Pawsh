@@ -152,22 +152,8 @@ pub fn render_progress_pill(
             policy,
         ));
 
-    match spec.state {
-        TerminalProgressState::Error => {
-            pill = pill.child(Icon::new(IconSource::from(IconName::AlertCircle), 11.0, fg));
-        }
-        TerminalProgressState::Indeterminate => {
-            pill = pill.child(
-                StatusDot::from_tone(spec.tone, components)
-                    .size(5.5)
-                    .pulsing("statusbar-osc-progress-pulse", true)
-                    .motion(policy),
-            );
-        }
-        TerminalProgressState::Normal | TerminalProgressState::Paused => {
-            pill = pill.child(StatusDot::from_tone(spec.tone, components).size(5.5));
-        }
-        TerminalProgressState::Hidden => {}
+    if spec.state == TerminalProgressState::Error {
+        pill = pill.child(Icon::new(IconSource::from(IconName::AlertCircle), 11.0, fg));
     }
 
     if spec.is_indeterminate {

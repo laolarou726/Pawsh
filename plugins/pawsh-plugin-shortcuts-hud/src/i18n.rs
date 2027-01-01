@@ -27,7 +27,6 @@ pawsh_core::define_catalog! {
         // Overlay HUD chrome
         HudTitle => "hud.title",
         HudReleaseToDismiss => "hud.release_to_dismiss",
-        HudPinnedBadge => "hud.pinned_badge",
         HudPinBtn => "hud.pin_btn",
         HudPinTooltip => "hud.pin_tooltip",
         HudSettingsTooltip => "hud.settings_tooltip",
@@ -37,12 +36,9 @@ pawsh_core::define_catalog! {
         HudCountBadge => "hud.count_badge" (fn hud_count_badge(n)),
         HudConflictBadge => "hud.conflict_badge" (fn hud_conflict_badge(n)),
         HudConflictRowBadge => "hud.conflict_row_badge",
-        HudCustomRowBadge => "hud.custom_row_badge",
         HudEditKeybindingsBtn => "hud.edit_keybindings_btn",
         HudEditKeybindingsTooltip => "hud.edit_keybindings_tooltip",
         HudUnboundDash => "hud.unbound_dash",
-        HudFooterHold => "hud.footer.hold",
-        HudFooterPinned => "hud.footer.pinned" (fn hud_footer_pinned(trigger)),
         HudEmptyTitle => "hud.empty.title",
 
         // Categories

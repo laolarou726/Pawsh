@@ -1,13 +1,13 @@
 # Fluent translation catalog `RunbooksKey` (`runbooks.*`) — English (`en`)
 runbooks-plugin-name = Workflows & Runbooks
-runbooks-plugin-description = Interactive Markdown runbooks with parameterized guarded step execution and Warp workflow YAML import.
+runbooks-plugin-description = Interactive Markdown runbooks with parameterized step execution and Warp import.
 runbooks-sync-label = Runbooks & Workflows
 runbooks-drawer-title = Runbooks
 runbooks-drawer-search_placeholder = Search runbooks, tags, or commands…
 runbooks-drawer-all_tags = All
-runbooks-drawer-library_section = LIBRARY
-runbooks-drawer-params_section = PARAMETERS
-runbooks-drawer-steps_section = STEPS
+runbooks-drawer-library_section = Library
+runbooks-drawer-params_section = Parameters
+runbooks-drawer-steps_section = Steps
 runbooks-drawer-empty_title = No matching runbooks
 runbooks-drawer-select_hint = Select a runbook
 runbooks-drawer-conflict_label = Import conflict

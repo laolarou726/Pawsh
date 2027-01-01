@@ -3,9 +3,9 @@
 # Connect modal
 vnc-dialog-title = VNC Connection
 vnc-dialog-title_edit = Edit VNC Connection
-vnc-dialog-sec_endpoint = SERVER & SECURITY
-vnc-dialog-sec_performance = ENCODING & DISPLAY
-vnc-dialog-sec_saved = SAVED VNC HOSTS
+vnc-dialog-sec_endpoint = Server & Security
+vnc-dialog-sec_performance = Encoding & Display
+vnc-dialog-sec_saved = Saved VNC Hosts
 vnc-dialog-no_saved = No saved VNC hosts yet.
 vnc-dialog-field_name = Profile Name
 vnc-dialog-placeholder_name = Ubuntu Workstation
@@ -22,6 +22,7 @@ vnc-dialog-via_ssh_no_hosts = No saved SSH hosts yet — add one in the SSH side
 vnc-dialog-via_ssh_missing_host = Selected SSH host is no longer saved.
 vnc-dialog-via_ssh_clear = Switch to Direct
 vnc-dialog-via_ssh_badge = via SSH
+vnc-dialog-via_ssh_host = via { $host }
 vnc-notice-tunnel_unavailable = SSH plugin is disabled; cannot open VNC tunnel via SSH host.
 vnc-notice-tunnel_timed_out = SSH tunnel setup timed out after { $secs }s.
 vnc-notice-tunnel_failed = SSH tunnel failed: { $detail }
@@ -74,7 +75,7 @@ vnc-insecure_auth-err_rejected = Connection aborted: unencrypted authentication 
 vnc-insecure_auth-err_timeout = Connection aborted: timed out after { $seconds }s waiting to confirm unencrypted authentication ({ $scheme }).
 
 # Live Session Controls (rendered inside DesktopPaneView live drawer)
-vnc-live-sec_protocol = VNC PROTOCOL
+vnc-live-sec_protocol = VNC Protocol
 vnc-live-encoding = Encoding Order
 vnc-live-color_depth = Pixel Depth
 vnc-live-tight_jpeg = Tight JPEG Compression
@@ -82,6 +83,12 @@ vnc-live-continuous = Continuous Updates
 vnc-live-keyboard_mode = Keyboard Input
 vnc-live-kb_auto = Auto
 vnc-live-kb_keysym = Keysym
+vnc-live-cap_continuous = Continuous
+vnc-live-cap_resize = Resize
+vnc-live-cap_ext_keys = Ext Keys
+vnc-cert_policy-tofu = Trust on First Use
+vnc-cert_policy-strict = Strict CA
+vnc-cert_policy-accept_invalid = Accept Invalid
 
 # Quick-Connect & Sidebar
 vnc-sidebar-section_title = VNC Remote Desktop
@@ -100,11 +107,11 @@ vnc-qc-connect_vnc = VNC { $endpoint }
 
 # Global Preferences tab
 vnc-settings-tab_label = VNC
-vnc-settings-sec_security = SECURITY & CONNECTION
-vnc-settings-sec_codec = ENCODING & PERFORMANCE
-vnc-settings-sec_display = DISPLAY & INPUT
-vnc-settings-sec_certs = TRUSTED CERTIFICATES
-vnc-settings-sec_actions = QUICK ACTIONS
+vnc-settings-sec_security = Security & Connection
+vnc-settings-sec_codec = Encoding & Performance
+vnc-settings-sec_display = Display & Input
+vnc-settings-sec_certs = Trusted Certificates
+vnc-settings-sec_actions = Quick Actions
 vnc-settings-no_certs = No trusted certificates.
 vnc-settings-compression = Tight Compression Level
 vnc-settings-jpeg_quality = Tight JPEG Quality
@@ -117,10 +124,10 @@ vnc-settings-telemetry_hud = Show Performance Overlay
 vnc-settings-open_connect = New VNC Connection
 vnc-settings-clear_certs = Clear All Trusted Certs
 vnc-settings-insecure_warning = Certificate validation is disabled. Connections are vulnerable to interception.
-vnc-settings-tab_desc = Manage saved VNC hosts, TLS security defaults, encodings, and display scaling.
-vnc-sub-hosts_desc = View, edit, or remove saved VNC host connections.
-vnc-sub-security_desc = Configure authentication security, TLS certificate policy, auto-reconnect, and trusted certs.
-vnc-sub-display_desc = Configure default encodings, color depth, target frame rate, scaling, and clipboard sync.
+vnc-settings-tab_desc = Saved hosts, TLS defaults, encodings, and display scaling.
+vnc-sub-hosts_desc = Manage saved VNC host connections.
+vnc-sub-security_desc = Auth security, TLS policy, reconnect, and trusted certs.
+vnc-sub-display_desc = Encodings, color depth, frame rate, and clipboard.
 vnc-settings-saved_count =
     { $count ->
         [one] { $count } saved host

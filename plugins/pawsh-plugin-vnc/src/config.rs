@@ -166,7 +166,7 @@ impl VncTlsCertPolicy {
     #[inline]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Tofu => "TOFU",
+            Self::Tofu => "Trust on First Use",
             Self::Strict => "Strict CA",
             Self::AcceptInvalid => "Accept Invalid",
         }

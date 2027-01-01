@@ -422,8 +422,8 @@ fn render_saved_profile_row(
                 .flex()
                 .flex_col()
                 .gap(ui_rem(2.0))
-                .child(
-                    div()
+                .child({
+                    let mut title_row = div()
                         .flex()
                         .flex_row()
                         .items_center()
@@ -436,12 +436,15 @@ fn render_saved_profile_row(
                                 .text_color(theme.text)
                                 .truncate()
                                 .child(profile.display_name()),
-                        )
-                        .child(
+                        );
+                    if profile.predict != MoshPredictMode::Adaptive {
+                        title_row = title_row.child(
                             Badge::new(view.msg(profile.predict.message_key()), ct)
                                 .tone(Tone::Neutral),
-                        ),
-                )
+                        );
+                    }
+                    title_row
+                })
                 .child(
                     div()
                         .min_w_0()

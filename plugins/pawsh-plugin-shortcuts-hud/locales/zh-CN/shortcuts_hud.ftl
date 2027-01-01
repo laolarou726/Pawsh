@@ -22,7 +22,6 @@ shortcuts_hud-trigger-ctrl_shift = Ctrl + Shift
 # Overlay HUD chrome
 shortcuts_hud-hud-title = 快捷键速查
 shortcuts_hud-hud-release_to_dismiss = 松开即关闭
-shortcuts_hud-hud-pinned_badge = 已固定
 shortcuts_hud-hud-pin_btn = 固定
 shortcuts_hud-hud-pin_tooltip = 固定以搜索
 shortcuts_hud-hud-settings_tooltip = 快捷键面板设置
@@ -32,12 +31,9 @@ shortcuts_hud-hud-clear_filter = 清空筛选
 shortcuts_hud-hud-count_badge = { $n } 项快捷键
 shortcuts_hud-hud-conflict_badge = { $n } 处冲突
 shortcuts_hud-hud-conflict_row_badge = 冲突
-shortcuts_hud-hud-custom_row_badge = 自定义
 shortcuts_hud-hud-edit_keybindings_btn = 自定义快捷键
 shortcuts_hud-hud-edit_keybindings_tooltip = 在设置中自定义快捷键
 shortcuts_hud-hud-unbound_dash = 无快捷键
-shortcuts_hud-hud-footer-hold = 点击「固定」可搜索并执行 · 按 Esc 关闭
-shortcuts_hud-hud-footer-pinned = 点击任意条目直接执行 · 随时长按 { $trigger } 快速预览
 shortcuts_hud-hud-empty-title = 未找到匹配的快捷键
 
 # Categories

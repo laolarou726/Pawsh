@@ -47,7 +47,7 @@ use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, OverlayId, PluginActions, PluginCapabilities,
     SettingsSearchItem, SettingsSubSectionDescriptor, SettingsTabDescriptor, StatusAlign,
 };
-use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
+use pawsh_ui::components::{StatusDot, TextEditOutcome, TextEditState, Tone};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     FormKeyAction, FormKeyDispatch, HostActionSink, IconName, UiPlugin, WorkspaceRenderView,
@@ -1718,12 +1718,34 @@ impl UiPlugin for RdpUiPlugin {
         let theme = view.theme;
         let ct = &theme.components;
 
-        let mut pill = div()
+        let status_tone = match &session.connection_state {
+            pawsh_core::ConnectionState::Connected => Tone::Success,
+            pawsh_core::ConnectionState::Connecting
+            | pawsh_core::ConnectionState::Authenticating
+            | pawsh_core::ConnectionState::Reconnecting { .. } => Tone::Warning,
+            pawsh_core::ConnectionState::Disconnected { .. } => Tone::Neutral,
+            pawsh_core::ConnectionState::Failed { .. } => Tone::Danger,
+        };
+        let mut parts = vec!["RDP".to_string()];
+        if let Some(d) = diag {
+            if let Some(tunnel_badge) = d.via_ssh_badge {
+                parts.push(tunnel_badge);
+            }
+            if let Some(gw_badge) = d.gateway_badge {
+                parts.push(gw_badge);
+            }
+            if !d.active_codec.is_empty() {
+                parts.push(d.active_codec);
+            }
+            if !d.security_label.is_empty() {
+                parts.push(d.security_label);
+            }
+        }
+
+        let pill = div()
             .id("rdp-status-pill")
             .h(ui_rem(view.chrome_metrics().status_segment_h))
             .px(ui_rem(7.0))
-            .rounded(ui_rem(ct.radius_sm))
-            .bg(theme.control_bg)
             .flex_shrink_0()
             .flex()
             .flex_row()
@@ -1732,21 +1754,9 @@ impl UiPlugin for RdpUiPlugin {
             .whitespace_nowrap()
             .text_size(ui_rem(11.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text)
-            .child(StatusDot::from_tone(Tone::Success, ct).size(6.0))
-            .child("RDP");
-
-        if let Some(d) = diag {
-            if let Some(tunnel_badge) = d.via_ssh_badge {
-                pill = pill.child(Badge::new(tunnel_badge, ct).tone(Tone::Accent));
-            }
-            if let Some(gw_badge) = d.gateway_badge {
-                pill = pill.child(Badge::new(gw_badge, ct).tone(Tone::Accent));
-            }
-            pill = pill
-                .child(Badge::new(d.active_codec, ct).tone(Tone::Accent))
-                .child(Badge::new(d.security_label, ct).tone(Tone::Neutral));
-        }
+            .text_color(theme.text_muted)
+            .child(StatusDot::from_tone(status_tone, ct).size(6.0))
+            .child(parts.join(" · "));
 
         vec![pill.into_any_element()]
     }

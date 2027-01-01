@@ -202,7 +202,7 @@ impl PawshPlugin for SftpPlugin {
                 | HookFlags::ON_LOCALE_CHANGED,
         )?;
         ctx.register_command(
-            CommandSpec::new(CMD_TOGGLE_DRAWER, PLUGIN_ID, "Toggle SFTP Drawer (Bound)")
+            CommandSpec::new(CMD_TOGGLE_DRAWER, PLUGIN_ID, "Toggle SFTP Drawer")
                 .with_description(
                     "Show or hide the right-docked SFTP browser bound to the active SSH session",
                 )

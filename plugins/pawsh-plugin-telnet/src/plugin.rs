@@ -119,7 +119,7 @@ impl PawshPlugin for TelnetPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_CONNECT, PLUGIN_ID, "Telnet: New Connection")
-                .with_description("Open the RFC 854 Telnet & saved hosts connection dialog")
+                .with_description("Open the Telnet & saved hosts connection dialog")
                 .with_category("Telnet")
                 .with_icon(IconName::MonitorTerminal.asset_path()),
         )?;

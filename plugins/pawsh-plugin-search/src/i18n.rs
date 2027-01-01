@@ -25,11 +25,6 @@ pawsh_core::define_catalog! {
         SettingsBehaviorSection => "settings.behavior_section",
         SettingsWrapAround => "settings.wrap_around",
         SettingsAutoJump => "settings.auto_jump",
-        SettingsShortcutsSection => "settings.shortcuts_section",
-        SettingsShortcutOpen => "settings.shortcut_open",
-        SettingsShortcutNext => "settings.shortcut_next",
-        SettingsShortcutPrev => "settings.shortcut_prev",
-        SettingsShortcutClose => "settings.shortcut_close",
         SettingsReset => "settings.reset",
     }
 }

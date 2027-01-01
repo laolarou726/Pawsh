@@ -8,12 +8,28 @@ use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString,
 use pawsh_core::{CoreKey, format_bytes};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, ProgressBar,
+    Badge, Button, ButtonVariant, Card, ControlSize, Divider, EmptyState, ProgressBar,
     SectionHeader, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, TextEditState, WorkspaceRenderView};
 use std::rc::Rc;
+
+#[inline]
+const fn platform_mono_font() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Consolas"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "monospace"
+    }
+}
 
 fn dispatch(
     sink: &HostActionSink,
@@ -121,20 +137,18 @@ pub fn render_settings_tab(
                 .items_center()
                 .gap(ui_rem(6.0))
                 .child(
-                    Chip::new(
-                        "scp-fallback-path-preview",
-                        cfg.fallback_remote_dir.clone(),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .bordered(true)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::Folder)
-                    .max_width(220.0)
-                    .tooltip(cfg.fallback_remote_dir.clone())
-                    .disabled(!enabled)
-                    .motion(motion)
-                    .on_click(dispatch(sink, ScpUiMsg::BeginEditFallbackDir)),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(platform_mono_font())
+                        .text_size(ui_rem(11.5))
+                        .text_color(if enabled {
+                            ct.text_muted
+                        } else {
+                            ct.text_muted.alpha(0.6)
+                        })
+                        .truncate()
+                        .child(cfg.fallback_remote_dir.clone()),
                 )
                 .child(
                     Button::new(

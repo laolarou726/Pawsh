@@ -4,11 +4,13 @@ use crate::PLUGIN_ID;
 use crate::i18n::RdpKey;
 use crate::plugin::RdpSharedState;
 use crate::ui_plugin::RdpUiMsg;
-use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui_kit::{
+    AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
+};
 use parking_lot::RwLock;
 use pawsh_plugin_api::{PluginActions, ServiceRegistry, SshJumpTunnelProvider};
-use pawsh_ui::components::{Banner, Chip, ControlSize, Tone, labeled_field};
-use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView, ui_rem};
+use pawsh_ui::components::{Banner, Button, ButtonVariant, Chip, ControlSize, Tone, labeled_field};
+use pawsh_ui::{HostActionSink, MotionPolicy, WorkspaceRenderView, ui_rem};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -43,7 +45,7 @@ pub fn saved_row_via_ssh_badge(ssh_host_id: &str, view: &WorkspaceRenderView<'_>
         .filter(|p| p.is_available())
         && let Some(host) = provider.find_host(ssh_host_id)
     {
-        return SharedString::from(format!("via {}", host.name));
+        return view.fmt(RdpKey::dialog_via_ssh_host(&host.name));
     }
     view.msg(RdpKey::DialogViaSshBadge)
 }
@@ -64,22 +66,36 @@ pub fn render_via_ssh_picker(
         .filter(|p| p.is_available());
 
     let Some(provider) = provider else {
-        let mut banner = Banner::new(
-            "rdp-via-ssh-unavailable",
-            view.msg(RdpKey::DialogViaSshUnavailable),
-            ct,
-        )
-        .tone(Tone::Neutral)
-        .icon(IconName::Route)
-        .motion(motion);
+        let mut helper = div()
+            .id("rdp-via-ssh-unavailable")
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(ui_rem(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(ui_rem(11.0))
+                    .text_color(ct.text_muted)
+                    .child(view.msg(RdpKey::DialogViaSshUnavailable)),
+            );
 
         if selected_host_id.is_some() {
             let clear_sink = Rc::clone(sink);
-            banner = banner.action(view.msg(RdpKey::DialogViaSshClear), move |w, cx| {
-                clear_sink(ACTIONS.message(RdpUiMsg::SetDraftViaSshHost(None)), w, cx);
-            });
+            helper = helper.child(
+                Button::new("rdp-via-ssh-clear", view.msg(RdpKey::DialogViaSshClear), ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        clear_sink(ACTIONS.message(RdpUiMsg::SetDraftViaSshHost(None)), w, cx);
+                    }),
+            );
         }
-        return labeled_field(view.msg(RdpKey::DialogFieldViaSsh), banner, ct).into_any_element();
+        return labeled_field(view.msg(RdpKey::DialogFieldViaSsh), helper, ct).into_any_element();
     };
 
     let hosts = provider.list_hosts();

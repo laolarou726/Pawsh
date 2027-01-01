@@ -890,15 +890,7 @@ pub fn render_core_settings_modal(
     // Pinned Plugins & About footer items so plugin management and updates are always 1 click away.
     let plugins_label = i18n.msg_shared(CoreKey::TabPlugins);
     let about_label = i18n.msg_shared(AppSettingsKey::TabAbout);
-    let active_plugins = view
-        .plugin_descriptors
-        .iter()
-        .filter(|p| p.state == PluginState::Active)
-        .count();
-    let plugin_badge = tab_badge_override(
-        TAB_PLUGINS,
-        (!view.plugin_descriptors.is_empty()).then(|| active_plugins.to_string()),
-    );
+    let plugin_badge = tab_badge_override(TAB_PLUGINS, None);
     let about_badge = tab_badge_override(
         TAB_ABOUT,
         resolve_about_nav_badge(update_snapshot, update_settings),
@@ -996,6 +988,11 @@ pub fn render_core_settings_modal(
         .child(nav_scroll.smooth_scroll())
         .child(nav_footer);
 
+    let active_plugins = view
+        .plugin_descriptors
+        .iter()
+        .filter(|p| p.state == PluginState::Active)
+        .count();
     let faulted_plugins = view
         .plugin_descriptors
         .iter()

@@ -2,7 +2,7 @@
 
 # Settings tab & metadata
 tabs-settings-tab_label = Tabs
-tabs-settings-tab_description = Configure tab bar animations, unfocused activity hints, and default session watermarks.
+tabs-settings-tab_description = Tab animations, activity hints, and watermarks.
 tabs-settings-section-hints = Unfocused Tab Activity Hints
 tabs-settings-hints-title = Update Hint Style
 tabs-settings-hints-off = Off

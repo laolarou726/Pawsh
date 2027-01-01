@@ -66,9 +66,9 @@ impl PawshPlugin for CommandBlocksPlugin {
     fn manifest(&self) -> PluginManifest {
         PluginManifest {
             id: PluginId::from(PLUGIN_ID),
-            name: "Command Blocks (OSC 133)",
+            name: "Command Blocks",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Semantic shell command block gutters, exit codes, duration, collapse/expand, and quick copy actions.",
+            description: "Command gutters, exit codes, duration, collapse, and copy actions.",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,
@@ -91,15 +91,13 @@ impl PawshPlugin for CommandBlocksPlugin {
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_TOGGLE_BLOCKS, PLUGIN_ID, "Toggle Command Blocks")
-                .with_description("Show or hide OSC 133 semantic command block decorations")
+                .with_description("Show or hide command blocks")
                 .with_category("Terminal")
                 .with_icon(IconName::SquareTerminal.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Command Blocks Settings")
-                .with_description(
-                    "Configure OSC 133 command block display and copy shell integration scripts",
-                )
+                .with_description("Configure command blocks and shell integration")
                 .with_category("Terminal")
                 .with_icon(IconName::SquareTerminal.asset_path()),
         )?;
@@ -107,11 +105,9 @@ impl PawshPlugin for CommandBlocksPlugin {
             CommandSpec::new(
                 CMD_AUTO_CONFIGURE,
                 PLUGIN_ID,
-                "Auto-Configure Shell Integration (OSC 133)",
+                "Auto-Configure Shell Integration",
             )
-            .with_description(
-                "Detect local shells and install Pawsh's OSC 133 command block integration automatically",
-            )
+            .with_description("Install shell integration for local shells")
             .with_category("Terminal")
             .with_icon(IconName::Terminal.asset_path()),
         )?;

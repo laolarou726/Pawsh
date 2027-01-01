@@ -651,49 +651,14 @@ pub(crate) fn wrap_highlighted_section(
     on_search_action: Option<&CoreSettingsSearchCallback>,
     child: AnyElement,
 ) -> AnyElement {
-    let Some(target) = active_highlight.filter(|h| h.anchor_id == anchor_id) else {
+    if active_highlight.is_none_or(|h| h.anchor_id != anchor_id) {
         return child;
-    };
+    }
 
     let ct = &theme.components;
-    let mut header_bar = div()
-        .w_full()
-        .mb(ui_rem(6.0))
-        .pl(ui_rem(4.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(ui_rem(8.0))
-        .child(
-            div()
-                .min_w(ui_rem(0.0))
-                .flex()
-                .items_center()
-                .gap(ui_rem(5.0))
-                .px(ui_rem(7.0))
-                .py(ui_rem(2.0))
-                .rounded_full()
-                .bg(theme.accent.alpha(if ct.is_light { 0.14 } else { 0.20 }))
-                .child(Icon::new(IconName::Search, 11.0, theme.accent))
-                .child(
-                    div()
-                        .min_w(ui_rem(0.0))
-                        .text_size(ui_rem(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.accent)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(
-                            i18n.fmt_shared(AppSettingsKey::settings_search_matched_section(
-                                target.title.as_str(),
-                            )),
-                        ),
-                ),
-        );
-
-    if let Some(cb) = on_search_action {
+    let dismiss_btn = on_search_action.map(|cb| {
         let dismiss_cb = Rc::clone(cb);
-        header_bar = header_bar.child(
+        div().absolute().top(ui_rem(6.0)).right(ui_rem(6.0)).child(
             IconButton::new(
                 SharedString::from(format!("settings-highlight-dismiss-{anchor_id}")),
                 IconName::Close,
@@ -707,8 +672,8 @@ pub(crate) fn wrap_highlighted_section(
             .on_click(move |window, cx| {
                 dismiss_cb(CoreSettingsSearchAction::ClearHighlight, window, cx);
             }),
-        );
-    }
+        )
+    });
 
     let mut box_el = div()
         .relative()
@@ -731,8 +696,10 @@ pub(crate) fn wrap_highlighted_section(
                 .rounded_full()
                 .bg(theme.accent),
         )
-        .child(header_bar)
         .child(child);
+    if let Some(btn) = dismiss_btn {
+        box_el = box_el.child(btn);
+    }
 
     if let (Some(scroll), Some(vp_bounds_cell), Some(pending)) =
         (content_scroll, viewport_bounds, pending_scroll)

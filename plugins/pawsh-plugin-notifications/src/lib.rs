@@ -163,7 +163,7 @@ impl PawshPlugin for NotificationsPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Command Notifications",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Show native OS notifications, silence/activity alerts, and keychain-backed remote push channels (ntfy, Webhook, Slack, Telegram).",
+            description: "Native OS notifications, silence/activity alerts, and remote push (ntfy, Webhook, Slack, Telegram).",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,

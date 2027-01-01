@@ -17,7 +17,7 @@ use crate::agent::AiAgentKey;
 use crate::agent::ui::{AiAgentSnapshot, render_agent_section};
 use crate::chat::build_context_snapshot;
 use crate::chat_ui::{AiChatSnapshot, ChatConversationSummary, render_chat_section};
-use crate::config::{AiConfig, AiProviderKind};
+use crate::config::{AiConfig, AiProviderKind, EnvironmentTier};
 use crate::i18n::AiKey;
 use crate::overlay_stream::{
     render_reasoning_disclosure, render_stop_button, render_streaming_response_card,
@@ -1228,48 +1228,44 @@ fn render_command_preview_card(
         ElevatedWarningBanner::None => {}
     }
 
-    card = card
+    let mut preview_header = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
         .child(
             div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(ui_rem(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ct.text)
-                        .child(view.msg(AiKey::PreviewHeading)),
-                )
-                .child(
-                    Badge::new(proposal.env_tier.label(), ct)
-                        .tone(match banner {
-                            ElevatedWarningBanner::ProductionRed => Tone::Danger,
-                            ElevatedWarningBanner::StagingAmber => Tone::Warning,
-                            ElevatedWarningBanner::None => Tone::Accent,
-                        })
-                        .size(ControlSize::Xs),
-                ),
-        )
-        .child(
-            div()
-                .id("ai-command-preview-scroll")
-                .w_full()
-                .min_w(px(0.0))
-                .p(px(10.0))
-                .rounded(px(ct.radius_sm))
-                .bg(view.theme.term_bg)
-                .border_1()
-                .border_color(ct.border_subtle)
-                .overflow_x_scroll()
-                .font_family("monospace")
-                .text_size(ui_rem(12.5))
-                .text_color(view.theme.term_fg)
-                .child(div().whitespace_nowrap().child(proposal.command.clone()))
-                .smooth_scroll(),
+                .text_size(ui_rem(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ct.text)
+                .child(view.msg(AiKey::PreviewHeading)),
         );
+    if banner == ElevatedWarningBanner::None && proposal.env_tier != EnvironmentTier::Local {
+        preview_header = preview_header.child(
+            Badge::new(proposal.env_tier.label(), ct)
+                .tone(Tone::Accent)
+                .size(ControlSize::Xs),
+        );
+    }
+
+    card = card.child(preview_header).child(
+        div()
+            .id("ai-command-preview-scroll")
+            .w_full()
+            .min_w(px(0.0))
+            .p(px(10.0))
+            .rounded(px(ct.radius_sm))
+            .bg(view.theme.term_bg)
+            .border_1()
+            .border_color(ct.border_subtle)
+            .overflow_x_scroll()
+            .font_family("monospace")
+            .text_size(ui_rem(12.5))
+            .text_color(view.theme.term_fg)
+            .child(div().whitespace_nowrap().child(proposal.command.clone()))
+            .smooth_scroll(),
+    );
 
     if !proposal.explanation.is_empty() {
         card = card.child(
@@ -1294,12 +1290,14 @@ fn render_command_preview_card(
     }
 
     if !proposal.warnings.is_empty() {
-        let mut warn_box = div().flex().flex_wrap().gap(px(5.0));
+        let (_, warn_fg, _) = ct.tone_colors(Tone::Warning);
+        let mut warn_box = div().flex().flex_col().gap(px(3.0));
         for w in &proposal.warnings {
             warn_box = warn_box.child(
-                Badge::new(w.clone(), ct)
-                    .tone(Tone::Warning)
-                    .size(ControlSize::Xs),
+                div()
+                    .text_size(ui_rem(11.0))
+                    .text_color(warn_fg)
+                    .child(format!("• {w}")),
             );
         }
         card = card.child(warn_box);

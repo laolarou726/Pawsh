@@ -4,11 +4,11 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div,
 };
 use pawsh_components::{
-    Badge, Button, ButtonVariant, ControlSize, GroupRowPosition, IconButton, SectionHeader,
+    Button, ButtonVariant, ControlSize, GroupRowPosition, IconButton, SectionHeader,
     SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextEditState, TextInput, Tone,
 };
 use pawsh_config::{NewSessionWorkingDirMode, TerminalSettings};
-use pawsh_core::{CoreKey, I18nSnapshot};
+use pawsh_core::I18nSnapshot;
 use pawsh_motion::{MotionPolicy, MotionTokens, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
@@ -36,7 +36,7 @@ pub(super) fn render_default_profile_section(
     let cb_refresh = on_action.clone();
     let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::ProfilesSection), comp)
         .icon(IconName::Terminal)
-        .badge(Badge::new(badge, comp))
+        .trailing(badge)
         .trailing_element(
             Button::new(
                 "profiles-settings-refresh",
@@ -181,7 +181,6 @@ pub(super) fn render_default_profile_section(
             let pid = profile.id.clone();
             let pid_customize = profile.id.clone();
             let customize_tooltip = i18n.msg_shared(AppSettingsKey::ProfileAppearanceCustomize);
-            let custom_badge_label = i18n.msg_shared(AppSettingsKey::ProfileAppearanceCustomBadge);
             let row_motion = *motion;
             let icon_color = match profile.kind {
                 LocalProfileKind::PowerShell => rgb_to_hsla(theme.palette.ansi.blue, 1.0),
@@ -218,7 +217,7 @@ pub(super) fn render_default_profile_section(
                 true,
                 motion,
                 move |hover_t| {
-                    let mut left_cluster = div()
+                    let left_cluster = div()
                         .id(("profile-default-row-select", idx))
                         .flex()
                         .items_center()
@@ -256,18 +255,11 @@ pub(super) fn render_default_profile_section(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .child(Badge::new(kind_label, &comp_copy)),
+                                .text_size(ui_rem(10.5))
+                                .text_color(row_muted)
+                                .whitespace_nowrap()
+                                .child(kind_label),
                         );
-                    if has_custom_appearance {
-                        left_cluster = left_cluster.child(
-                            div().flex_shrink_0().child(
-                                Badge::new(custom_badge_label, &comp_copy)
-                                    .tone(Tone::Accent)
-                                    .icon(IconName::Palette)
-                                    .size(ControlSize::Xs),
-                            ),
-                        );
-                    }
 
                     let cb_edit = cb_customize.clone();
                     let edit_pid = pid_customize.clone();
@@ -580,7 +572,7 @@ pub(super) fn render_working_dir_section(
             );
         }
 
-        let mut custom_row = SettingRow::new(
+        let custom_row = SettingRow::new(
             "term-working-dir-custom-row",
             i18n.msg_shared(AppSettingsKey::WorkingDirCustomLabel),
             comp,
@@ -589,9 +581,6 @@ pub(super) fn render_working_dir_section(
         .stacked(true)
         .control(custom_control)
         .motion(*motion);
-        if has_saved {
-            custom_row = custom_row.badge(i18n.msg_shared(CoreKey::CommonCustom));
-        }
         group = group.child(custom_row);
     }
 

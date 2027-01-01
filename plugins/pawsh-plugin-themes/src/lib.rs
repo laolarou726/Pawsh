@@ -49,7 +49,7 @@ use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, rgba,
 };
-use pawsh_core::{CoreKey, PluginId, RgbColor, SystemHighContrast, ThemePalette, ThemeTone};
+use pawsh_core::{PluginId, RgbColor, SystemHighContrast, ThemePalette, ThemeTone};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
@@ -266,7 +266,7 @@ impl PawshPlugin for ThemesPlugin {
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_THEMES_SETTINGS, PLUGIN_ID, "Open Themes Settings")
-                .with_description("Open Preferences to the curated Themes catalog")
+                .with_description("Open Themes preferences")
                 .with_category("Appearance")
                 .with_icon(IconName::Palette.asset_path()),
         )?;
@@ -276,7 +276,7 @@ impl PawshPlugin for ThemesPlugin {
                 PLUGIN_ID,
                 "Customize Theme Colors",
             )
-            .with_description("Open the 32-slot Hex/RGB/HSL Live Color Studio")
+            .with_description("Open the color editor")
             .with_category("Appearance")
             .with_icon(IconName::Pipette.asset_path()),
         )?;
@@ -873,22 +873,7 @@ impl UiPlugin for ThemesUiPlugin {
         else {
             return Vec::new();
         };
-        let hc_auto = guard.auto_high_contrast
-            && guard.system_high_contrast.active
-            && guard.cli_theme_override.is_none();
-        let follow_system = guard.follow_system && guard.cli_theme_override.is_none();
-        let theme_name = if hc_auto {
-            format!(
-                "{} ({} · {})",
-                palette.name,
-                view.msg(ThemesKey::BadgeHighContrast),
-                view.msg(CoreKey::CommonAuto)
-            )
-        } else if follow_system {
-            format!("{} ({})", palette.name, view.msg(CoreKey::CommonAuto))
-        } else {
-            palette.name
-        };
+        let theme_name = palette.name;
         drop(guard);
 
         let theme = view.theme.as_ref();

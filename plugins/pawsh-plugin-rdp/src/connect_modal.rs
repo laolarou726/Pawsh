@@ -15,9 +15,9 @@ use gpui_kit::{
 use pawsh_core::{CoreKey, DesktopClipboardMode};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
-    ListRow, Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, TextEditState,
-    TextInput, Tone, labeled_field, labeled_input,
+    Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton, ListRow,
+    Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, TextEditState, TextInput,
+    Tone, labeled_field, labeled_input,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView};
@@ -395,26 +395,31 @@ pub fn render_rdp_connect_modal_with_notice(
                             .items_center()
                             .gap(ui_rem(4.0))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                        let mut meta_parts: Vec<String> = Vec::new();
                         if let Some(ref ssh_id) = profile.via_ssh_host_id {
-                            trailing = trailing.child(
-                                Badge::new(
-                                    crate::via_ssh::saved_row_via_ssh_badge(ssh_id, view),
-                                    ct,
-                                )
-                                .tone(Tone::Accent),
+                            meta_parts.push(
+                                crate::via_ssh::saved_row_via_ssh_badge(ssh_id, view).to_string(),
                             );
                         }
                         if profile.gateway.enabled {
+                            meta_parts.push(view.msg(RdpKey::DialogGatewayBadge).to_string());
+                        }
+                        if profile.security_protocol != RdpSecurityProtocol::Auto {
+                            meta_parts.push(
+                                view.msg(profile.security_protocol.message_key())
+                                    .to_string(),
+                            );
+                        }
+                        if !meta_parts.is_empty() {
                             trailing = trailing.child(
-                                Badge::new(view.msg(RdpKey::DialogGatewayBadge), ct)
-                                    .tone(Tone::Accent),
+                                div()
+                                    .text_size(ui_rem(10.5))
+                                    .text_color(ct.text_muted)
+                                    .whitespace_nowrap()
+                                    .child(meta_parts.join(" · ")),
                             );
                         }
                         trailing
-                            .child(
-                                Badge::new(view.msg(profile.security_protocol.message_key()), ct)
-                                    .tone(Tone::Neutral),
-                            )
                             .child(
                                 IconButton::new(("rdp-edit-btn", idx), IconName::Edit, ct)
                                     .variant(ButtonVariant::Ghost)

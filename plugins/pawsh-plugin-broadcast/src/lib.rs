@@ -75,7 +75,7 @@ impl PawshPlugin for BroadcastPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Command Broadcast",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Multi-select terminal panes across tabs and windows and broadcast commands from a single input bar.",
+            description: "Broadcast commands across multiple terminal panes and windows.",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,
@@ -939,7 +939,7 @@ mod tests {
                 .is_active(HookFlags::ON_ACTIVE_PANE_CHANGED)
         );
 
-        assert_eq!(host.i18n().t("broadcast.bar.badge"), "BROADCAST");
+        assert_eq!(host.i18n().t("broadcast.bar.badge"), "Broadcast");
         host.i18n().set_locale(Locale::ZhCn);
         assert_eq!(host.i18n().t("broadcast.bar.badge"), "广播");
 

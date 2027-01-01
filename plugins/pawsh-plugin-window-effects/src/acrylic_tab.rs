@@ -11,7 +11,7 @@ use crate::state::{
 };
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_core::{BackdropMode, CoreKey, I18nSnapshot, RgbColor, SurfaceStyle};
-use pawsh_plugin_api::{SettingsBadgeTone, SettingsSubSectionDescriptor};
+use pawsh_plugin_api::SettingsSubSectionDescriptor;
 use pawsh_ui::components::{
     Badge, ButtonVariant, Card, Chip, Divider, GroupRowPosition, IconButton, SectionHeader,
     SegmentedControl, SegmentedItem, SettingsGroup, Slider, SwatchPill, TextEditState, TextInput,
@@ -91,70 +91,27 @@ fn backdrop_mode_key(mode: BackdropMode) -> WindowEffectsKey {
     }
 }
 
-fn wallpaper_status_spec(
-    config: &WindowEffectsConfig,
-    i18n: &I18nSnapshot,
-) -> (SharedString, Tone, SettingsBadgeTone) {
-    let desc = config.background_descriptor(true);
-    if desc.path.is_none() {
-        (
-            i18n.msg_shared(WindowEffectsKey::WallpaperStatusNone),
-            Tone::Neutral,
-            SettingsBadgeTone::Neutral,
-        )
-    } else if desc.file_exists {
-        (
-            i18n.msg_shared(WindowEffectsKey::WallpaperStatusReady),
-            Tone::Success,
-            SettingsBadgeTone::Success,
-        )
-    } else {
-        (
-            i18n.msg_shared(WindowEffectsKey::WallpaperStatusMissing),
-            Tone::Warning,
-            SettingsBadgeTone::Warning,
-        )
+#[inline]
+const fn platform_mono_font() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Consolas"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "monospace"
     }
 }
 
 /// Builds the 4 macOS-style sub-menu descriptors for Preferences -> Acrylic.
 pub fn build_settings_sub_sections(
-    config: &WindowEffectsConfig,
-    view: &WorkspaceRenderView<'_>,
+    _config: &WindowEffectsConfig,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let i18n = view.i18n.as_ref();
-    let win_pct = round_nonneg_u32(config.window_opacity * 100.0);
-    let backdrop_badge = if config.backdrop_mode == BackdropMode::Opaque {
-        i18n.msg_shared(WindowEffectsKey::ModeOpaque).to_string()
-    } else {
-        format!(
-            "{} · {}%",
-            i18n.msg_shared(backdrop_mode_key(config.backdrop_mode)),
-            win_pct
-        )
-    };
-    let backdrop_tone = if config.backdrop_mode == BackdropMode::Opaque {
-        SettingsBadgeTone::Neutral
-    } else {
-        SettingsBadgeTone::Accent
-    };
-
-    let pad_px = round_nonneg_u32(config.terminal_padding);
-    let panes_badge = view
-        .fmt(WindowEffectsKey::overview_padding_badge(pad_px))
-        .to_string();
-
-    let (wp_label, _, wp_badge_tone) = wallpaper_status_spec(config, i18n);
-
-    let shader_label = i18n
-        .msg_shared(config.shader_preset.message_key())
-        .to_string();
-    let shader_tone = if config.shader_preset.is_active() {
-        SettingsBadgeTone::Accent
-    } else {
-        SettingsBadgeTone::Neutral
-    };
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_BACKDROP,
@@ -162,7 +119,6 @@ pub fn build_settings_sub_sections(
             WindowEffectsKey::SubBackdropDesc.key(),
         )
         .with_icon_path(IconName::Blend.asset_path())
-        .with_badge(backdrop_badge, backdrop_tone)
         .with_keywords([
             WindowEffectsKey::SectionBackdrop.key(),
             WindowEffectsKey::SectionWindowOpacity.key(),
@@ -180,7 +136,6 @@ pub fn build_settings_sub_sections(
             WindowEffectsKey::SubPanesDesc.key(),
         )
         .with_icon_path(IconName::LayoutGrid.asset_path())
-        .with_badge(panes_badge, SettingsBadgeTone::Neutral)
         .with_keywords([
             WindowEffectsKey::SectionTerminalPadding.key(),
             WindowEffectsKey::SectionPaneEffects.key(),
@@ -196,7 +151,6 @@ pub fn build_settings_sub_sections(
             WindowEffectsKey::SubWallpaperDesc.key(),
         )
         .with_icon_path(IconName::Image.asset_path())
-        .with_badge(wp_label, wp_badge_tone)
         .with_keywords([
             WindowEffectsKey::SectionWallpaper.key(),
             "wallpaper",
@@ -211,7 +165,6 @@ pub fn build_settings_sub_sections(
             WindowEffectsKey::SubShadersDesc.key(),
         )
         .with_icon_path(IconName::Sparkles.asset_path())
-        .with_badge(shader_label, shader_tone)
         .with_keywords([
             WindowEffectsKey::SectionShaders.key(),
             "crt",
@@ -229,96 +182,59 @@ pub fn render_settings_overview_header(
     view: &WorkspaceRenderView<'_>,
 ) -> AnyElement {
     let ct = &view.theme.components;
-    let m = view.density();
     let motion = view.effective_motion();
     let i18n = view.i18n.as_ref();
 
     let win_pct = round_nonneg_u32(config.window_opacity * 100.0);
     let chrome_pct = round_nonneg_u32(config.chrome_opacity * 100.0);
     let blur_px = round_nonneg_u32(config.blur_radius);
-    let (wp_label, wp_tone, _) = wallpaper_status_spec(config, i18n);
-    let shader_label = i18n.msg_shared(config.shader_preset.message_key());
-
-    let top_row = div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(6.0))
-        .child(render_icon(IconName::Blend, ICON_SM, ct.accent))
-        .child(
-            div()
-                .text_size(ui_rem(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ct.text)
-                .child(i18n.msg_shared(backdrop_mode_key(config.backdrop_mode))),
-        )
-        .child(
-            Badge::new(
-                view.fmt(WindowEffectsKey::overview_opacity_badge(
-                    win_pct, chrome_pct,
-                )),
-                ct,
-            )
-            .tone(if config.backdrop_mode == BackdropMode::Opaque {
-                Tone::Neutral
-            } else {
-                Tone::Accent
-            })
-            .monospace(true)
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(view.fmt(WindowEffectsKey::overview_blur_badge(blur_px)), ct)
-                .tone(if config.backdrop_mode == BackdropMode::Acrylic {
-                    Tone::Accent
-                } else {
-                    Tone::Neutral
-                })
-                .monospace(true)
-                .size(ControlSize::Xs),
+    let mode_label = i18n.msg(backdrop_mode_key(config.backdrop_mode));
+    let mut parts = vec![
+        view.fmt(WindowEffectsKey::overview_opacity_badge(
+            win_pct, chrome_pct,
+        ))
+        .to_string(),
+    ];
+    if config.backdrop_mode == BackdropMode::Acrylic {
+        parts.push(
+            view.fmt(WindowEffectsKey::overview_blur_badge(blur_px))
+                .to_string(),
         );
-
-    let badges_row = div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(6.0))
-        .child(
-            Badge::new(
-                view.fmt(WindowEffectsKey::overview_wallpaper_badge(
-                    wp_label.as_ref(),
-                )),
-                ct,
-            )
-            .tone(wp_tone)
-            .icon(IconName::Image)
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(WindowEffectsKey::overview_shader_badge(
-                    shader_label.as_ref(),
-                )),
-                ct,
-            )
-            .tone(if config.shader_preset.is_active() {
-                Tone::Accent
-            } else {
-                Tone::Neutral
-            })
-            .icon(IconName::Sparkles)
-            .size(ControlSize::Xs),
-        );
+    }
+    if config.shader_preset.is_active() {
+        parts.push(i18n.msg(config.shader_preset.message_key()).into_owned());
+    }
+    let summary = parts.join(" · ");
 
     Card::new(ct)
-        .gap(m.card_pad.min(8.0))
+        .padding(12.0)
+        .gap(4.0)
         .motion(motion)
-        .child(top_row)
-        .child(badges_row)
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .items_center()
+                .gap(ui_rem(8.0))
+                .child(render_icon(IconName::Blend, ICON_SM, ct.accent))
+                .child(
+                    div()
+                        .text_size(ui_rem(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text)
+                        .child(mode_label.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .truncate()
+                .child(summary),
+        )
         .into_any_element()
 }
 
@@ -408,10 +324,8 @@ fn render_acrylic_sections(
         config.window_opacity,
         SurfaceStyle::MIN_WINDOW_OPACITY,
         SurfaceStyle::MAX_OPACITY,
-        &[0.60, 0.75, 0.85, 0.95, 1.00],
         Some(theme.palette.default_window_opacity),
         is_opaque,
-        false,
         i18n,
         theme,
         motion,
@@ -426,10 +340,8 @@ fn render_acrylic_sections(
         config.chrome_opacity,
         SurfaceStyle::MIN_CHROME_OPACITY,
         SurfaceStyle::MAX_OPACITY,
-        &[0.60, 0.75, 0.85, 0.95, 1.00],
         Some(theme.palette.default_chrome_opacity),
         is_opaque,
-        false,
         i18n,
         theme,
         motion,
@@ -573,16 +485,7 @@ fn render_wallpaper_section(
     let desc = config.background_descriptor(true);
     let has_path = desc.path.is_some();
 
-    let status_badge = if !has_path {
-        Badge::new(i18n.msg_shared(WindowEffectsKey::WallpaperStatusNone), ct)
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs)
-    } else if desc.file_exists {
-        Badge::new(i18n.msg_shared(WindowEffectsKey::WallpaperStatusReady), ct)
-            .tone(Tone::Success)
-            .icon(IconName::Check)
-            .size(ControlSize::Xs)
-    } else {
+    let status_badge = (has_path && !desc.file_exists).then(|| {
         Badge::new(
             i18n.msg_shared(WindowEffectsKey::WallpaperStatusMissing),
             ct,
@@ -590,7 +493,7 @@ fn render_wallpaper_section(
         .tone(Tone::Warning)
         .icon(IconName::AlertCircle)
         .size(ControlSize::Xs)
-    };
+    });
 
     let path_sel_sink = Rc::clone(sink);
     let path_input = TextInput::from_state("wallpaper-path-input", inputs.path, ct)
@@ -657,10 +560,8 @@ fn render_wallpaper_section(
         config.background_opacity,
         MIN_BACKGROUND_OPACITY,
         MAX_BACKGROUND_OPACITY,
-        &[0.15, 0.35, 0.50, 0.75, 1.00],
         Some(crate::state::DEFAULT_BACKGROUND_OPACITY),
         !has_path,
-        true,
         i18n,
         theme,
         motion,
@@ -742,10 +643,8 @@ fn render_wallpaper_section(
         config.background_tint_opacity,
         MIN_BACKGROUND_OPACITY,
         MAX_BACKGROUND_OPACITY,
-        &[0.10, 0.25, 0.45, 0.65, 0.85],
         Some(crate::state::DEFAULT_BACKGROUND_TINT_OPACITY),
         config.background_tint.is_none(),
-        true,
         i18n,
         theme,
         motion,
@@ -779,16 +678,19 @@ fn render_wallpaper_section(
         );
     }
 
+    let mut wallpaper_header =
+        SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionWallpaper), ct)
+            .icon(IconName::Image);
+    if let Some(badge) = status_badge {
+        wallpaper_header = wallpaper_header.trailing_element(badge);
+    }
+
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(
-            SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionWallpaper), ct)
-                .icon(IconName::Image)
-                .trailing_element(status_badge),
-        )
+        .child(wallpaper_header)
         .child(
             Card::new(ct)
                 .padding(10.0)
@@ -864,7 +766,6 @@ fn render_wallpaper_blur_control(
 ) -> AnyElement {
     const MIN_BLUR: f32 = 0.0;
     const MAX_BLUR: f32 = 48.0;
-    const PRESETS: [f32; 5] = [0.0, 8.0, 16.0, 24.0, 36.0];
 
     let ct = &theme.components;
     let clamped = value.clamp(MIN_BLUR, MAX_BLUR);
@@ -883,33 +784,6 @@ fn render_wallpaper_blur_control(
         .disabled(disabled)
         .motion(motion);
 
-    let mut chip_row = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(ui_rem(5.0));
-    for p in PRESETS {
-        let active = !disabled && (rounded - p).abs() < 0.5;
-        let p_px = round_nonneg_u32(p);
-        chip_row = chip_row.child(
-            Chip::new(
-                format!("wallpaper-blur-preset-{p_px}"),
-                format!("{p_px} px"),
-                ct,
-            )
-            .active(active)
-            .disabled(disabled)
-            .bordered(true)
-            .size(ControlSize::Xs)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                WindowEffectsMessage::SetBackgroundBlur(p),
-            )),
-        );
-    }
-
     div()
         .w_full()
         .flex()
@@ -918,18 +792,18 @@ fn render_wallpaper_blur_control(
         .child(
             SectionHeader::new(i18n.msg_shared(WindowEffectsKey::WallpaperBlurTitle), ct)
                 .trailing_element(
-                    Badge::new(format!("{rounded:.0} px"), ct)
-                        .size(ControlSize::Sm)
-                        .monospace(true)
-                        .tone(if disabled {
-                            Tone::Neutral
-                        } else {
-                            Tone::Accent
-                        }),
+                    div()
+                        .min_w(ui_rem(42.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .font_family(platform_mono_font())
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.text_muted)
+                        .child(format!("{rounded:.0} px")),
                 ),
         )
         .child(slider)
-        .child(chip_row)
         .into_any_element()
 }
 
@@ -967,10 +841,8 @@ fn render_shader_section(
         config.shader_intensity,
         MIN_SHADER_INTENSITY,
         MAX_SHADER_INTENSITY,
-        &[0.20, 0.35, 0.50, 0.75, 1.00],
         Some(crate::state::DEFAULT_SHADER_INTENSITY),
         preset_disabled,
-        true,
         i18n,
         theme,
         motion,
@@ -998,7 +870,7 @@ fn render_shader_section(
         .into_any_element()
 }
 
-/// Interactive terminal inner padding slider (`0..=32 px`, step `2 px`) + step buttons + preset chips.
+/// Interactive terminal inner padding slider (`0..=32 px`, step `2 px`) + step buttons.
 fn render_terminal_padding_control(
     value: f32,
     i18n: &I18nSnapshot,
@@ -1006,8 +878,6 @@ fn render_terminal_padding_control(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    const PRESETS: [f32; 6] = [0.0, 8.0, 12.0, 16.0, 20.0, 24.0];
-
     let ct = &theme.components;
     let min_pad = SurfaceStyle::MIN_TERMINAL_PADDING;
     let max_pad = SurfaceStyle::MAX_TERMINAL_PADDING;
@@ -1045,39 +915,15 @@ fn render_terminal_padding_control(
     }
     header_right = header_right.child(
         div()
-            .min_w(ui_rem(46.0))
+            .min_w(ui_rem(42.0))
             .flex_shrink_0()
             .flex()
             .justify_end()
-            .child(
-                Badge::new(format!("{clamped:.0} px"), ct)
-                    .size(ControlSize::Sm)
-                    .monospace(true)
-                    .tone(Tone::Accent),
-            ),
+            .font_family(platform_mono_font())
+            .text_size(ui_rem(11.0))
+            .text_color(ct.text_muted)
+            .child(format!("{clamped:.0} px")),
     );
-
-    let mut chip_row = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(ui_rem(5.0));
-    for pad in PRESETS {
-        let active = (clamped - pad).abs() < 0.5;
-        let pad_px = round_nonneg_u32(pad);
-        chip_row = chip_row.child(
-            Chip::new(format!("term-pad-{pad_px}"), format!("{pad_px} px"), ct)
-                .active(active)
-                .bordered(true)
-                .size(ControlSize::Sm)
-                .motion(motion)
-                .on_click(dispatch_msg(
-                    sink,
-                    WindowEffectsMessage::SetTerminalPadding(pad),
-                )),
-        );
-    }
 
     let dec_val = (rounded - 2.0).max(min_pad);
     let inc_val = (rounded + 2.0).min(max_pad);
@@ -1128,11 +974,10 @@ fn render_terminal_padding_control(
                         )),
                 ),
         )
-        .child(chip_row)
         .into_any_element()
 }
 
-/// Interactive in-app acrylic blur radius slider + step buttons + preset chips (`8..=48 px`).
+/// Interactive in-app acrylic blur radius slider + step buttons (`4..=48 px`).
 fn render_blur_radius_control(
     value: f32,
     disabled: bool,
@@ -1143,7 +988,6 @@ fn render_blur_radius_control(
 ) -> AnyElement {
     const MIN_BLUR: f32 = 4.0;
     const MAX_BLUR: f32 = 48.0;
-    const PRESETS: [f32; 5] = [8.0, 16.0, 24.0, 36.0, 48.0];
 
     let ct = &theme.components;
     let clamped = value.clamp(MIN_BLUR, MAX_BLUR);
@@ -1180,49 +1024,19 @@ fn render_blur_radius_control(
     }
     header_right = header_right.child(
         div()
-            .min_w(ui_rem(46.0))
+            .min_w(ui_rem(42.0))
             .flex_shrink_0()
             .flex()
             .justify_end()
-            .child(
-                Badge::new(format!("{rounded:.0} px"), ct)
-                    .size(ControlSize::Sm)
-                    .monospace(true)
-                    .tone(if disabled {
-                        Tone::Neutral
-                    } else {
-                        Tone::Accent
-                    }),
-            ),
+            .font_family(platform_mono_font())
+            .text_size(ui_rem(11.0))
+            .text_color(ct.text_muted)
+            .child(format!("{rounded:.0} px")),
     );
-
-    let mut chip_row = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(ui_rem(5.0));
-    for p in PRESETS {
-        let active = !disabled && (rounded - p).abs() < 0.5;
-        let p_px = round_nonneg_u32(p);
-        chip_row = chip_row.child(
-            Chip::new(
-                format!("blur-radius-preset-{p_px}"),
-                format!("{p_px} px"),
-                ct,
-            )
-            .active(active)
-            .disabled(disabled)
-            .bordered(true)
-            .size(ControlSize::Sm)
-            .motion(motion)
-            .on_click(dispatch_msg(sink, WindowEffectsMessage::SetBlurRadius(p))),
-        );
-    }
 
     let dec_val = (rounded - 2.0).max(MIN_BLUR);
     let inc_val = (rounded + 2.0).min(MAX_BLUR);
-    let col = div()
+    div()
         .w_full()
         .flex()
         .flex_col()
@@ -1265,15 +1079,13 @@ fn render_blur_radius_control(
                         )),
                 ),
         )
-        .child(chip_row);
-
-    col.into_any_element()
+        .into_any_element()
 }
 
-/// Sleek continuous 6px opacity slider + step buttons + preset chips + theme-default reset.
+/// Sleek continuous 6px opacity slider + step buttons + theme-default reset.
 #[allow(
     clippy::too_many_arguments,
-    reason = "shared opacity control binds ID, title, bounds, presets, theme default, display flags, theme, motion, and message factory"
+    reason = "shared opacity control binds ID, title, bounds, theme default, display flags, theme, motion, and message factory"
 )]
 pub fn render_opacity_control(
     id_prefix: &'static str,
@@ -1281,10 +1093,8 @@ pub fn render_opacity_control(
     value: f32,
     min_val: f32,
     max_val: f32,
-    presets: &[f32],
     theme_default: Option<f32>,
     disabled: bool,
-    compact_chips: bool,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -1305,7 +1115,6 @@ pub fn render_opacity_control(
         .disabled(disabled)
         .motion(motion);
 
-    // Header right: optional theme-default reset button + fixed-width monospace % Badge
     let mut header_right = div().flex_shrink_0().flex().items_center().gap(ui_rem(6.0));
     if let Some(def_val) = theme_default
         && !disabled
@@ -1327,51 +1136,15 @@ pub fn render_opacity_control(
     }
     header_right = header_right.child(
         div()
-            .min_w(ui_rem(46.0))
+            .min_w(ui_rem(42.0))
             .flex_shrink_0()
             .flex()
             .justify_end()
-            .child(
-                Badge::new(format!("{pct}%"), ct)
-                    .size(ControlSize::Sm)
-                    .monospace(true)
-                    .tone(if disabled {
-                        Tone::Neutral
-                    } else {
-                        Tone::Accent
-                    }),
-            ),
+            .font_family(platform_mono_font())
+            .text_size(ui_rem(11.0))
+            .text_color(ct.text_muted)
+            .child(format!("{pct}%")),
     );
-
-    // Preset stop chips
-    let chip_size = if compact_chips {
-        ControlSize::Xs
-    } else {
-        ControlSize::Sm
-    };
-    let mut chip_row = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(ui_rem(5.0));
-    for &p in presets {
-        let p_pct = round_nonneg_u32(p * 100.0);
-        let active = !disabled && (clamped - p).abs() < 0.015;
-        chip_row = chip_row.child(
-            Chip::new(
-                format!("{id_prefix}-preset-{p_pct}"),
-                format!("{p_pct}%"),
-                ct,
-            )
-            .active(active)
-            .disabled(disabled)
-            .bordered(true)
-            .size(chip_size)
-            .motion(motion)
-            .on_click(dispatch_msg(sink, make_msg(p))),
-        );
-    }
 
     let dec_val = (((clamped - 0.01).max(min_val)) * 100.0).round() / 100.0;
     let inc_val = (((clamped + 0.01).min(max_val)) * 100.0).round() / 100.0;
@@ -1410,6 +1183,5 @@ pub fn render_opacity_control(
                         .on_click(dispatch_msg(sink, make_msg(inc_val))),
                 ),
         )
-        .child(chip_row)
         .into_any_element()
 }

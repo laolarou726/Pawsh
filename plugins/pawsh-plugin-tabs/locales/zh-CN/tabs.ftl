@@ -2,7 +2,7 @@
 
 # Settings tab & metadata
 tabs-settings-tab_label = 标签页
-tabs-settings-tab_description = 配置标签栏动效、后台更新提示与默认会话水印。
+tabs-settings-tab_description = 标签栏动效、更新提示与会话水印。
 tabs-settings-section-hints = 后台标签页更新提示
 tabs-settings-hints-title = 更新提示样式
 tabs-settings-hints-off = 关闭

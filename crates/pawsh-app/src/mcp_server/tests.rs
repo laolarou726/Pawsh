@@ -367,7 +367,8 @@ fn pending_mcp_approval_hazard_classification_checkbox_gate_and_drop_defaults_to
         text: "echo test".to_string(),
         append_newline: true,
     };
-    let preview = format_mcp_tool_params_preview(&tool);
+    let i18n = crate::i18n::test_snapshot_for_locale(pawsh_core::Locale::En);
+    let preview = format_mcp_tool_params_preview(&tool, &i18n);
     assert!(preview.contains("echo test"));
     assert!(preview.contains("Enter"));
 
@@ -413,7 +414,7 @@ fn pending_mcp_approval_hazard_classification_checkbox_gate_and_drop_defaults_to
         let (h, req_chk) = classify_mcp_tool_hazard(&req, None);
         assert_eq!(h, McpApprovalHazard::Critical);
         assert!(req_chk);
-        let prev = format_mcp_tool_params_preview(&req);
+        let prev = format_mcp_tool_params_preview(&req, &i18n);
         assert!(prev.contains("embedded newline"));
     }
 }

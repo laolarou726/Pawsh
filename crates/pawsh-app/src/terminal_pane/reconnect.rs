@@ -899,16 +899,17 @@ pub(super) fn render_pane_connection_banner(
                     div()
                         .flex_shrink_0()
                         .flex()
-                        .flex_row()
                         .items_center()
-                        .gap(ui_rem(6.0))
-                        .child(
+                        .justify_center()
+                        .child(if is_pulsing {
                             StatusDot::from_tone(tone, ct)
                                 .size(7.0)
-                                .pulsing(("pane-conn-dot", session_id.as_u64()), is_pulsing)
-                                .motion(motion),
-                        )
-                        .child(Icon::new(IconSource::from(icon), 14.0, tone_fg)),
+                                .pulsing(("pane-conn-dot", session_id.as_u64()), true)
+                                .motion(motion)
+                                .into_any_element()
+                        } else {
+                            Icon::new(IconSource::from(icon), 14.0, tone_fg).into_any_element()
+                        }),
                 )
                 .child(text_col)
                 .when(has_actions, |d| d.child(actions)),

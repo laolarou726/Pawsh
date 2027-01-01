@@ -168,7 +168,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_FOCUS_NEXT, PLUGIN_ID, "Focus Next Pane")
-                .with_description("Move keyboard focus to the next split pane in the active tab")
+                .with_description("Focus the next pane")
                 .with_category("Layout")
                 .with_icon(IconName::ChevronRight.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-right", "ctrl-alt-right"))
@@ -177,9 +177,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_FOCUS_PREV, PLUGIN_ID, "Focus Previous Pane")
-                .with_description(
-                    "Move keyboard focus to the previous split pane in the active tab",
-                )
+                .with_description("Focus the previous pane")
                 .with_category("Layout")
                 .with_icon(IconName::ChevronLeft.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-left", "ctrl-alt-left"))
@@ -189,7 +187,7 @@ impl PawshPlugin for SplitPanesPlugin {
         // --- Spatial Directional Pane Focus ---
         ctx.register_command(
             CommandSpec::new(CMD_FOCUS_UP, PLUGIN_ID, "Focus Pane Up")
-                .with_description("Move keyboard focus to the adjacent split pane above")
+                .with_description("Focus the pane above")
                 .with_category("Layout")
                 .with_icon(IconName::ChevronUp.asset_path())
                 .with_keybinding(KeybindingSpec::new("ctrl-shift-up", "ctrl-shift-up"))
@@ -198,7 +196,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_FOCUS_DOWN, PLUGIN_ID, "Focus Pane Down")
-                .with_description("Move keyboard focus to the adjacent split pane below")
+                .with_description("Focus the pane below")
                 .with_category("Layout")
                 .with_icon(IconName::ChevronDown.asset_path())
                 .with_keybinding(KeybindingSpec::new("ctrl-shift-down", "ctrl-shift-down"))
@@ -207,7 +205,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_FOCUS_LEFT, PLUGIN_ID, "Focus Pane Left")
-                .with_description("Move keyboard focus to the adjacent split pane to the left")
+                .with_description("Focus the pane to the left")
                 .with_category("Layout")
                 .with_icon(IconName::ChevronLeft.asset_path())
                 .with_keybinding(KeybindingSpec::new("ctrl-shift-left", "ctrl-shift-left"))
@@ -216,7 +214,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_FOCUS_RIGHT, PLUGIN_ID, "Focus Pane Right")
-                .with_description("Move keyboard focus to the adjacent split pane to the right")
+                .with_description("Focus the pane to the right")
                 .with_category("Layout")
                 .with_icon(IconName::ChevronRight.asset_path())
                 .with_keybinding(KeybindingSpec::new("ctrl-shift-right", "ctrl-shift-right"))
@@ -226,7 +224,7 @@ impl PawshPlugin for SplitPanesPlugin {
         // --- Keyboard Pane Resizing ---
         ctx.register_command(
             CommandSpec::new(CMD_RESIZE_UP, PLUGIN_ID, "Resize Pane Up")
-                .with_description("Shift the focused pane's horizontal divider upward")
+                .with_description("Move divider up")
                 .with_category("Layout")
                 .with_icon(IconName::ArrowUp.asset_path())
                 .with_keybinding(KeybindingSpec::new("alt-shift-up", "alt-shift-up"))
@@ -235,7 +233,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_RESIZE_DOWN, PLUGIN_ID, "Resize Pane Down")
-                .with_description("Shift the focused pane's horizontal divider downward")
+                .with_description("Move divider down")
                 .with_category("Layout")
                 .with_icon(IconName::ArrowDown.asset_path())
                 .with_keybinding(KeybindingSpec::new("alt-shift-down", "alt-shift-down"))
@@ -244,7 +242,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_RESIZE_LEFT, PLUGIN_ID, "Resize Pane Left")
-                .with_description("Shift the focused pane's vertical divider to the left")
+                .with_description("Move divider left")
                 .with_category("Layout")
                 .with_icon(IconName::ArrowLeft.asset_path())
                 .with_keybinding(KeybindingSpec::new("alt-shift-left", "alt-shift-left"))
@@ -253,7 +251,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_RESIZE_RIGHT, PLUGIN_ID, "Resize Pane Right")
-                .with_description("Shift the focused pane's vertical divider to the right")
+                .with_description("Move divider right")
                 .with_category("Layout")
                 .with_icon(IconName::ArrowRight.asset_path())
                 .with_keybinding(KeybindingSpec::new("alt-shift-right", "alt-shift-right"))
@@ -263,9 +261,7 @@ impl PawshPlugin for SplitPanesPlugin {
         // --- Equalize, Swap & Break-to-Tab ---
         ctx.register_command(
             CommandSpec::new(CMD_EQUALIZE, PLUGIN_ID, "Equalize Panes")
-                .with_description(
-                    "Distribute space evenly across all split panes in the active tab",
-                )
+                .with_description("Size all panes evenly")
                 .with_category("Layout")
                 .with_icon(IconName::LayoutGrid.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-=", "ctrl-alt-="))
@@ -274,9 +270,7 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_SWAP_NEXT, PLUGIN_ID, "Swap with Next Pane")
-                .with_description(
-                    "Swap the focused pane's position with the next pane in the active tab",
-                )
+                .with_description("Swap with the next pane")
                 .with_category("Layout")
                 .with_icon(IconName::ArrowLeftRight.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-s", "ctrl-alt-s"))

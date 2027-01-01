@@ -445,39 +445,61 @@ pub fn render_host_totp_section(
 
     if has_saved_totp_secret && draft.totp_secret_input.is_empty() {
         let clr_sink = Rc::clone(sink);
-        let banner = if draft.clear_saved_totp_secret {
-            Banner::new(
-                "ssh-host-totp-secret-undo",
-                view.msg(SshKey::EditorClearTotpSecretBanner),
-                ct,
-            )
-            .tone(Tone::Warning)
-            .motion(motion)
-            .action(view.msg(SshKey::EditorUndo), move |window, cx| {
-                clr_sink(
-                    ACTIONS.message(SshUiMessage::ToggleHostDraftClearSavedTotpSecret),
-                    window,
-                    cx,
-                );
-            })
+        if draft.clear_saved_totp_secret {
+            section = section.child(
+                Banner::new(
+                    "ssh-host-totp-secret-undo",
+                    view.msg(SshKey::EditorClearTotpSecretBanner),
+                    ct,
+                )
+                .tone(Tone::Warning)
+                .motion(motion)
+                .action(view.msg(SshKey::EditorUndo), move |window, cx| {
+                    clr_sink(
+                        ACTIONS.message(SshUiMessage::ToggleHostDraftClearSavedTotpSecret),
+                        window,
+                        cx,
+                    );
+                }),
+            );
         } else {
-            Banner::new(
-                "ssh-host-totp-secret-saved",
-                view.fmt(SshKey::saved_in_vault(vault_label)),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .icon(IconName::Lock)
-            .motion(motion)
-            .action(view.msg(SshKey::EditorClear), move |window, cx| {
-                clr_sink(
-                    ACTIONS.message(SshUiMessage::ToggleHostDraftClearSavedTotpSecret),
-                    window,
-                    cx,
-                );
-            })
-        };
-        section = section.child(banner);
+            section = section.child(
+                div()
+                    .id("ssh-host-totp-secret-saved")
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(ui_rem(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(ui_rem(11.0))
+                            .text_color(theme.text_muted)
+                            .truncate()
+                            .child(view.fmt(SshKey::saved_in_vault(vault_label))),
+                    )
+                    .child(
+                        Button::new(
+                            "ssh-host-totp-secret-clear",
+                            view.msg(SshKey::EditorClear),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            clr_sink(
+                                ACTIONS.message(SshUiMessage::ToggleHostDraftClearSavedTotpSecret),
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+            );
+        }
     } else {
         section = section.child(
             div()
@@ -690,10 +712,13 @@ pub fn render_totp_code_modal(
 
     if viewer.loading {
         body = body.child(
-            Banner::new("ssh-totp-modal-loading", view.msg(SshKey::TotpLoading), ct)
-                .tone(Tone::Accent)
-                .icon(IconName::Lock)
-                .motion(motion),
+            div()
+                .id("ssh-totp-modal-loading")
+                .w_full()
+                .py(ui_rem(6.0))
+                .text_size(ui_rem(11.5))
+                .text_color(theme.text_muted)
+                .child(view.msg(SshKey::TotpLoading)),
         );
     } else if let Some(ref err) = viewer.error {
         let err_text = match err {

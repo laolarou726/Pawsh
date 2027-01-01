@@ -192,7 +192,7 @@ impl PawshPlugin for QuickLaunchPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Taskbar & Dock Quick Launch",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Publish recent & pinned folders and remote sessions to Windows Taskbar Jump Lists, macOS Dock menus, and Linux desktop quicklists.",
+            description: "Publish recent and pinned sessions to Windows Jump Lists, macOS Dock menus, and Linux quicklists.",
             author: "Pawsh",
             category: PluginCategory::Navigation,
             capabilities: CAPABILITIES,

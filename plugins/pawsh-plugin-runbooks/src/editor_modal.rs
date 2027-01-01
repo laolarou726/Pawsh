@@ -7,8 +7,8 @@ use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString,
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, ControlSize, IconButton, Modal, SectionHeader,
-    TextInput, Tone,
+    Banner, Button, ButtonVariant, Card, ControlSize, IconButton, Modal, SectionHeader, TextInput,
+    Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -129,9 +129,12 @@ pub fn render_editor_modal(
                     .items_center()
                     .gap(ui_rem(6.0))
                     .child(
-                        Badge::new(format!("#{}", idx + 1), ct)
-                            .tone(Tone::Accent)
-                            .size(ControlSize::Xs),
+                        div()
+                            .font_family("monospace")
+                            .text_size(ui_rem(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_muted)
+                            .child(format!("#{}", idx + 1)),
                     )
                     .child(
                         div().w(ui_rem(78.0)).child(

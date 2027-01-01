@@ -13,9 +13,9 @@ use gpui_kit::{
     AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, Styled, div,
 };
 use pawsh_components::{
-    Banner, Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, IconSource, SectionHeader,
+    Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, IconSource, SectionHeader,
     SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup, Slider,
-    TextEditState, TextInput, ToggleRow, Tone,
+    TextEditState, TextInput, ToggleRow,
 };
 use pawsh_config::{
     ActiveSessionsDisplay, AudioBellMode, QuakeEdge, QuakeLayoutPreset, QuakeMonitor,
@@ -1238,7 +1238,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
         sb_lines_cb(CoreWorkspaceAction::SetScrollbackMaxLines(cap), window, cx);
     });
 
-    let mut persist_sb_row = ToggleRow::new(
+    let persist_sb_row = ToggleRow::new(
         "ws-persist-scrollback",
         i18n.msg_shared(AppSettingsKey::WorkspacePersistScrollbackTitle),
         persist_sb,
@@ -1255,10 +1255,6 @@ pub(crate) fn render_workspace_tab_with_highlight(
             cx,
         );
     });
-    if persist_sb {
-        persist_sb_row = persist_sb_row
-            .subtitle(i18n.msg_shared(AppSettingsKey::WorkspacePersistScrollbackDesc));
-    }
 
     let mut session_group = SettingsGroup::new(ct)
         .motion(*motion)
@@ -1525,16 +1521,6 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 }),
             );
         }
-    } else {
-        quake_group = quake_group.child(
-            div()
-                .w_full()
-                .px(ui_rem(ct.metrics.row_pad_x))
-                .py(ui_rem(ct.metrics.row_pad_y))
-                .text_size(ui_rem(11.0))
-                .text_color(ct.text_muted)
-                .child(i18n.msg_shared(AppSettingsKey::WsQuakeDisabledHint)),
-        );
     }
 
     let mut col = div().w_full().flex().flex_col().gap(ui_rem(14.0));
@@ -2087,16 +2073,13 @@ pub(crate) fn render_mcp_server_fallback_tab(
         .w_full()
         .flex()
         .flex_col()
-        .gap(ui_rem(14.0))
+        .gap(ui_rem(10.0))
         .child(
-            Banner::new(
-                "ai-mcp-fallback-banner",
-                i18n.msg_shared(AppSettingsKey::AiMcpFallbackNotice),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .icon(IconName::Sparkles)
-            .motion(*motion),
+            div()
+                .w_full()
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text_muted)
+                .child(i18n.msg_shared(AppSettingsKey::AiMcpFallbackNotice)),
         )
         .child(wrapped)
         .into_any_element()

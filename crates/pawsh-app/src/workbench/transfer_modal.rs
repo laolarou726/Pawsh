@@ -162,22 +162,20 @@ pub fn render_transfer_progress_modal(
     let i18n = props.i18n;
     let exiting = props.presence.0 == PresencePhase::Exiting;
 
-    let (title, subtitle, dir_badge, icon_name) = match t.direction {
+    let (title, subtitle, icon_name) = match t.direction {
         TransferDirection::Upload => (
             i18n.msg_shared(WorkbenchKey::TransferTitleUpload),
             i18n.msg_shared(WorkbenchKey::TransferSubtitleUpload),
-            i18n.msg_shared(WorkbenchKey::TransferBadgeUpload),
             IconName::Upload,
         ),
         TransferDirection::Download => (
             i18n.msg_shared(WorkbenchKey::TransferTitleDownload),
             i18n.msg_shared(WorkbenchKey::TransferSubtitleDownload),
-            i18n.msg_shared(WorkbenchKey::TransferBadgeDownload),
             IconName::Download,
         ),
     };
 
-    // Header badge strip: Protocol + Direction + optional Resumed + optional File index
+    // Header badge strip: Protocol + optional Resumed + optional muted File index
     let mut badges = div()
         .w_full()
         .flex()
@@ -187,11 +185,6 @@ pub fn render_transfer_progress_modal(
         .child(
             Badge::new(t.protocol.badge_label(), comp)
                 .tone(Tone::Accent)
-                .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(dir_badge, comp)
-                .tone(Tone::Neutral)
                 .size(ControlSize::Xs),
         );
 
@@ -204,15 +197,14 @@ pub fn render_transfer_progress_modal(
     }
     if t.total_files > 1 && t.file_index > 0 {
         badges = badges.child(
-            Badge::new(
-                i18n.fmt_shared(WorkbenchKey::transfer_file_count(
+            div()
+                .text_size(ui_rem(10.5))
+                .text_color(props.theme.text_muted)
+                .whitespace_nowrap()
+                .child(i18n.fmt_shared(WorkbenchKey::transfer_file_count(
                     t.file_index,
                     t.total_files,
-                )),
-                comp,
-            )
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs),
+                ))),
         );
     }
 

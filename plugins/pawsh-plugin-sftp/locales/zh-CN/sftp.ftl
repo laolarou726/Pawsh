@@ -193,24 +193,24 @@ sftp-settings-section-connection = 连接与超时
 sftp-settings-section-behavior = 传输与行为
 sftp-settings-reset = 恢复默认
 sftp-settings-timeout-title = 请求超时时间
-sftp-settings-timeout-subtitle = 单个 SFTP 请求的最长等待时间，超时后立即报错而非无限挂起（5–300 秒）。
+sftp-settings-timeout-subtitle = 单个 SFTP 请求的最长等待时间（5–300 秒）。
 sftp-settings-timeout-value = { $secs } 秒
 sftp-settings-timeout-decrease = 减少超时时间
 sftp-settings-timeout-increase = 增加超时时间
 sftp-settings-conflict-title = 文件冲突处理策略
-sftp-settings-conflict-subtitle = 上传或下载遇到同名文件时的默认处理方式。
+sftp-settings-conflict-subtitle = 遇到同名文件时的默认处理方式。
 sftp-settings-follow_ssh-title = 跟随当前活动 SSH 会话
-sftp-settings-follow_ssh-subtitle = 自动将 SFTP 侧边栏绑定到当前聚焦的 SSH 终端会话。
+sftp-settings-follow_ssh-subtitle = 将 SFTP 抽屉绑定到当前活动的 SSH 终端标签页。
 sftp-settings-follow_cwd-title = 跟随终端当前目录
-sftp-settings-follow_cwd-subtitle = 自动使绑定的 SFTP 文件浏览器与 SSH 终端当前工作目录保持同步。
+sftp-settings-follow_cwd-subtitle = 使远程浏览器与 SSH 终端当前目录保持同步。
 sftp-settings-show_hidden-title = 显示隐藏文件
-sftp-settings-show_hidden-subtitle = 在本地和远程文件列表中显示以点开头的隐藏文件与目录。
+sftp-settings-show_hidden-subtitle = 在本地与远程列表中显示隐藏文件。
 sftp-settings-auto_upload-title = 自动上传外部编辑器修改
-sftp-settings-auto_upload-subtitle = 使用外部编辑器保存远程文件时自动将更改同步回服务器。
+sftp-settings-auto_upload-subtitle = 保存外部编辑的远程文件后自动上传。
 
 # P4.2: Parallel Transfers, ETA, Total Progress & History
 sftp-settings-parallel-title = 最大并行传输数
-sftp-settings-parallel-subtitle = 单个 SFTP 会话允许同时上传或下载的最大文件并发数（1–8）。
+sftp-settings-parallel-subtitle = 单个会话允许同时传输的文件数（1–8）。
 sftp-settings-parallel-value = { $count } 个并行
 sftp-settings-parallel-decrease = 减少并行传输数
 sftp-settings-parallel-increase = 增加并行传输数
@@ -225,7 +225,7 @@ sftp-history-retry = 重新传输
 
 # P4.2: Folder Compare & 1-Way / 2-Way Sync
 sftp-action-compare_sync = 目录对比与同步
-sftp-compare-title = 目录对比与同步（预览确认）
+sftp-compare-title = 目录对比与同步
 sftp-compare-dir-upload = 单向本地 → 远程
 sftp-compare-dir-download = ← 单向远程 → 本地
 sftp-compare-dir-two_way = 双向同步

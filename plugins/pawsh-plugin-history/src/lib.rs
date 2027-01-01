@@ -119,7 +119,7 @@ impl PawshPlugin for HistorySidePanelPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "History Side Panel",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Dockable local & remote command history side panel with scoped fuzzy search and on-demand SSH shell history import",
+            description: "Local and remote command history side panel with scoped search and SSH history import",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,

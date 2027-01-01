@@ -10,7 +10,7 @@ use crate::PLUGIN_ID;
 use crate::i18n::RunbooksKey;
 use crate::model::{
     DEFAULT_DRAWER_WIDTH_PX, MAX_DRAWER_WIDTH_PX, MIN_DRAWER_WIDTH_PX, Runbook,
-    RunbookImportConflictPolicy, RunbookParam, RunbookSourceFormat, RunbookStep, StepRunStatus,
+    RunbookImportConflictPolicy, RunbookParam, RunbookStep, StepRunStatus,
 };
 use crate::state::{
     BannerTone, DrawerInputFocus, RunbooksMessage, RunbooksRuntime, StepActionRequest,
@@ -304,9 +304,10 @@ pub fn render_runbooks_drawer(
                         .child(view.msg(RunbooksKey::DrawerTitle)),
                 )
                 .child(
-                    Badge::new(state.runbooks.len().to_string(), ct)
-                        .tone(Tone::Neutral)
-                        .size(ControlSize::Xs),
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .text_color(theme.text_muted)
+                        .child(state.runbooks.len().to_string()),
                 ),
         )
         .child(
@@ -524,26 +525,53 @@ pub fn render_runbooks_drawer(
         .py(ui_rem(gap.clamp(6.0, 10.0)));
 
     if let Some(ref banner) = state.banner {
-        let tone = match banner.tone {
-            BannerTone::Success => Tone::Success,
-            BannerTone::Info => Tone::Accent,
-            BannerTone::Danger => Tone::Danger,
-        };
-        let icon = match banner.tone {
-            BannerTone::Success => IconName::Check,
-            BannerTone::Info => IconName::Info,
-            BannerTone::Danger => IconName::AlertCircle,
-        };
-        body = body.child(
-            Banner::new("runbooks-status-banner", banner.message.clone(), ct)
-                .tone(tone)
-                .icon(icon)
-                .motion(motion)
-                .dismiss(
-                    IconName::Close,
-                    dispatch(sink, RunbooksMessage::DismissBanner),
-                ),
-        );
+        match banner.tone {
+            BannerTone::Danger => {
+                body = body.child(
+                    Banner::new("runbooks-status-banner", banner.message.clone(), ct)
+                        .tone(Tone::Danger)
+                        .icon(IconName::AlertCircle)
+                        .motion(motion)
+                        .dismiss(
+                            IconName::Close,
+                            dispatch(sink, RunbooksMessage::DismissBanner),
+                        ),
+                );
+            }
+            BannerTone::Success | BannerTone::Info => {
+                let text_col = if matches!(banner.tone, BannerTone::Success) {
+                    ct.tone_colors(Tone::Success).1
+                } else {
+                    theme.text_muted
+                };
+                body = body.child(
+                    div()
+                        .id("runbooks-status-inline")
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(ui_rem(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(11.0))
+                                .text_color(text_col)
+                                .truncate()
+                                .child(banner.message.clone()),
+                        )
+                        .child(
+                            IconButton::new("runbooks-status-dismiss", IconName::Close, ct)
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Xs)
+                                .icon_size(11.0)
+                                .motion(motion)
+                                .on_click(dispatch(sink, RunbooksMessage::DismissBanner)),
+                        ),
+                );
+            }
+        }
     }
 
     let filtered = state.filtered_runbooks();
@@ -564,7 +592,6 @@ pub fn render_runbooks_drawer(
             name: String,
             selected: bool,
             step_badge: SharedString,
-            source_label: SharedString,
         }
         let rows: Rc<Vec<RunbookRowData>> = Rc::new(
             filtered
@@ -574,7 +601,6 @@ pub fn render_runbooks_drawer(
                     name: rb.name.clone(),
                     selected: state.selected_runbook_id.as_deref() == Some(rb.id.as_str()),
                     step_badge: view.fmt(RunbooksKey::step_count_badge(rb.steps.len())),
-                    source_label: localized_source_badge(rb.source_format, view),
                 })
                 .collect(),
         );
@@ -601,7 +627,6 @@ pub fn render_runbooks_drawer(
                             &rb.name,
                             rb.selected,
                             rb.step_badge.clone(),
-                            rb.source_label.clone(),
                             edit_tip.clone(),
                             del_tip.clone(),
                             theme_arc.as_ref(),
@@ -673,7 +698,6 @@ fn render_runbook_list_row(
     rb_name: &str,
     selected: bool,
     step_badge: SharedString,
-    source_label: SharedString,
     edit_tip: SharedString,
     del_tip: SharedString,
     theme: &pawsh_ui::ResolvedTheme,
@@ -697,6 +721,7 @@ fn render_runbook_list_row(
         transparent_black()
     };
     let fg = if selected { theme.accent } else { theme.text };
+    let text_muted = theme.text_muted;
     let select_click = dispatch(sink, RunbooksMessage::SelectRunbook(rb_id.to_string()));
     let edit_click = dispatch(sink, RunbooksMessage::OpenEditEditor(rb_id.to_string()));
     let delete_click = dispatch(sink, RunbooksMessage::DeleteRunbook(rb_id.to_string()));
@@ -752,15 +777,11 @@ fn render_runbook_list_row(
                                 .child(name.clone()),
                         )
                         .child(
-                            Badge::new(source_label, &comp)
-                                .tone(Tone::Neutral)
-                                .bordered(true)
-                                .size(ControlSize::Xs),
-                        )
-                        .child(
-                            Badge::new(step_badge.clone(), &comp)
-                                .tone(Tone::Neutral)
-                                .size(ControlSize::Xs),
+                            div()
+                                .flex_shrink_0()
+                                .text_size(ui_rem(10.5))
+                                .text_color(text_muted)
+                                .child(step_badge.clone()),
                         ),
                 )
                 .child(
@@ -834,26 +855,12 @@ fn render_active_runbook_detail(
     let mut overview = div().w_full().flex().flex_col().gap(ui_rem(4.0)).child(
         div()
             .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(ui_rem(6.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(ui_rem(0.0))
-                    .text_size(ui_rem(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ct.text)
-                    .truncate()
-                    .child(rb.name.clone()),
-            )
-            .child(
-                Badge::new(localized_source_badge(rb.source_format, view), ct)
-                    .tone(Tone::Accent)
-                    .bordered(true)
-                    .size(ControlSize::Xs),
-            ),
+            .min_w(ui_rem(0.0))
+            .text_size(ui_rem(13.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ct.text)
+            .truncate()
+            .child(rb.name.clone()),
     );
     if !rb.description.trim().is_empty() {
         overview = overview.child(
@@ -866,13 +873,13 @@ fn render_active_runbook_detail(
         );
     }
     if !rb.tags.is_empty() {
-        let mut tags_el = div().w_full().flex().flex_wrap().gap(ui_rem(4.0));
+        let mut tags_el = div().w_full().flex().flex_wrap().gap(ui_rem(6.0));
         for tag in &rb.tags {
             tags_el = tags_el.child(
-                Badge::new(tag.clone(), ct)
-                    .tone(Tone::Neutral)
-                    .bordered(true)
-                    .size(ControlSize::Xs),
+                div()
+                    .text_size(ui_rem(10.5))
+                    .text_color(theme.text_muted)
+                    .child(format!("#{tag}")),
             );
         }
         overview = overview.child(tags_el);
@@ -1136,12 +1143,13 @@ fn render_step_card(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(ui_rem(4.0))
+        .gap(ui_rem(6.0))
         .child(
-            Badge::new(step.language.clone(), ct)
-                .tone(Tone::Neutral)
-                .monospace(true)
-                .size(ControlSize::Xs),
+            div()
+                .font_family("monospace")
+                .text_size(ui_rem(10.5))
+                .text_color(theme.text_muted)
+                .child(step.language.clone()),
         );
     if let Some(sb) = status_badge {
         header_right = header_right.child(sb);
@@ -1161,10 +1169,13 @@ fn render_step_card(
                 .items_center()
                 .gap(ui_rem(6.0))
                 .child(
-                    Badge::new((idx + 1).to_string(), ct)
-                        .tone(Tone::Accent)
-                        .bordered(true)
-                        .size(ControlSize::Xs),
+                    div()
+                        .flex_shrink_0()
+                        .font_family("monospace")
+                        .text_size(ui_rem(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_muted)
+                        .child(format!("{}.", idx + 1)),
                 )
                 .child(
                     div()
@@ -1266,17 +1277,4 @@ fn render_step_card(
     }
 
     card.child(code_block).child(actions_row).into_any_element()
-}
-
-fn localized_source_badge(
-    format: RunbookSourceFormat,
-    view: &WorkspaceRenderView<'_>,
-) -> SharedString {
-    match format {
-        RunbookSourceFormat::NativeMarkdown | RunbookSourceFormat::WarpYaml => {
-            SharedString::from(format.badge_label())
-        }
-        RunbookSourceFormat::Builtin => view.msg(RunbooksKey::BadgeStarter),
-        RunbookSourceFormat::Manual => view.msg(RunbooksKey::BadgeCustom),
-    }
 }

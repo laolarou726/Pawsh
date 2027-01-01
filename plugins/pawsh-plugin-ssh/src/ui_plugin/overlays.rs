@@ -244,7 +244,6 @@ impl SshUiPlugin {
             SettingsSearchItem::new(TAB_SSH, SshKey::SettingsLatencyTabTitle.key())
                 .with_anchor(SUB_SSH_CONNECTION)
                 .with_section(SshKey::SettingsSecLatency.key())
-                .with_description(SshKey::SettingsLatencyTabDesc.key())
                 .with_keywords(["tab", "tab title", "latency", "delay", "rtt", "ms", "ping"]),
         ];
         if let Some(st) = self.shared.try_read() {

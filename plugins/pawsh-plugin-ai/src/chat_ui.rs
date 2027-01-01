@@ -231,23 +231,7 @@ fn render_chat_header_bar(
         sink_scope(ACTIONS.message(AiMessage::SetChatScope(next)), window, cx);
     });
 
-    let (storage_label, storage_tone, storage_icon) = match snap.storage_mode {
-        ChatStorageMode::VaultEncrypted => (
-            view.msg(AiKey::ChatStorageEncrypted),
-            Tone::Success,
-            IconName::Lock,
-        ),
-        ChatStorageMode::VaultLocked => (
-            view.msg(AiKey::ChatStorageVaultLocked),
-            Tone::Warning,
-            IconName::ShieldAlert,
-        ),
-        ChatStorageMode::Plaintext => (
-            view.msg(AiKey::ChatStorageLocal),
-            Tone::Neutral,
-            IconName::Folder,
-        ),
-    };
+    let show_vault_locked = snap.storage_mode == ChatStorageMode::VaultLocked;
 
     let active_conv_id = snap.active_conversation.as_ref().map(|c| c.id.clone());
     let has_active_conv = active_conv_id.is_some();
@@ -299,6 +283,21 @@ fn render_chat_header_bar(
         );
     }
 
+    let mut left_controls = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(5.0))
+        .child(scope_seg);
+    if show_vault_locked {
+        left_controls = left_controls.child(
+            Badge::new(view.msg(AiKey::ChatStorageVaultLocked), ct)
+                .icon(IconName::ShieldAlert)
+                .tone(Tone::Warning)
+                .size(ControlSize::Xs),
+        );
+    }
+
     div()
         .w_full()
         .min_w(ui_rem(0.0))
@@ -307,20 +306,7 @@ fn render_chat_header_bar(
         .justify_between()
         .flex_wrap()
         .gap(ui_rem(6.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap(ui_rem(5.0))
-                .child(scope_seg)
-                .child(
-                    Badge::new(storage_label, ct)
-                        .icon(storage_icon)
-                        .tone(storage_tone)
-                        .size(ControlSize::Xs),
-                ),
-        )
+        .child(left_controls)
         .child(actions)
         .into_any_element()
 }

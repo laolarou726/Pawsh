@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use pawsh_core::{FormattedMessage, I18nSnapshot};
 use pawsh_plugin_api::{HostAction, PluginActions, TerminalBarDock};
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, ComponentTheme, ControlSize, DensityMetrics, Divider, IconButton,
+    Button, ButtonVariant, ComponentTheme, ControlSize, DensityMetrics, Divider, Icon, IconButton,
     ProgressBar, StatusDot, Tone, TooltipView, UiScale,
 };
 use pawsh_ui::motion::{
@@ -587,18 +587,16 @@ fn build_telemetry_bar_div(
                 );
         }
         TelemetryStatus::Unsupported => {
-            left = left
-                .child(StatusDot::from_tone(Tone::Neutral, ct).size(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(ui_rem(0.0))
-                        .text_size(ui_rem(11.0))
-                        .text_color(ct.text_muted)
-                        .truncate()
-                        .whitespace_nowrap()
-                        .child(env.msg(TelemetryKey::StatusUnsupported)),
-                );
+            left = left.child(
+                div()
+                    .flex_1()
+                    .min_w(ui_rem(0.0))
+                    .text_size(ui_rem(11.0))
+                    .text_color(ct.text_muted)
+                    .truncate()
+                    .whitespace_nowrap()
+                    .child(env.msg(TelemetryKey::StatusUnsupported)),
+            );
         }
         TelemetryStatus::Unavailable(_) => {
             left = left
@@ -983,12 +981,35 @@ fn render_source_badge(
         }
     };
 
-    Badge::new(text, ct)
-        .tone(tone)
-        .size(ControlSize::Xs)
-        .max_width(180.0)
-        .icon(icon)
+    let fg = match tone {
+        Tone::Accent => ct.accent,
+        Tone::Success => ct.success,
+        Tone::Warning => ct.warning,
+        Tone::Danger => ct.danger,
+        Tone::Neutral => ct.text_muted,
+    };
+    div()
+        .flex_shrink_0()
+        .max_w(ui_rem(180.0))
+        .flex()
+        .items_center()
+        .gap(ui_rem(4.0))
+        .text_size(ui_rem(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .child(Icon::new(icon, 11.5, fg))
+        .child(div().truncate().child(text))
         .into_any_element()
+}
+
+fn tone_fg(tone: Tone, ct: &ComponentTheme) -> Hsla {
+    match tone {
+        Tone::Accent => ct.accent,
+        Tone::Success => ct.success,
+        Tone::Warning => ct.warning,
+        Tone::Danger => ct.danger,
+        Tone::Neutral => ct.text_muted,
+    }
 }
 
 fn append_compact_metrics(
@@ -999,34 +1020,57 @@ fn append_compact_metrics(
     theme: &ResolvedTheme,
 ) -> gpui_kit::Div {
     let ct = &theme.components;
+    let mut has_item = false;
+    let push_sep = |r: gpui_kit::Div, has: &mut bool| {
+        if *has {
+            r.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_rem(10.5))
+                    .text_color(ct.text_muted)
+                    .child("·"),
+            )
+        } else {
+            *has = true;
+            r
+        }
+    };
+
     if config.show_cpu {
+        row = push_sep(row, &mut has_item);
         let tone = usage_threshold_tone(snap.cpu_usage_pct);
         let label = env.msg(TelemetryKey::MetricCpu);
         row = row.child(
-            Badge::new(format!("{label} {:.0}%", snap.cpu_usage_pct), ct)
-                .tone(tone)
-                .size(ControlSize::Xs),
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tone_fg(tone, ct))
+                .child(format!("{label} {:.0}%", snap.cpu_usage_pct)),
         );
     }
 
     if config.show_mem && snap.mem_total_bytes > 0 {
+        row = push_sep(row, &mut has_item);
         let tone = usage_threshold_tone(snap.mem_usage_pct());
         let label = env.msg(TelemetryKey::MetricMem);
         let pair = format_mem_pair(snap.mem_used_bytes, snap.mem_total_bytes);
         row = row.child(
-            Badge::new(format!("{label} {pair}"), ct)
-                .tone(tone)
-                .size(ControlSize::Xs),
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tone_fg(tone, ct))
+                .child(format!("{label} {pair}")),
         );
     }
 
     if config.show_net {
+        row = push_sep(row, &mut has_item);
         row = row.child(
             div()
-                .h(ui_rem(17.0))
-                .px(ui_rem(6.0))
-                .rounded(ui_rem(ct.radius_xs))
-                .bg(ct.pill_bg)
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .flex()

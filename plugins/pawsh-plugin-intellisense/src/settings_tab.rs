@@ -15,10 +15,10 @@ use crate::fig_specs::{FigLoadReport, PackDownloadStatus};
 use crate::i18n::IntellisenseKey;
 use crate::{IntelliSenseMsg, PLUGIN_ID};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div};
-use pawsh_plugin_api::{HostAction, SettingsBadgeTone, SettingsSubSectionDescriptor};
+use pawsh_plugin_api::{HostAction, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, Elevation, GroupRowPosition, SectionHeader,
-    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextEditState, TextInput,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, Switch, TextEditState, TextInput,
     ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
@@ -57,58 +57,12 @@ pub fn active_sources_count(config: &IntelliSenseConfigV2) -> usize {
 /// Builds macOS-style secondary sub-menu topics for the `IntelliSense` tab.
 #[must_use]
 pub fn build_sub_sections(
-    config: &IntelliSenseConfigV2,
-    history_count: usize,
-    report: &FigLoadReport,
-    view: &WorkspaceRenderView<'_>,
+    _config: &IntelliSenseConfigV2,
+    _history_count: usize,
+    _report: &FigLoadReport,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
     use IntellisenseKey as K;
-
-    let general_badge = if !config.enabled {
-        (
-            view.msg(K::SettingsOverviewOff).to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    } else if config.auto_trigger {
-        (
-            view.msg(K::SettingsTriggerModeAuto).to_string(),
-            SettingsBadgeTone::Accent,
-        )
-    } else {
-        (
-            view.msg(K::SettingsTriggerModeManual).to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    };
-
-    let sources_count = active_sources_count(config);
-    let sources_tone = if config.enabled && sources_count > 0 {
-        SettingsBadgeTone::Success
-    } else {
-        SettingsBadgeTone::Neutral
-    };
-
-    let (specs_badge, specs_tone) = if report.is_loading {
-        (
-            view.msg(K::SettingsFigSpecsLoading).to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    } else if let Some(pack) = report.community_pack.as_ref() {
-        (
-            view.fmt(K::overview_pack(pack.version.as_str()))
-                .to_string(),
-            SettingsBadgeTone::Success,
-        )
-    } else {
-        (
-            view.fmt(K::overview_specs(report.loaded_count)).to_string(),
-            if report.loaded_count > 0 && config.enable_fig_specs {
-                SettingsBadgeTone::Accent
-            } else {
-                SettingsBadgeTone::Neutral
-            },
-        )
-    };
 
     vec![
         SettingsSubSectionDescriptor::new(
@@ -117,7 +71,6 @@ pub fn build_sub_sections(
             K::SettingsSubGeneralDesc.key(),
         )
         .with_icon_path(IconName::Lightbulb.asset_path())
-        .with_badge(general_badge.0, general_badge.1)
         .with_keywords([
             K::SettingsEnabledLabel.key(),
             K::SettingsTriggerModeLabel.key(),
@@ -132,7 +85,6 @@ pub fn build_sub_sections(
             K::SettingsSubSourcesDesc.key(),
         )
         .with_icon_path(IconName::Sliders.asset_path())
-        .with_badge(format!("{sources_count}/5"), sources_tone)
         .with_keywords([
             K::SettingsSpecsLabel.key(),
             K::SettingsFilterByEnvLabel.key(),
@@ -148,7 +100,6 @@ pub fn build_sub_sections(
             K::SettingsSubSpecsDesc.key(),
         )
         .with_icon_path(IconName::Package.asset_path())
-        .with_badge(specs_badge, specs_tone)
         .with_keywords([
             K::SettingsFigSpecsLabel.key(),
             K::SettingsCommunityPackManifestLabel.key(),
@@ -163,10 +114,6 @@ pub fn build_sub_sections(
             K::SettingsSubMaintenanceDesc.key(),
         )
         .with_icon_path(IconName::History.asset_path())
-        .with_badge(
-            view.fmt(K::history_count(history_count)).to_string(),
-            SettingsBadgeTone::Neutral,
-        )
         .with_keywords([
             K::SettingsActionReloadHistory.key(),
             K::SettingsActionClearHistory.key(),
@@ -180,72 +127,46 @@ pub fn render_intellisense_overview_header(
     history_count: usize,
     report: &FigLoadReport,
     view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
 ) -> AnyElement {
     use IntellisenseKey as K;
     let ct = &view.theme.components;
     let motion = view.effective_motion();
 
-    let status_label = view.msg(if config.enabled {
-        K::SettingsOverviewOn
-    } else {
-        K::SettingsOverviewOff
-    });
-    let status_tone = if config.enabled {
-        Tone::Success
-    } else {
-        Tone::Neutral
-    };
     let trigger_label = view.msg(if config.auto_trigger {
         K::SettingsTriggerModeAuto
     } else {
         K::SettingsTriggerModeManual
     });
     let sources_count = active_sources_count(config);
-
-    let mut stats = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(ui_rem(6.0))
-        .child(
-            Badge::new(trigger_label, ct)
-                .tone(if config.enabled {
-                    Tone::Accent
-                } else {
-                    Tone::Neutral
-                })
-                .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(view.fmt(K::overview_sources(sources_count, 5usize)), ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(view.fmt(K::overview_specs(report.loaded_count)), ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
+    let mut parts: Vec<String> = Vec::with_capacity(5);
+    if config.enabled {
+        parts.push(trigger_label.to_string());
+        parts.push(
+            view.fmt(K::overview_sources(sources_count, 5usize))
+                .to_string(),
         );
-
-    if let Some(pack) = report.community_pack.as_ref() {
-        stats = stats.child(
-            Badge::new(view.fmt(K::overview_pack(pack.version.as_str())), ct)
-                .tone(Tone::Success)
-                .size(ControlSize::Xs),
-        );
+        parts.push(view.fmt(K::overview_specs(report.loaded_count)).to_string());
+        if let Some(pack) = report.community_pack.as_ref() {
+            parts.push(
+                view.fmt(K::overview_pack(pack.version.as_str()))
+                    .to_string(),
+            );
+        }
+        parts.push(view.fmt(K::history_count(history_count)).to_string());
+    } else {
+        parts.push(view.msg(K::SettingsOverviewOff).to_string());
     }
+    let summary_text = parts.join(" · ");
 
-    stats = stats.child(
-        Badge::new(view.fmt(K::history_count(history_count)), ct)
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs),
-    );
+    let mut next_cfg = config.clone();
+    next_cfg.enabled = !config.enabled;
+    let toggle_sink = Rc::clone(sink);
 
     Card::new(ct)
         .elevation(Elevation::Flat)
         .padding(12.0)
-        .gap(8.0)
+        .gap(4.0)
         .motion(motion)
         .child(
             div()
@@ -281,12 +202,29 @@ pub fn render_intellisense_overview_header(
                         ),
                 )
                 .child(
-                    Badge::new(status_label, ct)
-                        .tone(status_tone)
-                        .size(ControlSize::Sm),
+                    Switch::new("intellisense-overview-master-sw", config.enabled, ct)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_toggle(move |window, cx| {
+                            toggle_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    IntelliSenseMsg::UpdateConfig(next_cfg.clone()),
+                                ),
+                                window,
+                                cx,
+                            );
+                        }),
                 ),
         )
-        .child(stats)
+        .child(
+            div()
+                .w_full()
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text_muted)
+                .truncate()
+                .child(summary_text),
+        )
         .into_any_element()
 }
 
@@ -1059,25 +997,22 @@ fn render_external_specs_section(
     if let Some(pack) = report.community_pack.as_ref() {
         let short_sha: String = pack.sha256.chars().take(12).collect();
         pack_header_row = pack_header_row.child(
-            Badge::new(
-                view.fmt(IntellisenseKey::community_pack_installed(
+            div()
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ct.success)
+                .child(view.fmt(IntellisenseKey::community_pack_installed(
                     pack.version.as_str(),
                     pack.spec_count,
                     short_sha.as_str(),
-                )),
-                ct,
-            )
-            .tone(Tone::Success)
-            .size(ControlSize::Xs),
+                ))),
         );
     } else {
         pack_header_row = pack_header_row.child(
-            Badge::new(
-                view.msg(IntellisenseKey::SettingsCommunityPackNotInstalled),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs),
+            div()
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .child(view.msg(IntellisenseKey::SettingsCommunityPackNotInstalled)),
         );
     }
 
@@ -1120,12 +1055,10 @@ fn render_external_specs_section(
         }
         PackDownloadStatus::Cancelled => {
             pack_header_row = pack_header_row.child(
-                Badge::new(
-                    view.msg(IntellisenseKey::SettingsCommunityPackStatusCancelled),
-                    ct,
-                )
-                .tone(Tone::Warning)
-                .size(ControlSize::Xs),
+                div()
+                    .text_size(ui_rem(11.0))
+                    .text_color(ct.warning)
+                    .child(view.msg(IntellisenseKey::SettingsCommunityPackStatusCancelled)),
             );
         }
         PackDownloadStatus::Failed(msg) => {

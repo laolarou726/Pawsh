@@ -16,8 +16,7 @@ use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div};
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::RemoteCommandRunner;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, CardRow, ControlSize, Modal, ProgressBar,
-    StatusDot, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, CardRow, ControlSize, Modal, ProgressBar, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, ui_rem};
 use serde_json::Value;
@@ -718,56 +717,36 @@ pub fn render_stats_modal(
     let close_sink = Rc::clone(sink);
     let refresh_sink = Rc::clone(sink);
 
+    let subtitle = format!("{subtitle} · {}", view.msg(ContainersKey::StatsLiveBadge));
     let footer = div()
         .w_full()
         .flex()
         .flex_wrap()
         .items_center()
-        .justify_between()
-        .gap(ui_rem(dm.input_gap))
+        .justify_end()
+        .gap(ui_rem(6.0))
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(StatusDot::from_tone(Tone::Success, ct).size(6.0))
-                .child(
-                    div()
-                        .text_size(ui_rem(11.0))
-                        .text_color(muted_ink)
-                        .child(view.msg(ContainersKey::StatsPollingStoppedHint)),
-                ),
+            Button::new(
+                "containers-stats-refresh",
+                view.msg(ContainersKey::SettingsRefreshNow),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .icon(IconName::RefreshCw)
+            .motion(motion)
+            .on_click(move |w, cx| {
+                refresh_sink(ACTIONS.message(ContainersUiMsg::RefreshStatsNow), w, cx);
+            }),
         )
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(
-                    Button::new(
-                        "containers-stats-refresh",
-                        view.msg(ContainersKey::SettingsRefreshNow),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::RefreshCw)
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        refresh_sink(ACTIONS.message(ContainersUiMsg::RefreshStatsNow), w, cx);
-                    }),
-                )
-                .child(
-                    Button::new("containers-stats-close", view.msg(CoreKey::CommonClose), ct)
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Sm)
-                        .motion(motion)
-                        .on_click(move |w, cx| {
-                            close_sink(ACTIONS.message(ContainersUiMsg::CloseStats), w, cx);
-                        }),
-                ),
+            Button::new("containers-stats-close", view.msg(CoreKey::CommonClose), ct)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    close_sink(ACTIONS.message(ContainersUiMsg::CloseStats), w, cx);
+                }),
         );
 
     let mut modal = Modal::new(OVERLAY_STATS, ct)
@@ -786,29 +765,15 @@ pub fn render_stats_modal(
         })
         .footer(footer);
 
-    // Live polling pill bar
-    modal = modal.child(
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(ui_rem(8.0))
-            .child(
-                Badge::new(view.msg(ContainersKey::StatsLiveBadge), ct)
-                    .tone(Tone::Success)
-                    .size(ControlSize::Xs),
-            )
-            .child(if state.target.is_kube_pod() {
-                div()
-                    .text_size(ui_rem(11.0))
-                    .text_color(muted_ink)
-                    .child(view.msg(ContainersKey::StatsKubeHint))
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            }),
-    );
+    if state.target.is_kube_pod() {
+        modal = modal.child(
+            div()
+                .w_full()
+                .text_size(ui_rem(11.0))
+                .text_color(muted_ink)
+                .child(view.msg(ContainersKey::StatsKubeHint)),
+        );
+    }
 
     if let Some(err) = state.error.as_deref() {
         modal = modal.child(

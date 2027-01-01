@@ -12,7 +12,7 @@ use gpui_kit::{
 use pawsh_core::{CommandBlockState, CommandBlockVisualSpan};
 use pawsh_plugin_api::{CommandId, CommandRegistry, HostAction};
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, ControlSize, Divider, IconButton, StatusDot, Tone,
+    Button, ButtonVariant, ControlSize, Divider, IconButton, StatusDot, Tone,
 };
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::ui_rem;
@@ -628,15 +628,22 @@ fn render_block_action_pill(
             );
         }
         CommandBlockState::Finished { exit_code } if config.show_exit_code => {
-            let (badge_text, tone) = match exit_code {
-                Some(0) => (SharedString::new_static("✓ 0"), Tone::Success),
+            let (badge_text, fg) = match exit_code {
+                Some(0) => (SharedString::new_static("✓ 0"), ct.success),
                 Some(code) => (
                     SharedString::from(format!("✗ {}", format_exit_code(code))),
-                    Tone::Danger,
+                    ct.danger,
                 ),
-                None => (SharedString::new_static("✓"), Tone::Success),
+                None => (SharedString::new_static("✓"), ct.success),
             };
-            pill = pill.child(Badge::new(badge_text, ct).tone(tone).size(ControlSize::Xs));
+            pill = pill.child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg)
+                    .child(badge_text),
+            );
         }
         _ => {}
     }
@@ -686,13 +693,15 @@ fn render_block_action_pill(
         );
     }
 
-    // Collapsed hidden-lines count badge
+    // Collapsed hidden-lines count
     if block.collapsed && block.hidden_lines > 0 {
         let collapsed_label = view.fmt(CommandBlocksKey::badge_collapsed_lines(block.hidden_lines));
         pill = pill.child(
-            Badge::new(collapsed_label, ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_color(muted_color)
+                .child(collapsed_label),
         );
     }
 

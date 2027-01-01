@@ -2922,7 +2922,7 @@ mod tests {
                 .port_forward_modal
                 .as_ref()
                 .and_then(|m| m.validation_error.as_deref()),
-            Some("托管 kubectl 端口转发绑定本地回环端口，仅适用于本地 kubeconfig 会话。")
+            Some("托管 kubectl 端口转发仅适用于本地 kubeconfig 会话。")
         );
 
         // Invalid local port & remote port validation errors localized in zh-CN

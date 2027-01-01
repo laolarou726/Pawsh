@@ -8,9 +8,9 @@ use gpui_kit::{
     Styled, div,
 };
 use pawsh_components::{
-    Badge, Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, IconButton, NumericStepper,
+    Button, ButtonVariant, Chip, ControlSize, GroupRowPosition, IconButton, NumericStepper,
     SectionHeader, SegmentedControl, SegmentedItem, SettingRow, TextEditState, TextInput,
-    ToggleRow, Tone,
+    ToggleRow,
 };
 use pawsh_config::TerminalSettings;
 use pawsh_core::{CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot};
@@ -336,13 +336,18 @@ pub(super) fn render_font_fallback_section(
                                             .truncate()
                                             .child(family_label),
                                     )
-                                    .child(div().flex_shrink_0().child(
-                                        Badge::new(role_label, &comp_copy).tone(if is_primary {
-                                            Tone::Accent
-                                        } else {
-                                            Tone::Neutral
-                                        }),
-                                    )),
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(ui_rem(10.5))
+                                            .text_color(if is_primary {
+                                                row_accent
+                                            } else {
+                                                row_muted
+                                            })
+                                            .whitespace_nowrap()
+                                            .child(role_label),
+                                    ),
                             ),
                     )
                     .child(
@@ -1065,11 +1070,6 @@ pub(super) fn render_cursor_blink_section(
                         i18n.msg_shared(AppSettingsKey::CursorBlinkRateSection),
                         comp,
                     )
-                    .badge(if rate_disabled {
-                        "—".to_string()
-                    } else {
-                        format!("{} ms", terminal.cursor_blink_rate_ms)
-                    })
                     .indent(true)
                     .disabled(rate_disabled)
                     .stacked(true)

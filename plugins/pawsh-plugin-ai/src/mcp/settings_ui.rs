@@ -544,15 +544,6 @@ fn render_mcp_server_item(
         McpTransportKind::Stdio => view.msg(AiAgentKey::McpTransportStdio),
         McpTransportKind::StreamableHttp => view.msg(AiAgentKey::McpTransportHttp),
     };
-    let status_badge = if server.enabled {
-        Badge::new(view.msg(AiAgentKey::McpBadgeEnabled), ct)
-            .tone(Tone::Success)
-            .size(ControlSize::Xs)
-    } else {
-        Badge::new(view.msg(AiAgentKey::McpBadgeDisabled), ct)
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs)
-    };
 
     let mut header_left = div()
         .flex_1()
@@ -569,11 +560,11 @@ fn render_mcp_server_item(
                 .child(server.name.clone()),
         )
         .child(
-            Badge::new(transport_label, ct)
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
-        )
-        .child(status_badge);
+            div()
+                .text_size(ui_rem(11.0))
+                .text_color(muted_color)
+                .child(format!("· {transport_label}")),
+        );
 
     if server.transport == McpTransportKind::StreamableHttp && has_secret {
         header_left = header_left.child(

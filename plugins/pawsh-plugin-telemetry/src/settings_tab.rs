@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Card, ControlSize, ProgressBar, SectionHeader, SegmentedControl, SegmentedItem,
+    Banner, Card, ControlSize, Icon, ProgressBar, SectionHeader, SegmentedControl, SegmentedItem,
     SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
@@ -418,16 +418,27 @@ fn render_live_snapshot_section(
                         .w_full()
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .gap(ui_rem(8.0))
+                        .gap(ui_rem(5.0))
+                        .child(Icon::new(
+                            source_icon,
+                            13.0,
+                            match source_tone {
+                                Tone::Accent => ct.accent,
+                                Tone::Success => ct.success,
+                                Tone::Warning => ct.warning,
+                                Tone::Danger => ct.danger,
+                                Tone::Neutral => ct.text_muted,
+                            },
+                        ))
                         .child(
-                            Badge::new(source_label, ct)
-                                .tone(source_tone)
-                                .size(ControlSize::Sm)
-                                .max_width(220.0)
-                                .icon(source_icon),
-                        )
-                        .child(StatusDot::from_tone(Tone::Success, ct).size(7.0)),
+                            div()
+                                .max_w(ui_rem(220.0))
+                                .truncate()
+                                .text_size(ui_rem(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ct.text)
+                                .child(source_label),
+                        ),
                 )
                 .child(
                     div()
@@ -570,11 +581,30 @@ fn render_live_snapshot_section(
                             ),
                     )
                     .child(
-                        Badge::new(source_label, ct)
-                            .tone(source_tone)
-                            .size(ControlSize::Xs)
-                            .max_width(180.0)
-                            .icon(source_icon),
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(ui_rem(4.0))
+                            .child(Icon::new(
+                                source_icon,
+                                12.0,
+                                match source_tone {
+                                    Tone::Accent => ct.accent,
+                                    Tone::Success => ct.success,
+                                    Tone::Warning => ct.warning,
+                                    Tone::Danger => ct.danger,
+                                    Tone::Neutral => ct.text_muted,
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .max_w(ui_rem(180.0))
+                                    .truncate()
+                                    .text_size(ui_rem(11.0))
+                                    .text_color(ct.text_muted)
+                                    .child(source_label),
+                            ),
                     ),
             )
             .into_any_element(),

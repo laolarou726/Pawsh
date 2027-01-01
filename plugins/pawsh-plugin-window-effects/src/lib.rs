@@ -164,7 +164,7 @@ impl PawshPlugin for WindowEffectsPlugin {
                 PLUGIN_ID,
                 "Open Acrylic & Surface Settings",
             )
-            .with_description("Open Preferences to the Acrylic, Wallpaper & Visual Shaders tab")
+            .with_description("Configure backdrop, wallpaper, and shader effects")
             .with_category("Appearance")
             .with_icon(IconName::Blend.asset_path()),
         )?;
@@ -542,9 +542,6 @@ impl UiPlugin for WindowEffectsUiPlugin {
                     K::ShaderDescSoftBloom.key(),
                     K::ShaderDescCursorTrail.key(),
                     K::ShaderIntensityTitle.key(),
-                    K::ShaderPreviewScanlines.key(),
-                    K::ShaderPreviewBloom.key(),
-                    K::ShaderPreviewTrail.key(),
                     "crt",
                     "scanline",
                     "bloom",
@@ -1342,7 +1339,7 @@ terminal_padding = 99.0
         let zh_snap = host.i18n().snapshot();
         assert_eq!(
             format_backdrop_badge_i18n(BackdropMode::Opaque, 1.0, &zh_snap),
-            "纯色"
+            "不透明"
         );
     }
 

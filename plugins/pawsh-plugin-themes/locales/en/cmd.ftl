@@ -1,8 +1,8 @@
 # Fluent translation catalog `ThemesCmdKey` (`cmd.*`) — English (`en`)
 cmd-pawsh-themes-toggle_switcher-title = Toggle Theme Switcher
 cmd-pawsh-themes-toggle_switcher-desc = Open the Quick Theme Switcher popover
-cmd-pawsh-themes-next_theme-title = Cycle Next Theme
-cmd-pawsh-themes-next_theme-desc = Switch to the next theme in your catalog
+cmd-pawsh-themes-next_theme-title = Next Theme
+cmd-pawsh-themes-next_theme-desc = Switch to the next theme
 cmd-pawsh-themes-toggle_follow_system-title = Toggle Follow System Appearance
 cmd-pawsh-themes-toggle_follow_system-desc = Automatically switch between Light and Dark themes with the OS
 cmd-themes-toggle_system_accent-title = Toggle System Accent Color

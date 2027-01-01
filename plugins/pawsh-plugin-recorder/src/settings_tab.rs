@@ -9,12 +9,12 @@ use crate::state::{
 use crate::template::{TemplateContext, render_filename_template};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
 use jiff::Timestamp;
-use pawsh_plugin_api::{SettingsBadgeTone, SettingsSubSectionDescriptor};
+use pawsh_plugin_api::SettingsSubSectionDescriptor;
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Elevation,
-    FormField, GroupRowPosition, IconButton, SectionHeader, SegmentedControl, SegmentedItem,
-    SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, ComponentTheme, ControlSize, Elevation, FormField,
+    GroupRowPosition, IconButton, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
+    SettingsGroup, Switch, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
@@ -103,45 +103,9 @@ fn build_text_field(
 /// Builds macOS-style secondary sub-menu topics for the `Recorder` tab.
 #[must_use]
 pub fn build_sub_sections(
-    cfg: &RecorderConfig,
-    view: &WorkspaceRenderView<'_>,
+    _cfg: &RecorderConfig,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let scope_badge = match cfg.default_export_scope {
-        ExportScopeConfig::All => view.msg(RecorderKey::ScopeAll).to_string(),
-        ExportScopeConfig::Viewport => view.msg(RecorderKey::ScopeViewport).to_string(),
-    };
-
-    let enabled_policies = cfg.per_host_policies.iter().filter(|p| p.enabled).count();
-    let (autolog_badge, autolog_tone) = if cfg.auto_log_all {
-        (
-            view.msg(RecorderKey::OverviewAutologAll).to_string(),
-            SettingsBadgeTone::Success,
-        )
-    } else if enabled_policies > 0 {
-        (
-            view.fmt(RecorderKey::overview_autolog_hosts(enabled_policies))
-                .to_string(),
-            SettingsBadgeTone::Accent,
-        )
-    } else {
-        (
-            view.msg(RecorderKey::OverviewAutologOff).to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    };
-
-    let (redact_badge, redact_tone) = if cfg.redact_secrets {
-        (
-            view.msg(RecorderKey::OverviewRedactionOn).to_string(),
-            SettingsBadgeTone::Success,
-        )
-    } else {
-        (
-            view.msg(RecorderKey::OverviewRedactionOff).to_string(),
-            SettingsBadgeTone::Warning,
-        )
-    };
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_EXPORT,
@@ -149,7 +113,6 @@ pub fn build_sub_sections(
             RecorderKey::SubExportDesc.key(),
         )
         .with_icon_path(IconName::FileOutput.asset_path())
-        .with_badge(scope_badge, SettingsBadgeTone::Neutral)
         .with_keywords([
             RecorderKey::FieldExportDir.key(),
             RecorderKey::FieldExportTemplate.key(),
@@ -163,7 +126,6 @@ pub fn build_sub_sections(
             RecorderKey::SubAutoLoggingDesc.key(),
         )
         .with_icon_path(IconName::FileText.asset_path())
-        .with_badge(autolog_badge, autolog_tone)
         .with_keywords([
             RecorderKey::ToggleAutoLogAll.key(),
             RecorderKey::ToggleTimestamps.key(),
@@ -176,7 +138,6 @@ pub fn build_sub_sections(
             RecorderKey::SubRedactionDesc.key(),
         )
         .with_icon_path(IconName::ShieldCheck.asset_path())
-        .with_badge(redact_badge, redact_tone)
         .with_keywords([
             RecorderKey::ToggleRedactSecrets.key(),
             RecorderKey::FieldIdleLimit.key(),
@@ -199,33 +160,20 @@ pub fn render_overview_header(
     let motion = view.effective_motion();
     let cfg = &snap.config;
 
-    let (state_label, state_tone) = if snap.active_session_recording {
-        if snap.active_session_paused {
-            (view.msg(RecorderKey::OverviewStatePaused), Tone::Warning)
-        } else {
-            (view.msg(RecorderKey::OverviewStateRecording), Tone::Danger)
-        }
-    } else {
-        (view.msg(RecorderKey::OverviewStateIdle), Tone::Neutral)
-    };
-
     let enabled_policies = cfg.per_host_policies.iter().filter(|p| p.enabled).count();
-    let (autolog_label, autolog_tone) = if cfg.auto_log_all {
-        (view.msg(RecorderKey::OverviewAutologAll), Tone::Success)
+    let autolog_label = if cfg.auto_log_all {
+        view.msg(RecorderKey::OverviewAutologAll)
     } else if enabled_policies > 0 {
-        (
-            view.fmt(RecorderKey::overview_autolog_hosts(enabled_policies)),
-            Tone::Accent,
-        )
+        view.fmt(RecorderKey::overview_autolog_hosts(enabled_policies))
     } else {
-        (view.msg(RecorderKey::OverviewAutologOff), Tone::Neutral)
+        view.msg(RecorderKey::OverviewAutologOff)
     };
-
-    let (redact_label, redact_tone) = if cfg.redact_secrets {
-        (view.msg(RecorderKey::OverviewRedactionOn), Tone::Success)
+    let redact_label = if cfg.redact_secrets {
+        view.msg(RecorderKey::OverviewRedactionOn)
     } else {
-        (view.msg(RecorderKey::OverviewRedactionOff), Tone::Warning)
+        view.msg(RecorderKey::OverviewRedactionOff)
     };
+    let summary_text = format!("{autolog_label} · {redact_label}");
 
     let rec_btn_label = if snap.active_session_recording {
         view.msg(RecorderKey::ActionStopRec)
@@ -276,67 +224,65 @@ pub fn render_overview_header(
         .on_click(dispatch(sink, RecorderMessage::OpenReplayOverlay)),
     );
 
+    let mut title_row = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(ui_rem(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .items_center()
+                .gap(ui_rem(8.0))
+                .child(render_icon(
+                    IconName::CircleDot,
+                    15.0,
+                    if snap.active_session_recording {
+                        ct.danger
+                    } else {
+                        ct.accent
+                    },
+                ))
+                .child(
+                    div()
+                        .min_w(ui_rem(0.0))
+                        .text_size(ui_rem(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text)
+                        .truncate()
+                        .child(view.msg(RecorderKey::SettingsTitle)),
+                ),
+        );
+
+    if snap.active_session_recording {
+        let (state_label, state_tone) = if snap.active_session_paused {
+            (view.msg(RecorderKey::OverviewStatePaused), Tone::Warning)
+        } else {
+            (view.msg(RecorderKey::OverviewStateRecording), Tone::Danger)
+        };
+        title_row = title_row.child(
+            Badge::new(state_label, ct)
+                .tone(state_tone)
+                .size(ControlSize::Sm),
+        );
+    }
+
     let card = Card::new(ct)
         .elevation(Elevation::Flat)
         .padding(12.0)
-        .gap(8.0)
+        .gap(6.0)
         .motion(motion)
+        .child(title_row)
         .child(
             div()
                 .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(ui_rem(0.0))
-                        .flex()
-                        .items_center()
-                        .gap(ui_rem(8.0))
-                        .child(render_icon(
-                            IconName::CircleDot,
-                            15.0,
-                            if snap.active_session_recording {
-                                ct.danger
-                            } else {
-                                ct.accent
-                            },
-                        ))
-                        .child(
-                            div()
-                                .min_w(ui_rem(0.0))
-                                .text_size(ui_rem(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ct.text)
-                                .truncate()
-                                .child(view.msg(RecorderKey::SettingsTitle)),
-                        ),
-                )
-                .child(
-                    Badge::new(state_label, ct)
-                        .tone(state_tone)
-                        .size(ControlSize::Sm),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(
-                    Badge::new(autolog_label, ct)
-                        .tone(autolog_tone)
-                        .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(redact_label, ct)
-                        .tone(redact_tone)
-                        .size(ControlSize::Xs),
-                ),
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text_muted)
+                .truncate()
+                .child(summary_text),
         )
         .child(quick_actions);
 
@@ -806,15 +752,15 @@ fn render_autolog_section(
                             .items_center()
                             .gap(ui_rem(6.0))
                             .child(
-                                Chip::new(
+                                Switch::new(
                                     SharedString::from(format!("recorder-pol-toggle-{idx}")),
-                                    status_label,
+                                    pol.enabled,
                                     ct,
                                 )
-                                .active(pol.enabled)
-                                .bordered(true)
+                                .size(ControlSize::Xs)
+                                .a11y_label(status_label)
                                 .motion(motion)
-                                .on_click(dispatch(sink, RecorderMessage::ToggleHostPolicy(idx))),
+                                .on_toggle(dispatch(sink, RecorderMessage::ToggleHostPolicy(idx))),
                             )
                             .child(
                                 IconButton::new(
@@ -1098,30 +1044,31 @@ fn render_recording_section(
         (Some(2.0), RecorderKey::Idle2s),
         (Some(5.0), RecorderKey::Idle5s),
     ];
-    let mut idle_chips = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(ui_rem(5.0));
-    for (idx, &(val, key)) in idle_presets.iter().enumerate() {
-        let active = match (cfg.idle_time_limit_secs, val) {
+    let active_idle_idx = idle_presets
+        .iter()
+        .position(|&(val, _)| match (cfg.idle_time_limit_secs, val) {
             (None, None) => true,
             (Some(a), Some(b)) => (a - b).abs() < 0.05,
             _ => false,
-        };
-        idle_chips = idle_chips.child(
-            Chip::new(
-                SharedString::from(format!("recorder-idle-{idx}")),
-                view.msg(key),
-                ct,
-            )
-            .active(active)
-            .bordered(true)
-            .motion(motion)
-            .on_click(dispatch(sink, RecorderMessage::SetIdleTimeLimit(val))),
-        );
-    }
+        })
+        .unwrap_or(0);
+    let idle_items: Vec<SegmentedItem> = idle_presets
+        .iter()
+        .map(|&(_, key)| SegmentedItem::new(view.msg(key)))
+        .collect();
+    let idle_sink = Rc::clone(sink);
+    let idle_chips = SegmentedControl::new("recorder-idle-seg", idle_items, active_idle_idx, ct)
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&(val, _)) = idle_presets.get(idx) {
+                idle_sink(
+                    ACTIONS.message(RecorderMessage::SetIdleTimeLimit(val)),
+                    window,
+                    cx,
+                );
+            }
+        });
 
     div()
         .w_full()

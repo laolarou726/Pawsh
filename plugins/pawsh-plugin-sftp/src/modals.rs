@@ -1076,20 +1076,16 @@ pub fn render_preview_modal(
     match &preview.kind {
         PreviewContentKind::Text { language, .. } => {
             left_meta = left_meta.child(
-                Badge::new(language.clone(), ct)
-                    .tone(Tone::Accent)
-                    .size(ControlSize::Xs),
+                div()
+                    .font_family(platform_mono_font())
+                    .text_size(ui_rem(10.5))
+                    .text_color(theme.text_muted)
+                    .child(language.clone()),
             );
             if dirty {
                 left_meta = left_meta.child(
                     Badge::new(view.msg(SftpKey::PreviewDirty), ct)
                         .tone(Tone::Warning)
-                        .size(ControlSize::Xs),
-                );
-            } else {
-                left_meta = left_meta.child(
-                    Badge::new(view.msg(SftpKey::PreviewClean), ct)
-                        .tone(Tone::Success)
                         .size(ControlSize::Xs),
                 );
             }

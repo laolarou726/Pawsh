@@ -103,7 +103,7 @@ impl PawshPlugin for SearchPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_OPEN, PLUGIN_ID, "Find in Terminal")
-                .with_description("Open or focus the high-performance console search bar")
+                .with_description("Open or focus the search bar")
                 .with_category("Terminal")
                 .with_icon(IconName::Search.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-f", "ctrl-shift-f"))
@@ -130,9 +130,7 @@ impl PawshPlugin for SearchPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_CLOSE, PLUGIN_ID, "Close Console Search")
-                .with_description(
-                    "Close the active console search bar and free cached search pages",
-                )
+                .with_description("Close the search bar")
                 .with_category("Terminal")
                 .with_icon(IconName::Close.asset_path()),
         )?;
@@ -591,12 +589,6 @@ impl UiPlugin for SearchUiPlugin {
             ]),
             SettingsSearchItem::new(TAB_SEARCH, K::SettingsBehaviorSection.key())
                 .with_keywords([K::SettingsWrapAround.key(), K::SettingsAutoJump.key()]),
-            SettingsSearchItem::new(TAB_SEARCH, K::SettingsShortcutsSection.key()).with_keywords([
-                K::SettingsShortcutOpen.key(),
-                K::SettingsShortcutNext.key(),
-                K::SettingsShortcutPrev.key(),
-                K::SettingsShortcutClose.key(),
-            ]),
         ]
     }
 

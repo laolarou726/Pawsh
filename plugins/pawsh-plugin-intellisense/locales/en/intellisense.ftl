@@ -31,7 +31,7 @@ intellisense-settings-show_parameter_hints-label = Show Parameter Hints
 intellisense-settings-show_parameter_hints-desc = Command syntax and flag hints
 intellisense-settings-specs-label = Built-in CLI Commands
 intellisense-settings-fig_specs-label = Fig / withfig JSON Specs
-intellisense-settings-fig_specs-desc = Load custom JSON specs from completions/ (built-in Rust specs always take priority)
+intellisense-settings-fig_specs-desc = Load custom JSON specs from completions/ (built-in specs take priority)
 intellisense-settings-fig_specs-count =
     { $total ->
         [one] { $total } external spec loaded

@@ -18,9 +18,7 @@ use crate::state::{AiMessage, FailedCommandRecord};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
 use pawsh_core::{RedactionCategory, RedactionResult, SessionId};
 use pawsh_plugin_api::PluginActions;
-use pawsh_ui::components::{
-    Badge, ButtonVariant, Chip, ComponentTheme, ControlSize, IconButton, Tone,
-};
+use pawsh_ui::components::{ButtonVariant, Chip, ComponentTheme, ControlSize, IconButton, Tone};
 use pawsh_ui::{HostActionSink, ICON_SM, IconName, MotionPolicy, WorkspaceRenderView, ui_rem};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -633,9 +631,14 @@ pub fn render_context_chips_bar(
                         .child(view.msg(AiKey::ChipsHeading)),
                 )
                 .child(if attached_count > 0 {
-                    Badge::new(view.fmt(AiKey::chip_attached_badge(attached_count)), ct)
-                        .tone(Tone::Accent)
-                        .size(ControlSize::Xs)
+                    div()
+                        .text_size(ui_rem(10.5))
+                        .text_color(if ct.high_contrast {
+                            ct.text
+                        } else {
+                            ct.text_muted
+                        })
+                        .child(view.fmt(AiKey::chip_attached_badge(attached_count)))
                         .into_any_element()
                 } else {
                     div().into_any_element()

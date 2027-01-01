@@ -150,7 +150,7 @@ impl PawshPlugin for SnippetsPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Command Snippets",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Hierarchical parameterized command snippets library with YAML/JSON import-export, choice variables, fuzzy search, cloud sync, and Host-Group execution.",
+            description: "Command snippets with folders, parameters, YAML/JSON import-export, and host-group execution.",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,

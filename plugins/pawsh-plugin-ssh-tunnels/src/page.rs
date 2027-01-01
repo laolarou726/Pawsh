@@ -790,37 +790,24 @@ fn render_tunnel_card(
     };
     let diagram = format_endpoint_diagram(&tunnel.spec, bound_port);
 
-    let (status_label, status_tone, status_fg, pulsing) = match &tv.state {
+    let (status_label, status_fg, pulsing) = match &tv.state {
         TunnelState::Stopped => (
             view.msg(SshTunnelsKey::StatusStopped),
-            Tone::Neutral,
             theme.text_muted,
             false,
         ),
-        TunnelState::Starting => (
-            view.msg(SshTunnelsKey::StatusStarting),
-            Tone::Accent,
-            theme.accent,
-            true,
-        ),
+        TunnelState::Starting => (view.msg(SshTunnelsKey::StatusStarting), theme.accent, true),
         TunnelState::Active { bound_port } => (
             view.fmt(SshTunnelsKey::status_active_port(*bound_port)),
-            Tone::Success,
             theme.success,
             false,
         ),
         TunnelState::Reconnecting => (
             view.msg(SshTunnelsKey::StatusReconnecting),
-            Tone::Warning,
             theme.warning,
             true,
         ),
-        TunnelState::Error { .. } => (
-            view.msg(SshTunnelsKey::StatusError),
-            Tone::Danger,
-            theme.danger,
-            false,
-        ),
+        TunnelState::Error { .. } => (view.msg(SshTunnelsKey::StatusError), theme.danger, false),
     };
 
     let host_label: SharedString = shared
@@ -832,8 +819,8 @@ fn render_tunnel_card(
 
     let is_running = tv.state.is_running();
 
-    // Top row: badges + title + toggle/edit/delete controls
-    let mut title_meta = div()
+    // Top row: mode badge + title + live status dot & colored status text
+    let title_meta = div()
         .flex_1()
         .min_w_0()
         .flex()
@@ -868,31 +855,13 @@ fn render_tunnel_card(
                         .motion(motion),
                 )
                 .child(
-                    Badge::new(status_label, ct)
-                        .tone(status_tone)
-                        .size(ControlSize::Xs),
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(status_fg)
+                        .child(status_label),
                 ),
         );
-
-    if is_running {
-        let mode_badge = if tv.is_standalone {
-            view.msg(SshTunnelsKey::BadgeStandalone)
-        } else {
-            view.msg(SshTunnelsKey::BadgeLiveSession)
-        };
-        title_meta = title_meta.child(
-            Badge::new(mode_badge, ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        );
-    }
-    if tunnel.auto_start {
-        title_meta = title_meta.child(
-            Badge::new(view.msg(SshTunnelsKey::BadgeAutoStart), ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        );
-    }
 
     let toggle_btn = if is_running {
         Button::new(
@@ -1186,14 +1155,13 @@ fn render_editor_drawer(
     // 2. Host profile picker chips
     let profiles = shared.known_profiles();
     let host_picker: AnyElement = if profiles.is_empty() {
-        Banner::new(
-            "ssh-tunnel-draft-no-hosts",
-            view.msg(SshTunnelsKey::FormNoHosts),
-            ct,
-        )
-        .tone(Tone::Neutral)
-        .motion(motion)
-        .into_any_element()
+        div()
+            .id("ssh-tunnel-draft-no-hosts")
+            .w_full()
+            .text_size(ui_rem(11.5))
+            .text_color(theme.text_muted)
+            .child(view.msg(SshTunnelsKey::FormNoHosts))
+            .into_any_element()
     } else {
         let mut chips = div()
             .id("ssh-tunnel-draft-hosts")

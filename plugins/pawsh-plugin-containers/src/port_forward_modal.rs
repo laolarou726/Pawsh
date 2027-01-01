@@ -11,8 +11,8 @@ use crate::ui_plugin::{ACTIONS, ContainersUiMsg};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div};
 use pawsh_core::{CoreKey, I18nSnapshot};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, IconButton, Modal,
-    SectionHeader, StatusDot, Tone,
+    Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, IconButton, Modal, SectionHeader,
+    StatusDot, Tone,
 };
 use pawsh_ui::i18n::I18nUiExt;
 use pawsh_ui::motion::MotionPolicy;
@@ -646,9 +646,14 @@ fn render_kube_tunnel_card(
                             )),
                     )
                     .child(
-                        Badge::new(view.msg(state_key), ct)
-                            .tone(tone)
-                            .size(ControlSize::Xs),
+                        div()
+                            .text_size(ui_rem(11.0))
+                            .text_color(if tone == Tone::Neutral {
+                                view.theme.text_muted
+                            } else {
+                                ct.tone_colors(tone).1
+                            })
+                            .child(view.msg(state_key)),
                     ),
             )
             .child(

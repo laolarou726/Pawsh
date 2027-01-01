@@ -271,7 +271,7 @@ impl PawshPlugin for StatusBarPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Status Bar",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Compact 26px bottom workspace status bar, OSC 9;4 progress indicator, connection technical info, and plugin segment host",
+            description: "Bottom status bar, progress pill, connection info, and segment host",
             author: "Pawsh",
             category: PluginCategory::Chrome,
             capabilities: CAPABILITIES,
@@ -295,7 +295,7 @@ impl PawshPlugin for StatusBarPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_TOGGLE_STATUS_BAR, PLUGIN_ID, "Toggle Status Bar")
-                .with_description("Show or hide the bottom workspace status bar")
+                .with_description("Show or hide the status bar")
                 .with_category("View")
                 .with_icon(IconName::PanelBottom.asset_path()),
         )?;
@@ -304,11 +304,9 @@ impl PawshPlugin for StatusBarPlugin {
             CommandSpec::new(
                 CMD_TOGGLE_CONNECTION_INFO,
                 PLUGIN_ID,
-                "Toggle Connection Technical Info",
+                "Toggle Connection Info",
             )
-            .with_description(
-                "Show or hide negotiated security and encryption details in the status bar",
-            )
+            .with_description("Show or hide connection security details")
             .with_category("View")
             .with_icon(IconName::ShieldCheck.asset_path()),
         )?;

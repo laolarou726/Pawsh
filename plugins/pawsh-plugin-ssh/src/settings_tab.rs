@@ -16,12 +16,11 @@ use crate::state::SshUiMessage;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div,
 };
-use pawsh_plugin_api::{HostAction, SettingsBadgeTone, SettingsSubSectionDescriptor};
+use pawsh_plugin_api::{HostAction, SettingsSubSectionDescriptor};
 use pawsh_ssh::{DiscoveredAgent, ReconnectPolicy, VaultStatus};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, GroupRowPosition, IconButton,
-    SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot,
-    ToggleRow, Tone,
+    SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, ICON_SECTION, ICON_SM, IconName, WorkspaceRenderView, render_icon};
@@ -67,25 +66,13 @@ fn dispatch_msg(
 fn vault_status_badge(
     vault_status: &VaultStatus,
     view: &WorkspaceRenderView<'_>,
-) -> (gpui_kit::SharedString, Tone, SettingsBadgeTone) {
+) -> (gpui_kit::SharedString, Tone) {
     if !vault_status.available {
-        (
-            view.msg(SshKey::SettingsBadgeUnavailable),
-            Tone::Danger,
-            SettingsBadgeTone::Danger,
-        )
+        (view.msg(SshKey::SettingsBadgeUnavailable), Tone::Danger)
     } else if vault_status.user_verification_available {
-        (
-            view.msg(SshKey::SettingsBadgeActive),
-            Tone::Success,
-            SettingsBadgeTone::Success,
-        )
+        (view.msg(SshKey::SettingsBadgeActive), Tone::Success)
     } else {
-        (
-            view.msg(SshKey::SettingsBadgeDpapiOnly),
-            Tone::Warning,
-            SettingsBadgeTone::Warning,
-        )
+        (view.msg(SshKey::SettingsBadgeDpapiOnly), Tone::Warning)
     }
 }
 
@@ -93,25 +80,13 @@ fn sync_status_badge(
     sync_settings: &SshConfigSyncSettings,
     sync_status: &SshConfigSyncStatus,
     view: &WorkspaceRenderView<'_>,
-) -> (gpui_kit::SharedString, Tone, SettingsBadgeTone) {
+) -> (gpui_kit::SharedString, Tone) {
     if !sync_settings.enabled {
-        (
-            view.msg(SshKey::SettingsSyncStatusDisabled),
-            Tone::Neutral,
-            SettingsBadgeTone::Neutral,
-        )
+        (view.msg(SshKey::SettingsSyncStatusDisabled), Tone::Neutral)
     } else if sync_status.last_error.is_some() {
-        (
-            view.msg(SshKey::SettingsSyncStatusError),
-            Tone::Danger,
-            SettingsBadgeTone::Danger,
-        )
+        (view.msg(SshKey::SettingsSyncStatusError), Tone::Danger)
     } else {
-        (
-            view.msg(SshKey::SettingsBadgeActive),
-            Tone::Success,
-            SettingsBadgeTone::Success,
-        )
+        (view.msg(SshKey::SettingsBadgeActive), Tone::Success)
     }
 }
 
@@ -135,39 +110,14 @@ fn connection_summary_label(
 
 /// Builds the macOS-style secondary sub-menu descriptors for `Preferences -> SSH`.
 pub fn build_ssh_sub_sections(
-    vault_status: &VaultStatus,
-    discovered_agents: &[DiscoveredAgent],
-    reconnect: &ReconnectPolicy,
-    latency: SshLatencySettings,
-    sync_settings: &SshConfigSyncSettings,
-    sync_status: &SshConfigSyncStatus,
-    view: &WorkspaceRenderView<'_>,
+    _vault_status: &VaultStatus,
+    _discovered_agents: &[DiscoveredAgent],
+    _reconnect: &ReconnectPolicy,
+    _latency: SshLatencySettings,
+    _sync_settings: &SshConfigSyncSettings,
+    _sync_status: &SshConfigSyncStatus,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let available_agents = discovered_agents.iter().filter(|a| a.available).count();
-    let (vault_label, _, vault_tone) = vault_status_badge(vault_status, view);
-    let cred_badge = format!(
-        "{vault_label} · {}",
-        view.fmt(SshKey::settings_agents_count(available_agents))
-    );
-
-    let (sync_label, _, sync_tone) = sync_status_badge(sync_settings, sync_status, view);
-    let total_sync_hosts = sync_status.synced_saved_count + sync_status.imported_only_count;
-    let sync_badge = if total_sync_hosts > 0 {
-        format!(
-            "{sync_label} · {}",
-            view.fmt(SshKey::settings_hosts_count(total_sync_hosts))
-        )
-    } else {
-        sync_label.to_string()
-    };
-
-    let conn_badge = connection_summary_label(reconnect, latency, view);
-    let conn_tone = if reconnect.enabled || latency.enabled {
-        SettingsBadgeTone::Accent
-    } else {
-        SettingsBadgeTone::Neutral
-    };
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_SSH_CREDENTIALS,
@@ -175,7 +125,6 @@ pub fn build_ssh_sub_sections(
             SshKey::SubCredentialsDesc.key(),
         )
         .with_icon_path(IconName::Key.asset_path())
-        .with_badge(cred_badge, vault_tone)
         .with_keywords([
             SshKey::SettingsSecVault.key(),
             SshKey::SettingsSecPolicy.key(),
@@ -193,7 +142,6 @@ pub fn build_ssh_sub_sections(
             SshKey::SubConfigSyncDesc.key(),
         )
         .with_icon_path(IconName::FolderSync.asset_path())
-        .with_badge(sync_badge, sync_tone)
         .with_keywords([
             SshKey::SettingsSecSync.key(),
             SshKey::SettingsSyncEnableTitle.key(),
@@ -209,7 +157,6 @@ pub fn build_ssh_sub_sections(
             SshKey::SubConnectionDesc.key(),
         )
         .with_icon_path(IconName::Wifi.asset_path())
-        .with_badge(conn_badge, conn_tone)
         .with_keywords([
             SshKey::SettingsSecReconnect.key(),
             SshKey::SettingsSecLatency.key(),
@@ -243,18 +190,23 @@ pub fn render_ssh_overview_header(
     let motion = view.effective_motion();
     let refresh_sink = Rc::clone(sink);
 
-    let (vault_label, vault_tone, _) = vault_status_badge(vault_status, view);
+    let (vault_label, vault_tone) = vault_status_badge(vault_status, view);
     let available_agents = discovered_agents.iter().filter(|a| a.available).count();
-    let (sync_label, sync_tone, _) = sync_status_badge(sync_settings, sync_status, view);
+    let (sync_label, _) = sync_status_badge(sync_settings, sync_status, view);
     let total_sync_hosts = sync_status.synced_saved_count + sync_status.imported_only_count;
-    let sync_pill_text = if total_sync_hosts > 0 {
+    let sync_summary = if total_sync_hosts > 0 {
         format!(
-            "~/.ssh/config: {sync_label} · {}",
+            "~/.ssh/config: {sync_label} ({})",
             view.fmt(SshKey::settings_hosts_count(total_sync_hosts))
         )
     } else {
         format!("~/.ssh/config: {sync_label}")
     };
+    let overview_summary = format!(
+        "{} · {sync_summary} · {}",
+        view.fmt(SshKey::settings_agents_count(available_agents)),
+        connection_summary_label(reconnect, latency, view)
+    );
 
     Card::new(ct)
         .padding(12.0)
@@ -337,36 +289,10 @@ pub fn render_ssh_overview_header(
                 .child(
                     div()
                         .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(ui_rem(6.0))
-                        .child(
-                            Badge::new(
-                                view.fmt(SshKey::settings_agents_count(available_agents)),
-                                ct,
-                            )
-                            .tone(if available_agents > 0 {
-                                Tone::Success
-                            } else {
-                                Tone::Neutral
-                            })
-                            .size(ControlSize::Xs),
-                        )
-                        .child(
-                            Badge::new(sync_pill_text, ct)
-                                .tone(sync_tone)
-                                .size(ControlSize::Xs),
-                        )
-                        .child(
-                            Badge::new(connection_summary_label(reconnect, latency, view), ct)
-                                .tone(if reconnect.enabled || latency.enabled {
-                                    Tone::Accent
-                                } else {
-                                    Tone::Neutral
-                                })
-                                .size(ControlSize::Xs),
-                        ),
+                        .text_size(ui_rem(11.5))
+                        .text_color(theme.text_muted)
+                        .truncate()
+                        .child(overview_summary),
                 ),
         )
         .into_any_element()
@@ -552,7 +478,7 @@ fn render_vault_status_card(
     let ct = &theme.components;
     let motion = view.effective_motion();
     let refresh_sink = Rc::clone(sink);
-    let (badge_text, badge_tone, _) = vault_status_badge(vault_status, view);
+    let (badge_text, badge_tone) = vault_status_badge(vault_status, view);
 
     let mut status_card_body = div().w_full().flex().flex_col().gap(ui_rem(8.0)).child(
         div()
@@ -713,35 +639,25 @@ fn render_agents_card(
                             .flex_1()
                             .min_w(ui_rem(0.0))
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(ui_rem(8.0))
-                            .child(StatusDot::from_tone(st_tone, ct).size(6.5))
+                            .flex_col()
+                            .gap(ui_rem(1.0))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(ui_rem(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(ui_rem(1.0))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_size(ui_rem(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .truncate()
-                                            .child(agent.display_name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .font_family(platform_mono_font())
-                                            .text_size(ui_rem(10.5))
-                                            .text_color(theme.text_muted)
-                                            .truncate()
-                                            .child(agent.endpoint.display_path()),
-                                    ),
+                                    .min_w_0()
+                                    .text_size(ui_rem(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .truncate()
+                                    .child(agent.display_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .font_family(platform_mono_font())
+                                    .text_size(ui_rem(10.5))
+                                    .text_color(theme.text_muted)
+                                    .truncate()
+                                    .child(agent.endpoint.display_path()),
                             ),
                     )
                     .child(Badge::new(st_label, ct).tone(st_tone)),
@@ -830,7 +746,7 @@ fn render_sync_status_card(
         .config_path
         .as_deref()
         .map_or_else(|| "~/.ssh/config".to_string(), |p| p.display().to_string());
-    let (sync_badge_text, sync_badge_tone, _) = sync_status_badge(sync_settings, sync_status, view);
+    let (sync_badge_text, sync_badge_tone) = sync_status_badge(sync_settings, sync_status, view);
     let sync_counts = view.fmt(SshKey::sync_counts(
         sync_status.watched_file_count,
         sync_status.synced_saved_count,
@@ -1164,7 +1080,6 @@ fn render_latency_settings_group(
                 ct,
             )
             .group_position(GroupRowPosition::Middle)
-            .subtitle(view.msg(SshKey::SettingsLatencyTabDesc))
             .indent(true)
             .disabled(!latency.enabled)
             .motion(motion)

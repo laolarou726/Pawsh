@@ -3,7 +3,7 @@
 
 use crate::rules::EnvIsolationState;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
-use pawsh_ui::components::{Icon, StatusDot};
+use pawsh_ui::components::Icon;
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{ICON_SM, IconName, PaneOverlayContext, WorkspaceRenderView, rgb_to_hsla};
@@ -140,8 +140,6 @@ pub fn render_env_pane_overlay(
 
         if style.require_broadcast_confirm {
             badge = badge.child(Icon::new(IconName::ShieldAlert, ICON_SM - 3.0, badge_fg));
-        } else {
-            badge = badge.child(StatusDot::new(badge_fg).size(5.0));
         }
 
         let enter_id = SharedString::from(format!(

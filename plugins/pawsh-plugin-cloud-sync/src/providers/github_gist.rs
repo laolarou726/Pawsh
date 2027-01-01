@@ -295,7 +295,7 @@ impl SyncProvider for GitHubGistProvider {
         let (resp, creating) = if self.gist_id.is_empty() {
             let url = format!("{}/gists", self.api_base);
             let body = json!({
-                "description": "Pawsh Encrypted Settings Vault (Zero-Knowledge AES-256-GCM)",
+                "description": "Pawsh Settings Vault",
                 "public": false,
                 "files": {
                     &self.filename: { "content": content_str }

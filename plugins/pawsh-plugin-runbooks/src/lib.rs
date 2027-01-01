@@ -135,7 +135,7 @@ impl PawshPlugin for RunbooksPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Workflows & Runbooks",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Interactive Markdown runbooks with parameterized guarded step execution and Warp workflow YAML import.",
+            description: "Interactive Markdown runbooks with parameterized step execution and Warp import.",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,

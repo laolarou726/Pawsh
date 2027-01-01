@@ -10,8 +10,8 @@ use crate::state::{NotificationInputField, NotificationsMessage, NotificationsSt
 use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Chip, ControlSize, FormField, GroupRowPosition,
-    SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup,
+    Badge, Banner, Button, ButtonVariant, ControlSize, FormField, GroupRowPosition, SecretInput,
+    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup,
     TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
@@ -361,13 +361,7 @@ pub fn render_remote_push_section(
     };
 
     let section_header = SectionHeader::new(view.msg(NotificationsKey::SettingsSectionPush), ct)
-        .icon(IconName::Send)
-        .trailing_element(
-            Badge::new(view.msg(NotificationsKey::SettingsPushSecurityBadge), ct)
-                .tone(Tone::Success)
-                .icon(IconName::ShieldCheck)
-                .size(ControlSize::Xs),
-        );
+        .icon(IconName::Send);
 
     // 1. Per-event routing switches (4 individually toggleable event classes)
     let routing_card = SettingsGroup::new(ct)
@@ -429,37 +423,36 @@ pub fn render_remote_push_section(
             )),
         );
 
-    // 2. Channel selector chips (ntfy / Webhook / Slack / Telegram)
-    let mut channel_chips = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(ui_rem(m.input_gap));
-    for channel in PushChannelKind::ALL {
-        let enabled = push.is_channel_enabled(channel);
-        let label = channel_label(channel, view);
-        let chip_label = if enabled {
-            SharedString::from(format!("{label} ●"))
-        } else {
-            label
-        };
-        channel_chips = channel_chips.child(
-            Chip::new(
-                SharedString::from(format!("notif-push-chip-{}", channel.slug())),
-                chip_label,
-                ct,
-            )
-            .active(selected == channel)
-            .bordered(true)
+    // 2. Channel selector (ntfy / Webhook / Slack / Telegram)
+    let active_chan_idx = PushChannelKind::ALL
+        .iter()
+        .position(|&c| c == selected)
+        .unwrap_or(0);
+    let chan_items: Vec<SegmentedItem> = PushChannelKind::ALL
+        .iter()
+        .map(|&channel| {
+            let mut item = SegmentedItem::new(channel_label(channel, view));
+            if push.is_channel_enabled(channel) {
+                item = item.icon(IconName::Check);
+            }
+            item
+        })
+        .collect();
+    let chan_sink = Rc::clone(sink);
+    let channel_chips =
+        SegmentedControl::new("notif-push-channel-seg", chan_items, active_chan_idx, ct)
             .size(ControlSize::Sm)
+            .pill_style(SegmentedPillStyle::Elevated)
             .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                NotificationsMessage::SelectPushChannel(channel),
-            )),
-        );
-    }
+            .on_change(move |idx, window, cx| {
+                if let Some(&channel) = PushChannelKind::ALL.get(idx) {
+                    chan_sink(
+                        ACTIONS.message(NotificationsMessage::SelectPushChannel(channel)),
+                        window,
+                        cx,
+                    );
+                }
+            });
 
     // 3. Active channel editor card (`SettingsGroup` keeps ToggleRows flush with FormFields)
     let chan_name = channel_label(selected, view);
@@ -681,7 +674,7 @@ pub fn render_remote_push_section(
     } else {
         view.msg(NotificationsKey::SettingsPushSendTest)
     };
-    let mut test_row = div()
+    let test_row = div()
         .w_full()
         .flex()
         .flex_wrap()
@@ -704,23 +697,6 @@ pub fn render_remote_push_section(
                 NotificationsMessage::SendChannelTest(selected),
             )),
         );
-
-    if let Some(status) = state.push_channel_status.get(&selected) {
-        test_row = test_row.child(
-            Badge::new(status.message.clone(), ct)
-                .tone(if status.is_error {
-                    Tone::Danger
-                } else {
-                    Tone::Success
-                })
-                .icon(if status.is_error {
-                    IconName::AlertCircle
-                } else {
-                    IconName::Check
-                })
-                .size(ControlSize::Xs),
-        );
-    }
 
     chan_card = chan_card.child(form_body.child(test_row));
 

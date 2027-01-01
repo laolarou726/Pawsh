@@ -24,8 +24,8 @@ use pawsh_core::{HighlightSpan, RgbColor, RowHighlighter};
 use pawsh_plugin_api::{PluginActions, SettingsBadgeTone, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, Elevation, EmptyState,
-    GroupRowPosition, IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem,
-    SegmentedPillStyle, SettingsGroup, StatusDot, SwatchPill, Switch, TextEditState, TextInput,
+    GroupRowPosition, Icon, IconButton, NumericStepper, SectionHeader, SegmentedControl,
+    SegmentedItem, SegmentedPillStyle, SettingsGroup, SwatchPill, Switch, TextEditState, TextInput,
     ToggleRow, Tone,
 };
 use pawsh_ui::motion::{
@@ -48,47 +48,34 @@ pub const SUB_RULES: &str = "rules";
 /// Builds macOS-style secondary sub-menu topics for the `Highlighting` tab.
 #[must_use]
 pub fn build_sub_sections(
-    config: &HighlighterConfig,
+    _config: &HighlighterConfig,
     engine: &HighlighterEngine,
     view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
     let compiled = engine.snapshot();
     let error_count = compiled.errors().len();
-    let enabled_count = config.rules.iter().filter(|r| r.enabled).count();
-    let total_count = config.rules.len();
 
-    let (master_badge, master_tone) = if config.enabled {
-        (
-            view.msg(HighlighterKey::StatusOn).to_string(),
-            SettingsBadgeTone::Success,
-        )
-    } else {
-        (
-            view.msg(HighlighterKey::StatusOff).to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    };
-
-    let (rules_badge, rules_tone) = if error_count > 0 {
-        (
+    let mut rules_sub = SettingsSubSectionDescriptor::new(
+        SUB_RULES,
+        HighlighterKey::SubRulesTitle.key(),
+        HighlighterKey::SubRulesDesc.key(),
+    )
+    .with_icon_path(IconName::Highlighter.asset_path())
+    .with_keywords([
+        HighlighterKey::SectionRules.key(),
+        HighlighterKey::ActionAddRule.key(),
+        HighlighterKey::FieldPattern.key(),
+        HighlighterKey::FieldGroupStyles.key(),
+        "regex",
+        "keyword",
+    ]);
+    if error_count > 0 {
+        rules_sub = rules_sub.with_badge(
             view.fmt(HighlighterKey::status_errors_count(error_count))
                 .to_string(),
             SettingsBadgeTone::Danger,
-        )
-    } else {
-        (
-            view.fmt(HighlighterKey::status_rules_active(
-                enabled_count,
-                total_count,
-            ))
-            .to_string(),
-            if config.enabled && enabled_count > 0 {
-                SettingsBadgeTone::Accent
-            } else {
-                SettingsBadgeTone::Neutral
-            },
-        )
-    };
+        );
+    }
 
     vec![
         SettingsSubSectionDescriptor::new(
@@ -97,7 +84,6 @@ pub fn build_sub_sections(
             HighlighterKey::SubPresetsDesc.key(),
         )
         .with_icon_path(IconName::Eye.asset_path())
-        .with_badge(master_badge, master_tone)
         .with_keywords([
             HighlighterKey::MasterTitle.key(),
             HighlighterKey::PresetLogLevels.key(),
@@ -106,21 +92,7 @@ pub fn build_sub_sections(
             HighlighterKey::PresetGitDiff.key(),
             HighlighterKey::SectionPreview.key(),
         ]),
-        SettingsSubSectionDescriptor::new(
-            SUB_RULES,
-            HighlighterKey::SubRulesTitle.key(),
-            HighlighterKey::SubRulesDesc.key(),
-        )
-        .with_icon_path(IconName::Highlighter.asset_path())
-        .with_badge(rules_badge, rules_tone)
-        .with_keywords([
-            HighlighterKey::SectionRules.key(),
-            HighlighterKey::ActionAddRule.key(),
-            HighlighterKey::FieldPattern.key(),
-            HighlighterKey::FieldGroupStyles.key(),
-            "regex",
-            "keyword",
-        ]),
+        rules_sub,
     ]
 }
 
@@ -137,30 +109,34 @@ pub fn render_highlighter_overview_header(
     let enabled_count = config.rules.iter().filter(|r| r.enabled).count();
     let total_count = config.rules.len();
 
-    let mut stats = div()
+    let status_text = view.msg(if config.enabled {
+        HighlighterKey::StatusOn
+    } else {
+        HighlighterKey::StatusOff
+    });
+    let summary_text = format!(
+        "{status_text} · {}",
+        view.fmt(HighlighterKey::status_rules_active(
+            enabled_count,
+            total_count,
+        ))
+    );
+
+    let mut summary_row = div()
         .w_full()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(ui_rem(6.0))
+        .gap(ui_rem(8.0))
         .child(
-            Badge::new(
-                view.fmt(HighlighterKey::status_rules_active(
-                    enabled_count,
-                    total_count,
-                )),
-                ct,
-            )
-            .tone(if config.enabled {
-                Tone::Accent
-            } else {
-                Tone::Neutral
-            })
-            .size(ControlSize::Xs),
+            div()
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text_muted)
+                .child(summary_text),
         );
 
     if error_count > 0 {
-        stats = stats.child(
+        summary_row = summary_row.child(
             Badge::new(
                 view.fmt(HighlighterKey::status_errors_count(error_count)),
                 ct,
@@ -175,59 +151,34 @@ pub fn render_highlighter_overview_header(
     Card::new(ct)
         .elevation(Elevation::Flat)
         .padding(12.0)
-        .gap(8.0)
+        .gap(4.0)
         .motion(motion)
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap(ui_rem(8.0))
+                .child(render_icon(
+                    IconName::Highlighter,
+                    15.0,
+                    if config.enabled {
+                        ct.accent
+                    } else {
+                        ct.text_muted
+                    },
+                ))
                 .child(
                     div()
-                        .flex_1()
                         .min_w(ui_rem(0.0))
-                        .flex()
-                        .items_center()
-                        .gap(ui_rem(8.0))
-                        .child(render_icon(
-                            IconName::Highlighter,
-                            15.0,
-                            if config.enabled {
-                                ct.accent
-                            } else {
-                                ct.text_muted
-                            },
-                        ))
-                        .child(
-                            div()
-                                .min_w(ui_rem(0.0))
-                                .text_size(ui_rem(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ct.text)
-                                .truncate()
-                                .child(view.msg(HighlighterKey::TabTitle)),
-                        ),
-                )
-                .child(
-                    Badge::new(
-                        view.msg(if config.enabled {
-                            HighlighterKey::StatusOn
-                        } else {
-                            HighlighterKey::StatusOff
-                        }),
-                        ct,
-                    )
-                    .tone(if config.enabled {
-                        Tone::Success
-                    } else {
-                        Tone::Neutral
-                    })
-                    .size(ControlSize::Sm),
+                        .text_size(ui_rem(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text)
+                        .truncate()
+                        .child(view.msg(HighlighterKey::TabTitle)),
                 ),
         )
-        .child(stats)
+        .child(summary_row)
         .into_any_element()
 }
 
@@ -381,15 +332,12 @@ fn render_master_section(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .child(
-            Badge::new(active_badge, ct)
-                .tone(if config.enabled {
-                    Tone::Accent
-                } else {
-                    Tone::Neutral
-                })
-                .size(ControlSize::Sm),
+            div()
+                .text_size(ui_rem(11.5))
+                .text_color(ct.text_muted)
+                .child(active_badge),
         );
     if !errors.is_empty() {
         let err_badge = view.fmt(HighlighterKey::status_errors_count(errors.len()));
@@ -684,9 +632,9 @@ fn render_rule_card(
     );
     let delete_cb = dispatch_msg(sink, HighlighterMessage::DeleteRule(rule.id.clone()));
 
-    let (kind_label, kind_tone) = match rule.kind {
-        RuleKind::Keyword => ("KW", Tone::Neutral),
-        RuleKind::Regex => ("RE", Tone::Accent),
+    let (kind_label, kind_color) = match rule.kind {
+        RuleKind::Keyword => ("KW", ct.text_muted),
+        RuleKind::Regex => ("RE", ct.accent),
     };
 
     let sample_badge = div()
@@ -720,47 +668,22 @@ fn render_rule_card(
         }),
     );
 
-    let mut right_meta = div().flex().items_center().flex_shrink_0().gap(px(4.0));
+    let mut right_meta = div().flex().items_center().flex_shrink_0().gap(px(6.0));
+    let mono_font: SharedString = view.terminal_settings.font_family.clone().into();
 
-    if rule.kind == RuleKind::Regex && !rule.group_styles.is_empty() {
-        let mut dots = div()
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .gap(px(2.0))
-            .mr(px(2.0));
-        for gs in rule.group_styles.iter().take(6) {
-            let dot_color = gs
-                .fg
-                .or(gs.bg)
-                .map_or(ct.text_muted, |c| rgb_to_hsla(c, 1.0));
-            dots = dots.child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(dot_color));
-        }
-        right_meta = right_meta.child(dots);
+    if rule.kind == RuleKind::Regex {
+        right_meta = right_meta.child(
+            div()
+                .flex_shrink_0()
+                .font_family(mono_font)
+                .text_size(ui_rem(10.0))
+                .text_color(kind_color)
+                .child(kind_label),
+        );
     }
 
-    right_meta = right_meta
-        .child(
-            Badge::new(kind_label, ct)
-                .tone(kind_tone)
-                .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(format!("P{}", rule.priority), ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        );
-
     if compile_err.is_some() {
-        right_meta = right_meta.child(
-            StatusDot::from_tone(Tone::Danger, ct)
-                .size(7.0)
-                .pulsing(
-                    SharedString::from(format!("hl-rule-err-dot-{id_key}")),
-                    true,
-                )
-                .motion(motion),
-        );
+        right_meta = right_meta.child(Icon::new(IconName::AlertCircle, 12.0, ct.danger));
     }
 
     right_meta = right_meta
@@ -1312,17 +1235,12 @@ fn render_capture_groups_section(
                 .text_color(ct.text_muted)
                 .child(view.msg(HighlighterKey::FieldGroupStyles)),
         );
-    if rule.group_styles.is_empty() {
+    if !rule.group_styles.is_empty() {
         label_row = label_row.child(
-            Badge::new(view.msg(HighlighterKey::GroupEmpty), ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        );
-    } else {
-        label_row = label_row.child(
-            Badge::new(rule.group_styles.len().to_string(), ct)
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
+            div()
+                .text_size(ui_rem(10.5))
+                .text_color(ct.text_muted)
+                .child(rule.group_styles.len().to_string()),
         );
     }
 
@@ -1394,10 +1312,6 @@ fn render_capture_group_row(
 
     let fg = group.fg.map_or(theme.term_fg, |c| rgb_to_hsla(c, 1.0));
     let bg = group.bg.map_or(theme.term_bg, |c| rgb_to_hsla(c, 1.0));
-    let dot_color = group
-        .fg
-        .or(group.bg)
-        .map_or(ct.border_subtle, |c| rgb_to_hsla(c, 1.0));
 
     let toggle_expand_cb = dispatch_msg(
         sink,
@@ -1444,38 +1358,28 @@ fn render_capture_group_row(
         .when(group.underline, Styled::underline)
         .child(display_selector);
 
-    let mut style_flags = div().flex().items_center().flex_shrink_0().gap(px(3.0));
+    let mut style_flags = div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(4.0))
+        .text_size(ui_rem(10.0))
+        .text_color(ct.text_muted);
     if group.bold {
-        style_flags = style_flags.child(
-            Badge::new("B", ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        );
+        style_flags = style_flags.child(div().font_weight(FontWeight::BOLD).child("B"));
     }
     if group.italic {
-        style_flags = style_flags.child(
-            Badge::new("I", ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        );
+        style_flags = style_flags.child(div().italic().child("I"));
     }
     if group.underline {
-        style_flags = style_flags.child(
-            Badge::new("U", ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        );
+        style_flags = style_flags.child(div().underline().child("U"));
     }
 
     let hover_bg = ct.control_hover;
     let radius_xs = ct.radius_xs;
     let mut right_actions = div().flex().items_center().flex_shrink_0().gap(px(3.0));
     if !selector_valid {
-        right_actions = right_actions.child(
-            StatusDot::from_tone(Tone::Danger, ct)
-                .size(6.0)
-                .motion(motion),
-        );
+        right_actions = right_actions.child(Icon::new(IconName::AlertCircle, 12.0, ct.danger));
     }
     right_actions = right_actions
         .child(
@@ -1522,7 +1426,6 @@ fn render_capture_group_row(
             &motion,
             {
                 let row_id = SharedString::from(format!("hl-group-row-{}-{index}", rule.id));
-                let border_subtle = ct.border_subtle;
                 move |hover_t| {
                     div()
                         .id(row_id)
@@ -1538,16 +1441,6 @@ fn render_capture_group_row(
                         .overflow_hidden()
                         .cursor_pointer()
                         .on_click(move |_, window, cx| toggle_expand_cb(window, cx))
-                        .child(
-                            div()
-                                .w(px(9.0))
-                                .h(px(9.0))
-                                .rounded_full()
-                                .flex_shrink_0()
-                                .bg(dot_color)
-                                .border_1()
-                                .border_color(border_subtle),
-                        )
                         .child(selector_pill)
                         .child(style_flags)
                 }

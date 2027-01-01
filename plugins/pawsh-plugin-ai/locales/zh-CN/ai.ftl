@@ -1,6 +1,6 @@
 # Fluent translation catalog `AiKey` (`ai.*`) — Simplified Chinese (`zh-CN`)
 ai-tab-label = AI 助手
-ai-tab-description = 自带密钥模型服务商、系统凭据库、敏感信息脱敏、代理模式与 MCP。
+ai-tab-description = 模型服务商、密钥、脱敏、代理模式与 MCP。
 ai-settings-title = AI 助手
 ai-submenu-provider-title = 模型服务商与凭据
 ai-submenu-provider-desc = 当前服务商、接口地址、模型选择与系统凭据库 API 密钥。
@@ -35,7 +35,7 @@ ai-limits-temperature-desc = 范围 0.0–{ $max }
 ai-limits-temperature-omitted_reasoning = 推理模型（o1/o3/o4）自动忽略此项。
 ai-limits-max_retries-label = 自动重试次数（429 / 5xx）
 ai-limits-max_retries-desc = 限流或服务端错误重试次数（0–6）
-ai-pricing-overview = 每百万输入 / 输出 Token 单价（美元），本地 Ollama 默认 $0.00。
+ai-pricing-overview = 每百万输入 / 输出 Token 单价（美元），Ollama 默认 $0.00。
 ai-pricing-editor-label = 添加或覆盖模型单价
 ai-pricing-placeholder-model = 模型 ID（如 gpt-4o-mini）
 ai-pricing-placeholder-input = 输入 $/1M
@@ -214,8 +214,8 @@ ai-chat-persistence-error_title = 对话历史存储异常
 ai-chat-persistence-vault_locked_title = 加密对话历史已锁定
 ai-chat-persistence-vault_locked_body = 请先解锁云同步保险库，以解密加载并保存你的对话记录。
 ai-chat-action-reload_history = 重新加载
-ai-chat-persistence-decrypt_failed = 解密对话历史失败（保险库密钥不匹配或文件被篡改）：{ $detail }
-ai-chat-persistence-corrupt_file = 对话历史文件损坏或格式不受支持（已保护原文件未覆盖）：{ $detail }
+ai-chat-persistence-decrypt_failed = 无法解密对话历史（密钥不匹配或文件受损）：{ $detail }
+ai-chat-persistence-corrupt_file = 对话历史文件损坏（未覆盖原文件）：{ $detail }
 ai-chat-persistence-io_error = 对话历史存储读写错误：{ $detail }
 
 # Attachable context chips

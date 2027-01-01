@@ -28,9 +28,9 @@ use std::sync::Arc;
 pub fn ai_plugin_manifest() -> PluginManifest {
     PluginManifest {
         id: PluginId::from(PLUGIN_ID),
-        name: "AI Terminal Assistant (BYOK)",
+        name: "AI Terminal Assistant",
         version: env!("CARGO_PKG_VERSION"),
-        description: "Optional BYOK AI assistant (OpenAI, Anthropic, Gemini, OpenAI-Compatible, Ollama) with OS Keychain keys and strict never-auto-execute safety.",
+        description: "Optional AI assistant (OpenAI, Anthropic, Gemini, OpenAI-Compatible, Ollama) with OS Keychain keys and never-auto-execute safety.",
         author: "Pawsh",
         category: PluginCategory::Utility,
         capabilities: CAPABILITIES,
@@ -83,9 +83,7 @@ pub fn register_ai_commands(ctx: &mut PluginActivateContext<'_>) -> PluginResult
             PLUGIN_ID,
             "AI: Explain & Fix Last Failed Command",
         )
-        .with_description(
-            "Diagnose the last failed OSC 133 command block and suggest a preview-only fix command",
-        )
+        .with_description("Diagnose the last failed command and suggest a preview-only fix")
         .with_category("Tools")
         .with_icon(IconName::Bug.asset_path())
         .with_keybinding(KeybindingSpec::new("cmd-alt-shift-i", "ctrl-alt-shift-i"))
@@ -109,9 +107,7 @@ pub fn register_ai_commands(ctx: &mut PluginActivateContext<'_>) -> PluginResult
             PLUGIN_ID,
             "AI: Open AI Assistant Settings",
         )
-        .with_description(
-            "Configure BYOK provider profiles, OS Keychain API keys, and safety controls",
-        )
+        .with_description("Configure model providers, API keys, and safety controls")
         .with_category("Preferences")
         .with_icon(IconName::Settings.asset_path()),
     )?;

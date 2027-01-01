@@ -16,8 +16,8 @@ use gpui_kit::{
 use pawsh_core::{CellFlags, ColorSpec, PackedColor, TerminalRow, TerminalSnapshot};
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Chip, ComponentTheme, ControlSize, EmptyState,
-    IconButton, ListRow, Modal, Slider, TextInput, Tone, VirtualList,
+    Banner, Button, ButtonVariant, Chip, ComponentTheme, ControlSize, EmptyState, IconButton,
+    ListRow, Modal, SegmentedControl, SegmentedItem, Slider, TextInput, Tone, VirtualList,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
@@ -521,17 +521,15 @@ fn render_replay_stage(
                         .child(snap.title.clone()),
                 )
                 .child(
-                    Badge::new(view.fmt(RecorderKey::replay_dims(snap.cols, snap.rows)), ct)
-                        .tone(Tone::Neutral)
-                        .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        view.fmt(RecorderKey::replay_events_count(snap.event_count)),
-                        ct,
-                    )
-                    .tone(Tone::Accent)
-                    .size(ControlSize::Xs),
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.text_muted)
+                        .whitespace_nowrap()
+                        .child(format!(
+                            "{} · {}",
+                            view.fmt(RecorderKey::replay_dims(snap.cols, snap.rows)),
+                            view.fmt(RecorderKey::replay_events_count(snap.event_count)),
+                        )),
                 ),
         )
         .child(
@@ -614,20 +612,27 @@ fn render_replay_stage(
         format_duration_mmss(snap.total_duration)
     );
 
-    let mut speed_row = div().flex().flex_wrap().items_center().gap(px(4.0));
-    for spd in ReplaySpeed::ALL {
-        speed_row = speed_row.child(
-            Chip::new(
-                SharedString::from(format!("recorder-speed-{}", spd.label())),
-                spd.label(),
-                ct,
-            )
-            .active(snap.speed == spd)
-            .bordered(true)
-            .motion(motion)
-            .on_click(dispatch(sink, RecorderMessage::ReplaySetSpeed(spd))),
-        );
-    }
+    let active_speed_idx = ReplaySpeed::ALL
+        .iter()
+        .position(|&s| s == snap.speed)
+        .unwrap_or(0);
+    let speed_items: Vec<SegmentedItem> = ReplaySpeed::ALL
+        .iter()
+        .map(|spd| SegmentedItem::new(spd.label()))
+        .collect();
+    let speed_sink = Rc::clone(sink);
+    let speed_row = SegmentedControl::new("recorder-speed-seg", speed_items, active_speed_idx, ct)
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&spd) = ReplaySpeed::ALL.get(idx) {
+                speed_sink(
+                    ACTIONS.message(RecorderMessage::ReplaySetSpeed(spd)),
+                    window,
+                    cx,
+                );
+            }
+        });
 
     let transport = div()
         .w_full()

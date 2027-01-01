@@ -12,14 +12,12 @@ use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
 };
-use pawsh_plugin_api::{
-    GuardSeverity, PluginActions, SettingsBadgeTone, SettingsSubSectionDescriptor,
-};
+use pawsh_plugin_api::{GuardSeverity, PluginActions, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, GroupRowPosition,
+    Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, GroupRowPosition,
     IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
-    SettingsGroup, Slider, StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow,
-    Tone, labeled_field, labeled_input,
+    SettingsGroup, Slider, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, labeled_field,
+    labeled_input,
 };
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::ui_rem;
@@ -58,27 +56,9 @@ fn active_visual_layers_count(cfg: &EnvIsolationConfig) -> usize {
 
 /// Builds the macOS-style secondary sub-menu descriptors for `Environment Isolation`.
 pub fn build_env_sub_sections(
-    state: &EnvIsolationState,
-    view: &WorkspaceRenderView<'_>,
+    _state: &EnvIsolationState,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let cfg = &state.config;
-    let active_layers = active_visual_layers_count(cfg);
-    let guard_cfg = &cfg.command_guard;
-    let guard_active_rules = guard_cfg.rules.iter().filter(|r| r.enabled).count();
-    let active_env_rules = cfg.rules.iter().filter(|r| r.enabled).count();
-    let total_env_rules = cfg.rules.len();
-
-    let guard_on = cfg.enabled && guard_cfg.enabled;
-    let guard_badge = if guard_on {
-        view.fmt(EnvIsolationKey::status_guard_summary(
-            guard_cfg.protected_envs.len(),
-            guard_active_rules,
-        ))
-        .to_string()
-    } else {
-        view.msg(EnvIsolationKey::SettingsRuleDisabled).to_string()
-    };
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_ENV_VISUAL,
@@ -86,18 +66,6 @@ pub fn build_env_sub_sections(
             EnvIsolationKey::SubVisualDesc.key(),
         )
         .with_icon_path(IconName::Palette.asset_path())
-        .with_badge(
-            view.fmt(EnvIsolationKey::status_layers_count(
-                active_layers,
-                TOTAL_VISUAL_LAYERS,
-            ))
-            .to_string(),
-            if cfg.enabled {
-                SettingsBadgeTone::Accent
-            } else {
-                SettingsBadgeTone::Neutral
-            },
-        )
         .with_keywords([
             EnvIsolationKey::SettingsEnabledTitle.key(),
             EnvIsolationKey::SettingsTitlebarTintTitle.key(),
@@ -118,14 +86,6 @@ pub fn build_env_sub_sections(
             EnvIsolationKey::SubGuardDesc.key(),
         )
         .with_icon_path(IconName::ShieldAlert.asset_path())
-        .with_badge(
-            guard_badge,
-            if guard_on {
-                SettingsBadgeTone::Warning
-            } else {
-                SettingsBadgeTone::Neutral
-            },
-        )
         .with_keywords([
             EnvIsolationKey::SettingsGuardEnabledTitle.key(),
             EnvIsolationKey::SettingsGuardEnvsLabel.key(),
@@ -139,18 +99,6 @@ pub fn build_env_sub_sections(
             EnvIsolationKey::SubRulesDesc.key(),
         )
         .with_icon_path(IconName::Layers.asset_path())
-        .with_badge(
-            view.fmt(EnvIsolationKey::status_rules_count(
-                active_env_rules,
-                total_env_rules,
-            ))
-            .to_string(),
-            if active_env_rules > 0 {
-                SettingsBadgeTone::Accent
-            } else {
-                SettingsBadgeTone::Neutral
-            },
-        )
         .with_keywords([
             EnvIsolationKey::SettingsAddRule.key(),
             EnvIsolationKey::SettingsResetPresets.key(),
@@ -180,31 +128,30 @@ pub fn render_env_overview_header(
     let active_env_rules = cfg.rules.iter().filter(|r| r.enabled).count();
     let total_env_rules = cfg.rules.len();
 
-    let master_tone = if cfg.enabled {
-        Tone::Success
-    } else {
-        Tone::Neutral
-    };
-    let master_label = view.msg(if cfg.enabled {
-        EnvIsolationKey::SettingsRuleEnabled
-    } else {
-        EnvIsolationKey::SettingsRuleDisabled
-    });
-    let guard_label = if guard_on {
-        format!(
-            "{}: {}",
-            view.msg(EnvIsolationKey::SettingsSectionGuard),
-            view.fmt(EnvIsolationKey::status_guard_summary(
+    let summary_text = if cfg.enabled {
+        let layers_str = view.fmt(EnvIsolationKey::status_layers_count(
+            active_layers,
+            TOTAL_VISUAL_LAYERS,
+        ));
+        let rules_str = view.fmt(EnvIsolationKey::status_rules_count(
+            active_env_rules,
+            total_env_rules,
+        ));
+        if guard_on {
+            let guard_str = view.fmt(EnvIsolationKey::status_guard_summary(
                 guard_cfg.protected_envs.len(),
                 guard_active_rules,
-            ))
-        )
+            ));
+            format!("{layers_str} · {guard_str} · {rules_str}")
+        } else {
+            format!(
+                "{layers_str} · {}: {} · {rules_str}",
+                view.msg(EnvIsolationKey::SettingsSectionGuard),
+                view.msg(EnvIsolationKey::SettingsRuleDisabled),
+            )
+        }
     } else {
-        format!(
-            "{}: {}",
-            view.msg(EnvIsolationKey::SettingsSectionGuard),
-            view.msg(EnvIsolationKey::SettingsRuleDisabled),
-        )
+        view.msg(EnvIsolationKey::SettingsRuleDisabled).to_string()
     };
 
     Card::new(ct)
@@ -215,7 +162,7 @@ pub fn render_env_overview_header(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(ui_rem(8.0))
+                .gap(ui_rem(4.0))
                 .child(
                     div()
                         .w_full()
@@ -225,21 +172,13 @@ pub fn render_env_overview_header(
                         .gap(ui_rem(8.0))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(ui_rem(8.0))
                                 .min_w(ui_rem(0.0))
                                 .flex_1()
-                                .child(StatusDot::from_tone(master_tone, ct).size(7.0))
-                                .child(
-                                    div()
-                                        .min_w(ui_rem(0.0))
-                                        .text_size(ui_rem(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .truncate()
-                                        .child(view.msg(EnvIsolationKey::SettingsEnabledTitle)),
-                                ),
+                                .text_size(ui_rem(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(view.msg(EnvIsolationKey::SettingsEnabledTitle)),
                         )
                         .child(
                             Switch::new("env-overview-master-sw", cfg.enabled, ct)
@@ -254,50 +193,10 @@ pub fn render_env_overview_header(
                 .child(
                     div()
                         .w_full()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(ui_rem(6.0))
-                        .child(
-                            Badge::new(master_label, ct)
-                                .tone(master_tone)
-                                .size(ControlSize::Xs),
-                        )
-                        .child(
-                            Badge::new(
-                                view.fmt(EnvIsolationKey::status_layers_count(
-                                    active_layers,
-                                    TOTAL_VISUAL_LAYERS,
-                                )),
-                                ct,
-                            )
-                            .tone(if cfg.enabled {
-                                Tone::Accent
-                            } else {
-                                Tone::Neutral
-                            })
-                            .size(ControlSize::Xs),
-                        )
-                        .child(
-                            Badge::new(guard_label, ct)
-                                .tone(if guard_on {
-                                    Tone::Warning
-                                } else {
-                                    Tone::Neutral
-                                })
-                                .size(ControlSize::Xs),
-                        )
-                        .child(
-                            Badge::new(
-                                view.fmt(EnvIsolationKey::status_rules_count(
-                                    active_env_rules,
-                                    total_env_rules,
-                                )),
-                                ct,
-                            )
-                            .tone(Tone::Neutral)
-                            .size(ControlSize::Xs),
-                        ),
+                        .text_size(ui_rem(11.5))
+                        .text_color(ct.text_muted)
+                        .truncate()
+                        .child(summary_text),
                 ),
         )
         .into_any_element()
@@ -921,31 +820,32 @@ fn render_guard_rule_row(
 ) -> AnyElement {
     let ct = &view.theme.components;
     let motion = view.effective_motion();
-    let (sev_key, sev_tone) = match rule.severity {
-        GuardSeverity::Critical => (EnvIsolationKey::SettingsGuardSeverityCritical, Tone::Danger),
-        GuardSeverity::High => (EnvIsolationKey::SettingsGuardSeverityHigh, Tone::Warning),
-        GuardSeverity::Warning => (EnvIsolationKey::SettingsGuardSeverityWarning, Tone::Neutral),
+    let (sev_key, sev_color) = match rule.severity {
+        GuardSeverity::Critical => (EnvIsolationKey::SettingsGuardSeverityCritical, ct.danger),
+        GuardSeverity::High => (EnvIsolationKey::SettingsGuardSeverityHigh, ct.warning),
+        GuardSeverity::Warning => (EnvIsolationKey::SettingsGuardSeverityWarning, ct.text_muted),
     };
-    let mode_key = if rule.is_regex {
-        EnvIsolationKey::SettingsGuardModeRegex
-    } else {
-        EnvIsolationKey::SettingsGuardModeText
-    };
+    let mono_font: SharedString = view.terminal_settings.font_family.clone().into();
 
-    let mut right = div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(ui_rem(5.0))
+    let mut right = div().flex_shrink_0().flex().items_center().gap(ui_rem(8.0));
+    if rule.is_regex {
+        right = right.child(
+            div()
+                .flex_shrink_0()
+                .font_family(mono_font)
+                .text_size(ui_rem(10.0))
+                .text_color(ct.text_muted)
+                .child(view.msg(EnvIsolationKey::SettingsGuardModeRegex)),
+        );
+    }
+    right = right
         .child(
-            Badge::new(view.msg(mode_key), ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(view.msg(sev_key), ct)
-                .tone(sev_tone)
-                .size(ControlSize::Xs),
+            div()
+                .flex_shrink_0()
+                .text_size(ui_rem(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(sev_color)
+                .child(view.msg(sev_key)),
         )
         .child(
             Switch::new(
@@ -982,6 +882,38 @@ fn render_guard_rule_row(
         );
     }
 
+    let mut text_col = div()
+        .flex_1()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(1.5))
+        .child(
+            div()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if rule.enabled && !parent_disabled {
+                    ct.text
+                } else {
+                    ct.disabled_text()
+                })
+                .whitespace_nowrap()
+                .truncate()
+                .child(rule.pattern.clone()),
+        );
+    if !rule.description.trim().is_empty() {
+        text_col = text_col.child(
+            div()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(10.0))
+                .text_color(ct.text_muted)
+                .whitespace_nowrap()
+                .truncate()
+                .child(rule.description.clone()),
+        );
+    }
+
     div()
         .w_full()
         .px(ui_rem(8.0))
@@ -994,37 +926,7 @@ fn render_guard_rule_row(
         .items_center()
         .justify_between()
         .gap(ui_rem(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(ui_rem(0.0))
-                .flex()
-                .flex_col()
-                .gap(ui_rem(1.5))
-                .child(
-                    div()
-                        .min_w(ui_rem(0.0))
-                        .text_size(ui_rem(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if rule.enabled && !parent_disabled {
-                            ct.text
-                        } else {
-                            ct.disabled_text()
-                        })
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(rule.pattern.clone()),
-                )
-                .child(
-                    div()
-                        .min_w(ui_rem(0.0))
-                        .text_size(ui_rem(10.0))
-                        .text_color(ct.text_muted)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(rule.description.clone()),
-                ),
-        )
+        .child(text_col)
         .child(right)
         .into_any_element()
 }
@@ -1062,7 +964,6 @@ fn render_rule_card(
         .flex_wrap()
         .items_center()
         .gap(ui_rem(6.0))
-        .child(StatusDot::new(accent_hsla).size(9.0))
         .child(
             div()
                 .min_w(ui_rem(48.0))
@@ -1097,28 +998,6 @@ fn render_rule_card(
                 .font_weight(FontWeight::BOLD)
                 .text_color(badge_fg)
                 .child(rule.style.label.clone()),
-        );
-    }
-
-    if rule.style.require_broadcast_confirm {
-        title_cluster = title_cluster.child(
-            Badge::new(view.msg(EnvIsolationKey::SettingsRuleGuardBadge), ct)
-                .tone(Tone::Danger)
-                .icon(IconName::ShieldAlert)
-                .max_width(110.0)
-                .size(ControlSize::Xs),
-        );
-    }
-
-    if let Some(ref tid) = rule.style.terminal_theme_id
-        && !tid.trim().is_empty()
-    {
-        title_cluster = title_cluster.child(
-            Badge::new(tid.clone(), ct)
-                .tone(Tone::Accent)
-                .icon(IconName::Palette)
-                .max_width(110.0)
-                .size(ControlSize::Xs),
         );
     }
 
@@ -1188,11 +1067,27 @@ fn render_rule_card(
         );
     }
 
-    let pattern_summary: SharedString = if rule.host_patterns.is_empty() {
-        view.msg(EnvIsolationKey::SettingsRulePatternsEmpty)
+    let mut meta_parts: Vec<String> = Vec::with_capacity(3);
+    if rule.host_patterns.is_empty() {
+        meta_parts.push(
+            view.msg(EnvIsolationKey::SettingsRulePatternsEmpty)
+                .to_string(),
+        );
     } else {
-        SharedString::from(rule.host_patterns.join(", "))
-    };
+        meta_parts.push(rule.host_patterns.join(", "));
+    }
+    if rule.style.require_broadcast_confirm {
+        meta_parts.push(
+            view.msg(EnvIsolationKey::SettingsRuleGuardBadge)
+                .to_string(),
+        );
+    }
+    if let Some(ref tid) = rule.style.terminal_theme_id
+        && !tid.trim().is_empty()
+    {
+        meta_parts.push(tid.clone());
+    }
+    let pattern_summary: SharedString = SharedString::from(meta_parts.join(" · "));
 
     let mut inner = div()
         .w_full()

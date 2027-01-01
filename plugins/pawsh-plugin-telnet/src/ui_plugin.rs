@@ -19,8 +19,8 @@ use crate::{
     PLUGIN_ID, TAB_TELNET,
 };
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
-    SharedString, Styled, Window, div, px,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    ParentElement, SharedString, Styled, Window, div, px,
 };
 use parking_lot::RwLock;
 use pawsh_core::{CoreKey, PluginId, SessionId};
@@ -1329,17 +1329,6 @@ impl UiPlugin for TelnetUiPlugin {
             .items_center()
             .gap(px(6.0))
             .child(
-                Badge::new(
-                    view.msg(if mode == TransportMode::Telnet {
-                        TelnetKey::BarModeTelnet
-                    } else {
-                        TelnetKey::BarModeRawTcp
-                    }),
-                    ct,
-                )
-                .tone(Tone::Accent),
-            )
-            .child(
                 Chip::new("telnet-bar-echo", echo_label, ct)
                     .active(local_echo == LocalEchoMode::On)
                     .size(ControlSize::Xs)
@@ -1564,57 +1553,37 @@ impl UiPlugin for TelnetUiPlugin {
             return Vec::new();
         };
 
-        let ct = &view.theme.components;
-        let mut segments = Vec::new();
-        segments.push(
-            Badge::new(
-                format!(
-                    "{} · {}",
-                    if status.mode == TransportMode::Telnet {
-                        "TELNET"
-                    } else {
-                        "TCP"
-                    },
-                    status.endpoint
-                ),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .into_any_element(),
-        );
-
-        if status.mode == TransportMode::Telnet {
-            if status.negotiated.naws_enabled {
-                segments.push(
-                    Badge::new(view.msg(TelnetKey::StatusNaws), ct)
-                        .tone(Tone::Success)
-                        .into_any_element(),
-                );
-            }
-            if status.negotiated.remote_sga || status.negotiated.local_sga {
-                segments.push(
-                    Badge::new(view.msg(TelnetKey::StatusSga), ct)
-                        .tone(Tone::Neutral)
-                        .into_any_element(),
-                );
-            }
-            if status.negotiated.remote_echo {
-                segments.push(
-                    Badge::new(view.msg(TelnetKey::StatusRemoteEcho), ct)
-                        .tone(Tone::Neutral)
-                        .into_any_element(),
-                );
-            }
-        }
+        let theme = view.theme;
+        let mode_label = if status.mode == TransportMode::Telnet {
+            "Telnet"
+        } else {
+            "Raw TCP"
+        };
+        let mut text = format!("{mode_label} · {}", status.endpoint);
         if status.hex_view {
-            segments.push(
-                Badge::new(view.msg(TelnetKey::StatusHex), ct)
-                    .tone(Tone::Warning)
-                    .into_any_element(),
-            );
+            text.push_str(" · ");
+            text.push_str(&view.msg(TelnetKey::StatusHex));
         }
 
-        segments
+        vec![
+            div()
+                .id("telnet-status-segment")
+                .h(ui_rem(view.chrome_metrics().status_segment_h))
+                .px(ui_rem(7.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if status.hex_view {
+                    theme.warning
+                } else {
+                    theme.text_muted
+                })
+                .child(text)
+                .into_any_element(),
+        ]
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {

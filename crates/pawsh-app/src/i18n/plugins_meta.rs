@@ -222,8 +222,8 @@ define_builtin_plugins_meta! {
     // Appearance (5)
     "pawsh.themes" => "themes" {
         category: PluginDisplayCategory::Appearance,
-        name_en: "Themes & Color Studio",
-        name_zh: "主题与配色工坊",
+        name_en: "Themes & Colors",
+        name_zh: "主题与配色",
         desc_en: "Built-in themes, custom palettes, and color editor",
         desc_zh: "内置主题、自定义配色与调色板编辑",
     },
@@ -273,7 +273,7 @@ define_builtin_plugins_meta! {
     "pawsh.intellisense" => "intellisense" {
         category: PluginDisplayCategory::Productivity,
         name_en: "IntelliSense",
-        name_zh: "智能补全",
+        name_zh: "命令补全",
         desc_en: "Command, flag, history, and path completions",
         desc_zh: "命令、参数、历史与路径补全",
     },
@@ -309,8 +309,8 @@ define_builtin_plugins_meta! {
         category: PluginDisplayCategory::Productivity,
         name_en: "History Side Panel",
         name_zh: "命令历史侧边栏",
-        desc_en: "Dockable local & remote command history side panel with SSH history import",
-        desc_zh: "可左右停靠的本地与远程命令历史侧边栏，支持 SSH 远程历史导入",
+        desc_en: "Local & remote command history with SSH import",
+        desc_zh: "本地与远程命令历史，支持导入 SSH 历史",
     },
     "pawsh.shortcuts_hud" => "shortcuts_hud" {
         category: PluginDisplayCategory::Productivity,
@@ -337,8 +337,8 @@ define_builtin_plugins_meta! {
         category: PluginDisplayCategory::Productivity,
         name_en: "Workflows & Runbooks",
         name_zh: "工作流与操作手册",
-        desc_en: "Interactive Markdown runbooks with guarded step runner and Warp YAML import",
-        desc_zh: "支持受保护分步执行与 Warp 工作流 YAML 导入的 Markdown 操作手册",
+        desc_en: "Markdown runbooks with step runner and YAML import",
+        desc_zh: "支持分步执行与 YAML 导入的 Markdown 操作手册",
     },
     "pawsh.triggers" => "triggers" {
         category: PluginDisplayCategory::Productivity,

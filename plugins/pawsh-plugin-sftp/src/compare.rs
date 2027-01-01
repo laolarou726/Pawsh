@@ -473,51 +473,39 @@ pub fn render_compare_modal(
 
         let up_bytes = format_bytes(report.planned_upload_bytes());
         let dl_bytes = format_bytes(report.planned_download_bytes());
+        let mut summary_parts = vec![
+            view.fmt(SftpKey::compare_summary_uploads(
+                report.planned_upload_count(),
+                &up_bytes,
+            ))
+            .to_string(),
+            view.fmt(SftpKey::compare_summary_downloads(
+                report.planned_download_count(),
+                &dl_bytes,
+            ))
+            .to_string(),
+        ];
+        if report.conflict_count() > 0 {
+            summary_parts.push(
+                view.fmt(SftpKey::compare_summary_conflicts(report.conflict_count()))
+                    .to_string(),
+            );
+        }
+        summary_parts.push(
+            view.fmt(SftpKey::compare_summary_skipped(report.skip_count()))
+                .to_string(),
+        );
         let mut summary_badges = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(ui_rem(6.0))
             .child(
-                Badge::new(
-                    view.fmt(SftpKey::compare_summary_uploads(
-                        report.planned_upload_count(),
-                        &up_bytes,
-                    )),
-                    ct,
-                )
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
-            )
-            .child(
-                Badge::new(
-                    view.fmt(SftpKey::compare_summary_downloads(
-                        report.planned_download_count(),
-                        &dl_bytes,
-                    )),
-                    ct,
-                )
-                .tone(Tone::Success)
-                .size(ControlSize::Xs),
+                div()
+                    .text_size(ui_rem(11.0))
+                    .text_color(theme.text_muted)
+                    .child(summary_parts.join(" · ")),
             );
-        if report.conflict_count() > 0 {
-            summary_badges = summary_badges.child(
-                Badge::new(
-                    view.fmt(SftpKey::compare_summary_conflicts(report.conflict_count())),
-                    ct,
-                )
-                .tone(Tone::Danger)
-                .size(ControlSize::Xs),
-            );
-        }
-        summary_badges = summary_badges.child(
-            Badge::new(
-                view.fmt(SftpKey::compare_summary_skipped(report.skip_count())),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs),
-        );
         if report.truncated {
             summary_badges = summary_badges.child(
                 Badge::new(view.msg(SftpKey::RsearchTruncated), ct)
@@ -710,14 +698,14 @@ fn render_compare_row(
     let ct = &theme.components;
     let rel = entry.relative_path.clone();
 
-    let (status_key, status_tone) = match entry.status {
-        CompareStatus::OnlyLocal => (SftpKey::CompareStatusOnlyLocal, Tone::Accent),
-        CompareStatus::OnlyRemote => (SftpKey::CompareStatusOnlyRemote, Tone::Success),
-        CompareStatus::LocalNewer => (SftpKey::CompareStatusLocalNewer, Tone::Accent),
-        CompareStatus::RemoteNewer => (SftpKey::CompareStatusRemoteNewer, Tone::Success),
-        CompareStatus::DifferentContent => (SftpKey::CompareStatusDifferent, Tone::Warning),
-        CompareStatus::Identical => (SftpKey::CompareStatusIdentical, Tone::Neutral),
-        CompareStatus::Conflict => (SftpKey::CompareStatusConflict, Tone::Danger),
+    let status_key = match entry.status {
+        CompareStatus::OnlyLocal => SftpKey::CompareStatusOnlyLocal,
+        CompareStatus::OnlyRemote => SftpKey::CompareStatusOnlyRemote,
+        CompareStatus::LocalNewer => SftpKey::CompareStatusLocalNewer,
+        CompareStatus::RemoteNewer => SftpKey::CompareStatusRemoteNewer,
+        CompareStatus::DifferentContent => SftpKey::CompareStatusDifferent,
+        CompareStatus::Identical => SftpKey::CompareStatusIdentical,
+        CompareStatus::Conflict => SftpKey::CompareStatusConflict,
     };
 
     let (action_key, action_tone) = match entry.planned_action {
@@ -751,9 +739,11 @@ fn render_compare_row(
                 .child(SharedString::from(size_summary)),
         )
         .child(
-            Badge::new(i18n.msg_shared(status_key), ct)
-                .tone(status_tone)
-                .size(ControlSize::Xs),
+            div()
+                .text_size(ui_rem(10.5))
+                .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .child(i18n.msg_shared(status_key)),
         );
 
     if entry.planned_action == PlannedSyncAction::Conflict {

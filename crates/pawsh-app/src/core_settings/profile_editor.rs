@@ -11,7 +11,7 @@ use gpui_kit::{
     SharedString, Styled, Window, div, px,
 };
 use pawsh_components::{
-    Badge, Button, ButtonVariant, ControlSize, Divider, Modal, TextEditOutcome, Tone, ui_rem,
+    Button, ButtonVariant, ControlSize, Divider, Modal, TextEditOutcome, ui_rem,
 };
 use pawsh_config::TerminalSettings;
 use pawsh_core::{AppearanceOverrides, I18nSnapshot};
@@ -227,11 +227,6 @@ pub fn render_local_profile_editor_modal(
                                 .child(shell_subtitle.to_string()),
                         ),
                 ),
-        )
-        .child(
-            Badge::new(editor.profile_kind.label(), ct)
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
         );
 
     let body = div()

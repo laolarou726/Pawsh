@@ -204,7 +204,7 @@ impl PawshPlugin for CommandPalettePlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Command Palette",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Raycast-style Command Palette & Quick Connect omni-search modal",
+            description: "Command palette and quick-connect search modal",
             author: "Pawsh",
             category: PluginCategory::Navigation,
             capabilities: CAPABILITIES,
@@ -230,7 +230,7 @@ impl PawshPlugin for CommandPalettePlugin {
             PLUGIN_ID,
             "Command Palette & Quick Connect",
         )
-        .with_description("Search active commands and quick-connect targets")
+        .with_description("Search commands and quick-connect targets")
         .with_category("Navigation")
         .with_icon(IconName::Command.asset_path())
         .with_keybinding(KeybindingSpec::new("cmd-k", "ctrl-shift-k"))

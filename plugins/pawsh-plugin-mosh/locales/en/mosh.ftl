@@ -61,12 +61,12 @@ mosh-modal-footer_hint = Tab next field · ↵ Connect
 # Status bar
 mosh-status-badge_rtt = Mosh · { $state } · { $rtt }ms
 mosh-status-badge_no_rtt = Mosh · { $state }
-mosh-status-pending = { $count } pred
+mosh-status-pending = { $count } pending
 
 # Settings tab
 mosh-settings-tab_label = Mosh
-mosh-settings-sec_environment = ENVIRONMENT
-mosh-settings-sec_defaults = DEFAULTS
+mosh-settings-sec_environment = Environment
+mosh-settings-sec_defaults = Defaults
 mosh-settings-badge_native = Native Ready
 mosh-settings-badge_wsl = WSL Fallback
 mosh-settings-badge_missing = Not Installed

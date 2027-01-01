@@ -380,7 +380,7 @@ pub fn render_transfer_history_list(
                 ),
             };
 
-            let meta_line = if let Some(ref err) = item.error {
+            let mut meta_line = if let Some(ref err) = item.error {
                 format!(
                     "{} · {} · {}",
                     format_mtime(Some(item.timestamp_unix_secs)),
@@ -395,6 +395,12 @@ pub fn render_transfer_history_list(
                     format_duration_ms(item.duration_ms),
                 )
             };
+            if item.resumed {
+                let offset_str = format_bytes(item.resumed_from_offset);
+                meta_line.push_str(" · ");
+                meta_line
+                    .push_str(&i18n_clone.fmt_shared(SftpKey::queue_resumed_from(&offset_str)));
+            }
 
             let mut badges = div()
                 .flex()
@@ -406,17 +412,6 @@ pub fn render_transfer_history_list(
                         .tone(status_tone)
                         .size(ControlSize::Xs),
                 );
-            if item.resumed {
-                let offset_str = format_bytes(item.resumed_from_offset);
-                badges = badges.child(
-                    Badge::new(
-                        i18n_clone.fmt_shared(SftpKey::queue_resumed_from(&offset_str)),
-                        ct,
-                    )
-                    .tone(Tone::Accent)
-                    .size(ControlSize::Xs),
-                );
-            }
             if connected {
                 badges = badges.child(
                     IconButton::new(

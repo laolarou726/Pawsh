@@ -1531,10 +1531,7 @@ fn latency_show_in_tab_title_controls_only_tab_badge_and_preserves_status_and_le
         tab_latency_item.section.as_deref(),
         Some(SshKey::SettingsSecLatency.key())
     );
-    assert_eq!(
-        tab_latency_item.description.as_deref(),
-        Some(SshKey::SettingsLatencyTabDesc.key())
-    );
+    assert_eq!(tab_latency_item.description.as_deref(), None);
     assert!(tab_latency_item.keywords.iter().any(|k| k == "delay"));
     assert!(tab_latency_item.keywords.iter().any(|k| k == "tab title"));
 

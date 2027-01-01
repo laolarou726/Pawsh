@@ -1229,10 +1229,7 @@ mod tests {
             reg.msg(SftpKey::SettingsParallelTitle),
             "Max Parallel Transfers"
         );
-        assert_eq!(
-            reg.msg(SftpKey::CompareTitle),
-            "Folder Compare & Sync (Dry-Run Preview)"
-        );
+        assert_eq!(reg.msg(SftpKey::CompareTitle), "Folder Compare & Sync");
         assert_eq!(reg.msg(SftpKey::CompareDirUpload), "1-Way Upload →");
         assert_eq!(reg.msg(SftpKey::CompareDirDownload), "← 1-Way Download");
         assert_eq!(reg.msg(SftpKey::CompareDirTwoWay), "2-Way Sync");
@@ -1255,7 +1252,7 @@ mod tests {
 
         reg.set_locale(Locale::ZhCn);
         assert_eq!(reg.msg(SftpKey::SettingsParallelTitle), "最大并行传输数");
-        assert_eq!(reg.msg(SftpKey::CompareTitle), "目录对比与同步（预览确认）");
+        assert_eq!(reg.msg(SftpKey::CompareTitle), "目录对比与同步");
         assert_eq!(reg.msg(SftpKey::CompareDirUpload), "单向本地 → 远程");
         assert_eq!(reg.msg(SftpKey::CompareDirDownload), "← 单向远程 → 本地");
         assert_eq!(reg.msg(SftpKey::CompareDirTwoWay), "双向同步");
@@ -2158,10 +2155,6 @@ mod tests {
             reg.msg(NotificationsKey::SettingsSectionPush),
             "REMOTE PUSH CHANNELS"
         );
-        assert_eq!(
-            reg.msg(NotificationsKey::SettingsPushSecurityBadge),
-            "OS Keychain Only · Secret Redaction"
-        );
         assert_eq!(reg.msg(NotificationsKey::SettingsPushChannelNtfy), "ntfy");
         assert_eq!(
             reg.msg(NotificationsKey::SettingsPushChannelWebhook),
@@ -2194,10 +2187,6 @@ mod tests {
         assert_eq!(
             reg.msg(NotificationsKey::SettingsSectionPush),
             "远程推送渠道"
-        );
-        assert_eq!(
-            reg.msg(NotificationsKey::SettingsPushSecurityBadge),
-            "仅存系统钥匙串 · 自动脱敏"
         );
         assert_eq!(
             reg.msg(NotificationsKey::SettingsPushSendTest),
@@ -2319,7 +2308,7 @@ mod tests {
         );
         assert_eq!(
             reg.msg(IntellisenseCmdKey::ReloadSpecsTitle),
-            "重载智能补全外部规范"
+            "重载命令补全外部规范"
         );
 
         // Verify Preferences modal focus-trap lifecycle in both locales when viewing IntelliSense tab.

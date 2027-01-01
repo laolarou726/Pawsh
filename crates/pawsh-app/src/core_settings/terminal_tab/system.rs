@@ -305,7 +305,7 @@ pub(super) fn render_logging_section(
     }
 
     let dir_display = log_dir.display().to_string();
-    let mut dir_row = SettingRow::new(
+    let dir_row = SettingRow::new(
         "log-dir-row",
         i18n.msg_shared(AppSettingsKey::LoggingDirLabel),
         comp,
@@ -314,9 +314,6 @@ pub(super) fn render_logging_section(
     .stacked(true)
     .control(dir_control)
     .motion(*motion);
-    if is_custom_dir {
-        dir_row = dir_row.badge(i18n.msg_shared(CoreKey::CommonCustom));
-    }
 
     let group = SettingsGroup::new(comp)
         .motion(*motion)
@@ -385,7 +382,7 @@ pub(super) fn render_setup_wizard_section(
     let mut group = SettingsGroup::new(comp).motion(*motion).child(
         SettingRow::new(
             "open-setup-wizard-row",
-            i18n.msg_shared(AppSettingsKey::OobeRunBtn),
+            i18n.msg_shared(AppSettingsKey::OobeRowTitle),
             comp,
         )
         .subtitle(i18n.msg_shared(AppSettingsKey::OobeDesc))

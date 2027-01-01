@@ -267,9 +267,10 @@ pub fn render_history_panel(
                         .child(view.msg(HistoryPanelKey::PanelTitle)),
                 )
                 .child(
-                    Badge::new(results.len().to_string(), ct)
-                        .tone(Tone::Neutral)
-                        .size(ControlSize::Xs),
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.text_muted)
+                        .child(results.len().to_string()),
                 ),
         )
         .child(header_actions);
@@ -571,11 +572,16 @@ fn render_active_session_strip(
             .unwrap_or("remote");
         let label = format!("{} · {host}", view.msg(HistoryPanelKey::SessionRemoteBadge));
         row = row.child(
-            Badge::new(label, ct)
-                .tone(Tone::Accent)
-                .icon(IconName::Server)
-                .max_width(160.0)
-                .size(ControlSize::Xs),
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(ui_rem(4.0))
+                .text_size(ui_rem(10.5))
+                .text_color(ct.accent)
+                .child(render_icon(IconName::Server, 11.0, ct.accent))
+                .child(label),
         );
     } else {
         let label = if let Some(ref shell) = active_ctx.shell_name {
@@ -584,11 +590,16 @@ fn render_active_session_strip(
             view.msg(HistoryPanelKey::SessionLocalBadge).to_string()
         };
         row = row.child(
-            Badge::new(label, ct)
-                .tone(Tone::Neutral)
-                .icon(IconName::Terminal)
-                .max_width(140.0)
-                .size(ControlSize::Xs),
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(ui_rem(4.0))
+                .text_size(ui_rem(10.5))
+                .text_color(ct.text_muted)
+                .child(render_icon(IconName::Terminal, 11.0, ct.text_muted))
+                .child(label),
         );
     }
 
@@ -791,7 +802,21 @@ fn render_history_row(
         .child(div().flex_1().min_w(px(0.0)).child(cmd_el))
         .child(actions);
 
-    // Bottom metadata strip: Local/Remote badge, exit status pill, duration, CWD, relative time
+    // Bottom metadata strip: quiet ·-separated metadata + Danger exit badge ONLY when code != 0
+    let mut meta_parts: Vec<String> = Vec::new();
+    if is_local_history_record(rec) {
+        if rec.shell.trim().is_empty() {
+            meta_parts.push(labels.local_badge.to_string());
+        } else {
+            meta_parts.push(format!("{} · {}", labels.local_badge, rec.shell.trim()));
+        }
+    } else {
+        meta_parts.push(format!("{} · {}", labels.remote_badge, rec.host.trim()));
+    }
+    if let Some(dur) = rec.duration_ms {
+        meta_parts.push(format_duration_ms(dur));
+    }
+
     let mut meta_row = div()
         .w_full()
         .min_w(px(0.0))
@@ -799,46 +824,22 @@ fn render_history_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(ui_rem(4.0));
-
-    if is_local_history_record(rec) {
-        let local_label: SharedString = if rec.shell.trim().is_empty() {
-            labels.local_badge.clone()
-        } else {
-            SharedString::from(format!("{} · {}", labels.local_badge, rec.shell.trim()))
-        };
-        meta_row = meta_row.child(
-            Badge::new(local_label, ct)
-                .tone(Tone::Neutral)
-                .icon(IconName::Terminal)
-                .max_width(120.0)
-                .size(ControlSize::Xs),
+        .gap(ui_rem(6.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(ui_rem(10.0))
+                .text_color(ct.text_muted)
+                .whitespace_nowrap()
+                .child(meta_parts.join(" · ")),
         );
-    } else {
-        let remote_label = format!("{} · {}", labels.remote_badge, rec.host.trim());
-        meta_row = meta_row.child(
-            Badge::new(remote_label, ct)
-                .tone(Tone::Accent)
-                .icon(IconName::Server)
-                .max_width(150.0)
-                .size(ControlSize::Xs),
-        );
-    }
 
-    if let Some(code) = rec.exit_code {
-        let (code_label, tone) = if code == 0 {
-            ("0".to_string(), Tone::Success)
-        } else {
-            (code.to_string(), Tone::Danger)
-        };
-        meta_row = meta_row.child(Badge::new(code_label, ct).tone(tone).size(ControlSize::Xs));
-    }
-
-    if let Some(dur) = rec.duration_ms {
+    if let Some(code) = rec.exit_code
+        && code != 0
+    {
         meta_row = meta_row.child(
-            Badge::new(format_duration_ms(dur), ct)
-                .tone(Tone::Neutral)
-                .monospace(true)
+            Badge::new(code.to_string(), ct)
+                .tone(Tone::Danger)
                 .size(ControlSize::Xs),
         );
     }

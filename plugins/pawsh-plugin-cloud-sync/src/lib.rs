@@ -190,7 +190,7 @@ impl PawshPlugin for CloudSyncPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Encrypted Cloud Sync",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Zero-knowledge client-side encrypted settings, credential vault, conflict merge, revision history, and team vault sync (Argon2id + HKDF-SHA256 + AEAD).",
+            description: "Encrypted settings, credential vault, conflict merge, revision history, and team vault sync.",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,
@@ -255,7 +255,7 @@ impl PawshPlugin for CloudSyncPlugin {
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Cloud Sync Settings")
                 .with_description(
-                    "Configure zero-knowledge encrypted settings sync, credential vault, revision history, and team vaults",
+                    "Configure encrypted settings sync, credential vault, history, and team vaults",
                 )
                 .with_category("Tools")
                 .with_icon(IconName::CloudSync.asset_path()),
@@ -266,9 +266,7 @@ impl PawshPlugin for CloudSyncPlugin {
                 PLUGIN_ID,
                 "Cloud Sync: Revision History & Rollback",
             )
-            .with_description(
-                "Inspect bounded encrypted revision snapshots and perform one-click safe rollback",
-            )
+            .with_description("Inspect revision snapshots and roll back safely")
             .with_category("Tools")
             .with_icon(IconName::History.asset_path()),
         )?;

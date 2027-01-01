@@ -297,9 +297,12 @@ pub fn render_import_export_modal(
                                             .child(preview.source_label.clone()),
                                     )
                                     .child(
-                                        Badge::new(preview.format.label(), ct)
-                                            .tone(Tone::Accent)
-                                            .size(ControlSize::Xs),
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family("monospace")
+                                            .text_size(ui_rem(10.5))
+                                            .text_color(theme.text_muted)
+                                            .child(preview.format.label()),
                                     ),
                             )
                             .child(
@@ -635,27 +638,22 @@ pub fn render_host_group_confirm_modal(
                                     .child(member.address.clone()),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .flex_shrink_0()
-                            .child(
+                    .child({
+                        let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+                        if matches!(member.env_label.as_str(), "PROD" | "STAGING") {
+                            right = right.child(
                                 Badge::new(member.env_label.clone(), &comp_copy)
                                     .tone(member.env_tone)
                                     .size(ControlSize::Xs),
-                            )
-                            .child(
-                                Badge::new(sess_label, &comp_copy)
-                                    .tone(if member.has_live_session {
-                                        Tone::Accent
-                                    } else {
-                                        Tone::Neutral
-                                    })
-                                    .size(ControlSize::Xs),
-                            ),
-                    )
+                            );
+                        }
+                        right.child(
+                            div()
+                                .text_size(ui_rem(10.5))
+                                .text_color(muted_fg)
+                                .child(sess_label),
+                        )
+                    })
                     .into_any_element()
             },
         )
@@ -885,61 +883,43 @@ pub fn render_host_group_summary_modal(
     let failed_count = snapshot.failed_count();
     let redacted_total = snapshot.total_redacted_secrets();
 
+    let mut summary_parts = vec![
+        snapshot.group_name.clone(),
+        format!(
+            "{}: {}",
+            view.msg(SnippetsKey::GroupFilterSucceeded),
+            snapshot.succeeded_count()
+        ),
+        format!(
+            "{}: {}",
+            view.msg(SnippetsKey::GroupFilterFailed),
+            failed_count
+        ),
+    ];
+    if is_running {
+        summary_parts.push(format!(
+            "{}: {}",
+            view.msg(SnippetsKey::GroupFilterRunning),
+            snapshot.running_count()
+        ));
+    }
+
     let mut summary_pills = div()
         .w_full()
         .flex()
         .items_center()
+        .justify_between()
         .flex_wrap()
         .gap(px(6.0))
         .child(
-            Badge::new(snapshot.group_name.clone(), ct)
-                .icon(IconName::Server)
-                .tone(Tone::Accent)
-                .size(ControlSize::Sm),
-        )
-        .child(
-            Badge::new(
-                format!(
-                    "{}: {}",
-                    view.msg(SnippetsKey::GroupFilterSucceeded),
-                    snapshot.succeeded_count()
-                ),
-                ct,
-            )
-            .tone(Tone::Success)
-            .size(ControlSize::Sm),
-        )
-        .child(
-            Badge::new(
-                format!(
-                    "{}: {}",
-                    view.msg(SnippetsKey::GroupFilterFailed),
-                    failed_count
-                ),
-                ct,
-            )
-            .tone(if failed_count > 0 {
-                Tone::Danger
-            } else {
-                Tone::Neutral
-            })
-            .size(ControlSize::Sm),
+            div()
+                .flex_1()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.5))
+                .text_color(theme.text_muted)
+                .truncate()
+                .child(summary_parts.join(" · ")),
         );
-
-    if is_running {
-        summary_pills = summary_pills.child(
-            Badge::new(
-                format!(
-                    "{}: {}",
-                    view.msg(SnippetsKey::GroupFilterRunning),
-                    snapshot.running_count()
-                ),
-                ct,
-            )
-            .tone(Tone::Warning)
-            .size(ControlSize::Sm),
-        );
-    }
 
     if redacted_total > 0 {
         summary_pills = summary_pills.child(
@@ -1278,34 +1258,26 @@ fn render_host_result_card(
         HostExecStatus::TimedOut | HostExecStatus::Cancelled => Tone::Warning,
     };
 
-    let exit_badge = exit_badge_data.map(|(label, code)| {
-        Badge::new(label, ct)
-            .tone(if code == 0 {
-                Tone::Success
-            } else {
-                Tone::Danger
-            })
-            .size(ControlSize::Xs)
-    });
+    let combined_status = match exit_badge_data {
+        Some((_label, 0)) => status_label,
+        Some((label, _code)) => SharedString::from(format!("{status_label} · {label}")),
+        None => status_label,
+    };
 
     let toggle_click = dispatch(
         sink,
         SnippetsMessage::ToggleGroupHostExpanded(res.profile_id.clone()),
     );
-    let mut header_right = div()
+    let header_right = div()
         .flex()
         .items_center()
         .gap(px(4.0))
         .flex_shrink_0()
         .child(
-            Badge::new(status_label, ct)
+            Badge::new(combined_status, ct)
                 .tone(status_tone)
                 .size(ControlSize::Xs),
-        );
-    if let Some(eb) = exit_badge {
-        header_right = header_right.child(eb);
-    }
-    header_right = header_right
+        )
         .child(
             div()
                 .text_size(ui_rem(10.5))

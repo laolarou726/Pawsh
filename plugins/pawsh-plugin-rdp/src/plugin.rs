@@ -375,7 +375,7 @@ impl PawshPlugin for RdpPlugin {
                 "RDP: Preferences & Trusted Certificates",
             )
             .with_description(
-                "Configure default RDP security, display, codec, experience flags, and TOFU certificates",
+                "Configure default RDP security, display, codec, and trusted certificates",
             )
             .with_category("RDP")
             .with_icon(IconName::Sliders.asset_path()),

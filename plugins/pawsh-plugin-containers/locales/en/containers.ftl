@@ -66,9 +66,9 @@ containers-tooltip-exec_split = Open shell in split pane
 
 # Settings tab
 containers-settings-tab_label = Containers
-containers-settings-sec_runtimes = DETECTED RUNTIMES
-containers-settings-sec_exec = INTERACTIVE EXEC & LOGS
-containers-settings-sec_discovery = DISCOVERY & FILTERING
+containers-settings-sec_runtimes = Detected Runtimes
+containers-settings-sec_exec = Interactive Exec & Logs
+containers-settings-sec_discovery = Discovery & Filtering
 containers-settings-badge_available = Detected
 containers-settings-badge_missing = Not Found
 containers-settings-badge_error = Offline
@@ -165,9 +165,9 @@ containers-stats_modal-polling_stopped_hint = Polling stops automatically when t
 containers-ports_modal-title = Ports · { $name }
 containers-port_forward-title = Port Forward · { $name }
 containers-ports_modal-empty = No published host ports on this container.
-containers-ports_modal-published_header = PUBLISHED PORTS
-containers-port_forward-active_header = ACTIVE PORT FORWARDS
-containers-port_forward-new_header = NEW KUBECTL PORT-FORWARD
+containers-ports_modal-published_header = Published Ports
+containers-port_forward-active_header = Active Port Forwards
+containers-port_forward-new_header = New Port Forward
 containers-port_forward-local_port = Local Port
 containers-port_forward-remote_port = Pod Port
 containers-port_forward-local_placeholder = 8080 (0 = auto)
@@ -177,7 +177,7 @@ containers-port_forward-state_active = Forwarding
 containers-port_forward-state_failed = Failed
 containers-port_forward-state_stopped = Stopped
 containers-port_forward-no_active = No active port-forward tunnels for this pod.
-containers-port_forward-remote_unsupported = Managed kubectl port-forward binds local loopback ports and is only available for Local kubeconfig sessions.
+containers-port_forward-remote_unsupported = Managed kubectl port-forward is available for local kubeconfig sessions only.
 containers-port_forward-invalid_remote_port = Enter a valid pod port (1–65535).
 containers-port_forward-invalid_local_port = Enter a valid local port (0–65535).
 containers-port_forward-startup_timeout = Port-forward timed out after { $secs }s waiting to become ready

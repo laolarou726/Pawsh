@@ -15,7 +15,7 @@ use gpui_kit::{
 use pawsh_core::LOCAL_TRANSPORT_ID;
 use pawsh_plugin_api::{
     CORE_CMD_SAVE_LAUNCH_CONFIG, CommandId, HostAction, LaunchConfigService, LaunchConfigSource,
-    LaunchConfigSummary, PluginActions, SettingsBadgeTone, SettingsSubSectionDescriptor,
+    LaunchConfigSummary, PluginActions, SettingsSubSectionDescriptor,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
@@ -60,33 +60,9 @@ fn platform_badge(backend: PlatformMenuBackend) -> (QuickLaunchKey, Tone) {
 /// Builds macOS-style secondary sub-menu topics for the `Quick Launch` tab.
 #[must_use]
 pub fn build_sub_sections(
-    state: &QuickLaunchState,
-    view: &WorkspaceRenderView<'_>,
+    _state: &QuickLaunchState,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let sources_count = tracked_sources_count(state);
-    let (behavior_badge, behavior_tone) = if state.config.enabled {
-        (
-            format!("{sources_count}/3"),
-            if sources_count > 0 {
-                SettingsBadgeTone::Success
-            } else {
-                SettingsBadgeTone::Neutral
-            },
-        )
-    } else {
-        (
-            view.msg(QuickLaunchKey::SettingsOverviewOff).to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    };
-
-    let configs_count = view
-        .services
-        .get::<Arc<dyn LaunchConfigService>>()
-        .map_or(0, |svc| svc.list_configs().len());
-    let history_count = state.history.entries.len();
-    let lists_badge = format!("{configs_count} · {history_count}");
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_BEHAVIOR,
@@ -94,7 +70,6 @@ pub fn build_sub_sections(
             QuickLaunchKey::SettingsSubBehaviorDesc.key(),
         )
         .with_icon_path(IconName::Sliders.asset_path())
-        .with_badge(behavior_badge, behavior_tone)
         .with_keywords([
             QuickLaunchKey::SettingsEnabledTitle.key(),
             QuickLaunchKey::SettingsOpenBehaviorTitle.key(),
@@ -109,7 +84,6 @@ pub fn build_sub_sections(
             QuickLaunchKey::SettingsSubListsDesc.key(),
         )
         .with_icon_path(IconName::Layers.asset_path())
-        .with_badge(lists_badge, SettingsBadgeTone::Neutral)
         .with_keywords([
             QuickLaunchKey::SettingsSectionLaunchConfigs.key(),
             QuickLaunchKey::SettingsSectionHistory.key(),
@@ -129,13 +103,26 @@ pub fn render_overview_header(
     let motion = view.effective_motion();
     let cfg = &state.config;
     let sources_count = tracked_sources_count(state);
-    let (platform_key, platform_tone) = platform_badge(state.backend);
+    let (platform_key, _platform_tone) = platform_badge(state.backend);
     let configs_count = view
         .services
         .get::<Arc<dyn LaunchConfigService>>()
         .map_or(0, |svc| svc.list_configs().len());
     let pinned_count = state.history.entries.iter().filter(|e| e.pinned).count();
     let recent_count = state.history.entries.len().saturating_sub(pinned_count);
+    let overview_summary = format!(
+        "{} · {} · {} · {}",
+        view.msg(platform_key),
+        view.fmt(QuickLaunchKey::settings_overview_sources(
+            sources_count,
+            3usize,
+        )),
+        view.fmt(QuickLaunchKey::settings_overview_configs(configs_count)),
+        view.fmt(QuickLaunchKey::settings_overview_pinned_recent(
+            pinned_count,
+            recent_count,
+        )),
+    );
 
     Card::new(ct)
         .elevation(Elevation::Flat)
@@ -215,46 +202,11 @@ pub fn render_overview_header(
         .child(
             div()
                 .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(
-                    Badge::new(view.msg(platform_key), ct)
-                        .tone(platform_tone)
-                        .max_width(190.0)
-                        .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        view.fmt(QuickLaunchKey::settings_overview_sources(
-                            sources_count,
-                            3usize,
-                        )),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        view.fmt(QuickLaunchKey::settings_overview_configs(configs_count)),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        view.fmt(QuickLaunchKey::settings_overview_pinned_recent(
-                            pinned_count,
-                            recent_count,
-                        )),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-                ),
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .truncate()
+                .child(overview_summary),
         )
         .into_any_element()
 }
@@ -356,7 +308,7 @@ fn render_history_row(
         .flex_col()
         .gap(ui_rem(1.0));
 
-    let mut badge_row = div()
+    let badge_row = div()
         .flex_shrink_0()
         .flex()
         .flex_row()
@@ -367,13 +319,6 @@ fn render_history_row(
                 .tone(badge_tone)
                 .size(ControlSize::Xs),
         );
-    if entry.pinned {
-        badge_row = badge_row.child(
-            Badge::new(view.msg(QuickLaunchKey::SettingsHistoryPinnedBadge), ct)
-                .tone(Tone::Warning)
-                .size(ControlSize::Xs),
-        );
-    }
 
     let title_line = div()
         .w_full()
@@ -547,31 +492,25 @@ fn build_behavior_blocks(
     let cfg = &state.config;
     let child_disabled = !cfg.enabled;
 
-    let (platform_label_key, platform_tone) = platform_badge(state.backend);
-
-    let mut header_badges = div()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(6.0))
-        .child(
-            Badge::new(view.msg(platform_label_key), ct)
-                .tone(platform_tone)
-                .max_width(170.0)
-                .size(ControlSize::Xs),
-        );
-    if state.sync_feedback_ok && state.last_sync_error.is_none() {
-        header_badges = header_badges.child(
-            Badge::new(view.msg(QuickLaunchKey::SettingsSyncedBadge), ct)
-                .tone(Tone::Success)
-                .icon(IconName::Check)
-                .size(ControlSize::Xs),
-        );
-    }
+    let (platform_label_key, _platform_tone) = platform_badge(state.backend);
+    let header_meta = if state.sync_feedback_ok && state.last_sync_error.is_none() {
+        format!(
+            "{} · {}",
+            view.msg(platform_label_key),
+            view.msg(QuickLaunchKey::SettingsSyncedBadge)
+        )
+    } else {
+        view.msg(platform_label_key).to_string()
+    };
 
     let general_header = SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionGeneral), ct)
         .icon(IconName::History)
-        .trailing_element(header_badges);
+        .trailing_element(
+            div()
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .child(header_meta),
+        );
 
     let general_card = SettingsGroup::new(ct).motion(motion).child(
         ToggleRow::new(
@@ -887,46 +826,44 @@ fn build_list_blocks(
                 |svc| svc.launch_command_id_for(cfg_item),
             );
             let open_sink = Rc::clone(sink);
+            let is_repo = matches!(cfg_item.source, LaunchConfigSource::RepoWorkspace);
+            let meta_text = if is_repo {
+                format!(
+                    "{} · {}",
+                    view.fmt(QuickLaunchKey::settings_launch_configs_tabs_meta(
+                        cfg_item.tab_count,
+                        cfg_item.pane_count,
+                    )),
+                    view.msg(QuickLaunchKey::SettingsLaunchConfigsRepoBadge),
+                )
+            } else {
+                view.fmt(QuickLaunchKey::settings_launch_configs_tabs_meta(
+                    cfg_item.tab_count,
+                    cfg_item.pane_count,
+                ))
+                .to_string()
+            };
             let mut badges = div()
                 .flex_shrink_0()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(ui_rem(4.0))
+                .gap(ui_rem(6.0))
                 .child(
+                    div()
+                        .text_size(ui_rem(10.5))
+                        .text_color(ct.text_muted)
+                        .child(meta_text),
+                );
+            if is_repo && !cfg_item.trusted {
+                badges = badges.child(
                     Badge::new(
-                        view.fmt(QuickLaunchKey::settings_launch_configs_tabs_meta(
-                            cfg_item.tab_count,
-                            cfg_item.pane_count,
-                        )),
+                        view.msg(QuickLaunchKey::SettingsLaunchConfigsUntrustedBadge),
                         ct,
                     )
-                    .tone(Tone::Neutral)
+                    .tone(Tone::Warning)
                     .size(ControlSize::Xs),
                 );
-            if matches!(cfg_item.source, LaunchConfigSource::RepoWorkspace) {
-                badges = badges
-                    .child(
-                        Badge::new(view.msg(QuickLaunchKey::SettingsLaunchConfigsRepoBadge), ct)
-                            .tone(Tone::Accent)
-                            .size(ControlSize::Xs),
-                    )
-                    .child(
-                        Badge::new(
-                            view.msg(if cfg_item.trusted {
-                                QuickLaunchKey::SettingsLaunchConfigsTrustedBadge
-                            } else {
-                                QuickLaunchKey::SettingsLaunchConfigsUntrustedBadge
-                            }),
-                            ct,
-                        )
-                        .tone(if cfg_item.trusted {
-                            Tone::Success
-                        } else {
-                            Tone::Warning
-                        })
-                        .size(ControlSize::Xs),
-                    );
             }
             let mut col = div()
                 .flex_1()
@@ -1011,12 +948,10 @@ fn build_list_blocks(
                 .items_center()
                 .gap(ui_rem(6.0))
                 .child(
-                    Badge::new(
-                        view.fmt(QuickLaunchKey::settings_history_count(total_entries)),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
+                    div()
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.text_muted)
+                        .child(view.fmt(QuickLaunchKey::settings_history_count(total_entries))),
                 )
                 .child(
                     Button::new(

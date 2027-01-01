@@ -100,9 +100,10 @@ ssh_tunnels-tooltip-close = 关闭
 
 # Quick DB / Generic Port Forward Templates via SSH Host
 ssh_tunnels-quick-section_title = 通过 SSH 主机快速转发端口
-ssh_tunnels-quick-section_subtitle = 临时 127.0.0.1 本地端口转发
+ssh_tunnels-quick-section_subtitle = 本地 127.0.0.1 端口转发
 ssh_tunnels-quick-via_ssh_host = 通过 SSH 主机
-ssh_tunnels-quick-ssh_disabled = SSH 插件未启用 — 请在 设置 → 插件 中启用 SSH 以使用快速端口转发。
+ssh_tunnels-quick-via_host = 经 { $host }
+ssh_tunnels-quick-ssh_disabled = SSH 插件未启用 — 请在设置 → 插件中启用 SSH 以使用快速转发。
 ssh_tunnels-quick-no_hosts = 未找到已保存的 SSH 主机 — 请先在 SSH 侧边栏中添加。
 ssh_tunnels-quick-template-postgres = PostgreSQL
 ssh_tunnels-quick-template-mysql = MySQL

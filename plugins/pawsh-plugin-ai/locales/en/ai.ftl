@@ -1,6 +1,6 @@
 # Fluent translation catalog `AiKey` (`ai.*`) — English (`en`)
 ai-tab-label = AI Assistant
-ai-tab-description = BYOK model providers, OS Keychain credentials, secret redaction, Agent Mode, and MCP.
+ai-tab-description = Providers, keys, redaction, Agent Mode, and MCP.
 ai-settings-title = AI Assistant
 ai-submenu-provider-title = Provider & Credentials
 ai-submenu-provider-desc = Active model provider, endpoint URL, model picker, and OS Keychain API key.
@@ -227,7 +227,7 @@ ai-chips-git_status = Git
 ai-chips-recent_errors = Errors
 ai-chips-tooltip-refresh = Refresh terminal selection and Git status
 ai-chips-unavailable-selection = No text selected in the active terminal
-ai-chips-unavailable-last_cmd = No finished OSC 133 command block yet
+ai-chips-unavailable-last_cmd = No finished command block yet
 ai-chips-unavailable-cwd = Active working directory unavailable
 ai-chips-unavailable-git = Not a local Git repository or status timed out
 ai-chips-unavailable-errors = No recent errors captured in this session

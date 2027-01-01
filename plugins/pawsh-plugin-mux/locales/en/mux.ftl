@@ -49,8 +49,8 @@ mux-panel-info_clients =
 
 # Settings tab
 mux-settings-tab_label = Multiplexer
-mux-settings-sec_tmux = TMUX -CC CONTROL MODE
-mux-settings-sec_daemon = PAWSH MUX SERVER
+mux-settings-sec_tmux = tmux -CC Control Mode
+mux-settings-sec_daemon = Pawsh Mux Server
 mux-settings-tmux_binary_title = tmux Executable
 mux-settings-sync_layout_title = Sync Split-Pane Layout
 mux-settings-scrollback_title = Scrollback Replay Buffer

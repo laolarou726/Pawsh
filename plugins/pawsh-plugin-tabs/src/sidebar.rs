@@ -565,26 +565,19 @@ fn render_tabs_sidebar_row(row: &TabsSidebarRow, ctx: &TabsSidebarRenderCtx) -> 
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
             if *is_repo {
-                trailing = trailing.child(
-                    Badge::new(
-                        I18nUiExt::msg(
-                            ctx.i18n.as_ref(),
-                            if *trusted {
-                                TabsKey::SidebarLaunchConfigTrusted
-                            } else {
-                                TabsKey::SidebarLaunchConfigUntrusted
-                            },
-                        ),
-                        ct,
-                    )
-                    .tone(if *trusted {
-                        Tone::Success
-                    } else {
-                        Tone::Warning
-                    })
-                    .size(ControlSize::Xs),
-                );
-                if *trusted && let Some(repo_root) = repo_root {
+                if !*trusted {
+                    trailing = trailing.child(
+                        Badge::new(
+                            I18nUiExt::msg(
+                                ctx.i18n.as_ref(),
+                                TabsKey::SidebarLaunchConfigUntrusted,
+                            ),
+                            ct,
+                        )
+                        .tone(Tone::Warning)
+                        .size(ControlSize::Xs),
+                    );
+                } else if let Some(repo_root) = repo_root {
                     let revoke_cmd = CommandId::new(format!(
                         "{CORE_CMD_REVOKE_WORKSPACE_TRUST_PREFIX}{}",
                         repo_root.display()
@@ -803,6 +796,7 @@ fn render_sidebar_group_header(
                     cx.new(|_| TabDragPreview {
                         label: SharedString::from(name),
                         accent: group_color,
+                        dot_color: Some(group_color),
                         bg: preview_bg,
                         fg: preview_fg,
                         border: preview_border,
@@ -940,9 +934,8 @@ fn render_sidebar_tab_node(
     let tab_id = tab.id;
     let tab_num = tab_id.as_u64();
     let grp_name = SharedString::from(format!("tabs-sb-row-{tab_num:x}"));
-    let accent = resolve_color_tag(tab.color_tag.as_deref(), theme)
-        .or(group_color)
-        .unwrap_or(theme.accent);
+    let explicit_dot_color = resolve_color_tag(tab.color_tag.as_deref(), theme).or(group_color);
+    let accent = explicit_dot_color.unwrap_or(theme.accent);
     let tab_colors = resolve_tab_pill_colors(ct);
     let hover_bg = if tab.is_active {
         tab_colors.selected_hover_bg
@@ -1170,6 +1163,7 @@ fn render_sidebar_tab_node(
                     cx.new(|_| TabDragPreview {
                         label: SharedString::from(label),
                         accent,
+                        dot_color: explicit_dot_color,
                         bg: preview_bg,
                         fg: preview_fg,
                         border: preview_border,
@@ -1332,7 +1326,8 @@ fn render_sidebar_tab_node(
             ct.text_muted
         };
         let pane_title = pane.title.clone();
-        let pane_accent = theme.accent;
+        let pane_dot_color = resolve_color_tag(tab.color_tag.as_deref(), theme);
+        let pane_accent = pane_dot_color.unwrap_or(theme.accent);
         let pane_drag_payload = TabDragPayload::Pane {
             source_window_id: ctx.window_id,
             tab_id: pane_tab_id,
@@ -1379,6 +1374,7 @@ fn render_sidebar_tab_node(
                         cx.new(|_| TabDragPreview {
                             label: SharedString::from(payload.display_label().to_string()),
                             accent: pane_accent,
+                            dot_color: pane_dot_color,
                             bg: pane_preview_bg,
                             fg: pane_preview_fg,
                             border: pane_preview_border,

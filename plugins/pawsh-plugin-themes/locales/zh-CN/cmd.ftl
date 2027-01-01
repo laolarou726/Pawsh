@@ -2,7 +2,7 @@
 cmd-pawsh-themes-toggle_switcher-title = 切换主题弹窗
 cmd-pawsh-themes-toggle_switcher-desc = 打开快速主题切换浮窗
 cmd-pawsh-themes-next_theme-title = 切换到下一个主题
-cmd-pawsh-themes-next_theme-desc = 在主题目录中轮换至下一个主题
+cmd-pawsh-themes-next_theme-desc = 切换至下一个主题
 cmd-pawsh-themes-toggle_follow_system-title = 切换跟随系统外观
 cmd-pawsh-themes-toggle_follow_system-desc = 随系统浅色/深色模式自动切换对应主题
 cmd-themes-toggle_system_accent-title = 切换系统强调色

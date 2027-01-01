@@ -199,14 +199,14 @@ pub fn render_save_launch_config_modal(
                     .child(i18n.msg_shared(WorkbenchKey::LaunchSavePreviewLabel)),
             )
             .child(
-                Badge::new(
-                    i18n.fmt_shared(WorkbenchKey::launch_tabs_panes_summary(
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_rem(10.5))
+                    .text_color(muted)
+                    .whitespace_nowrap()
+                    .child(i18n.fmt_shared(WorkbenchKey::launch_tabs_panes_summary(
                         tab_count, pane_count,
-                    )),
-                    ct,
-                )
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
+                    ))),
             ),
     );
 
@@ -515,17 +515,15 @@ pub fn render_workspace_trust_modal(
                         .child(i18n.msg_shared(WorkbenchKey::WorkspaceTrustRepoLabel)),
                 )
                 .child(
-                    Badge::new(
-                        i18n.fmt_shared(WorkbenchKey::workspace_trust_sha_label(&short_sha)),
-                        ct,
-                    )
-                    .tone(if digest_changed {
-                        Tone::Danger
-                    } else {
-                        Tone::Warning
-                    })
-                    .monospace(true)
-                    .size(ControlSize::Xs),
+                    div()
+                        .flex_shrink_0()
+                        .font_family("monospace")
+                        .text_size(ui_rem(10.0))
+                        .text_color(if digest_changed { ct.danger } else { muted })
+                        .whitespace_nowrap()
+                        .child(
+                            i18n.fmt_shared(WorkbenchKey::workspace_trust_sha_label(&short_sha)),
+                        ),
                 ),
         )
         .child(
@@ -567,15 +565,15 @@ pub fn render_workspace_trust_modal(
                         .child(cfg.name.clone()),
                 )
                 .child(
-                    Badge::new(
-                        i18n.fmt_shared(WorkbenchKey::launch_tabs_panes_summary(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(ui_rem(10.5))
+                        .text_color(muted)
+                        .whitespace_nowrap()
+                        .child(i18n.fmt_shared(WorkbenchKey::launch_tabs_panes_summary(
                             cfg.tab_count(),
                             cfg.pane_count(),
-                        )),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
+                        ))),
                 ),
         );
     }
@@ -626,12 +624,12 @@ pub fn render_workspace_trust_modal(
             );
         if any_redacted {
             env_header = env_header.child(
-                Badge::new(
-                    i18n.msg_shared(WorkbenchKey::WorkspaceTrustEnvRedactedNote),
-                    ct,
-                )
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_rem(10.5))
+                    .text_color(muted)
+                    .whitespace_nowrap()
+                    .child(i18n.msg_shared(WorkbenchKey::WorkspaceTrustEnvRedactedNote)),
             );
         }
         body = body.child(
@@ -902,7 +900,7 @@ pub fn render_manage_launch_configs_modal(
                 let mut badges = div()
                     .flex()
                     .items_center()
-                    .gap(ui_rem(4.0))
+                    .gap(ui_rem(6.0))
                     .child(
                         Badge::new(
                             i18n.msg_shared(if is_repo {
@@ -916,15 +914,15 @@ pub fn render_manage_launch_configs_modal(
                         .size(ControlSize::Xs),
                     )
                     .child(
-                        Badge::new(
-                            i18n.fmt_shared(WorkbenchKey::launch_tabs_panes_summary(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(ui_rem(10.5))
+                            .text_color(muted)
+                            .whitespace_nowrap()
+                            .child(i18n.fmt_shared(WorkbenchKey::launch_tabs_panes_summary(
                                 cfg.tab_count,
                                 cfg.pane_count,
-                            )),
-                            ct,
-                        )
-                        .tone(Tone::Neutral)
-                        .size(ControlSize::Xs),
+                            ))),
                     );
                 if is_repo {
                     badges = badges.child(
@@ -1299,33 +1297,34 @@ pub fn render_popover_launch_configs_section(
                             .child(cfg.name.clone()),
                     ),
             )
-            .child(
+            .child(if is_repo {
                 Badge::new(
-                    if is_repo {
-                        if cfg.trusted {
-                            view.msg(WorkbenchKey::LaunchBadgeTrusted)
-                        } else {
-                            view.msg(WorkbenchKey::LaunchBadgeUntrusted)
-                        }
+                    if cfg.trusted {
+                        view.msg(WorkbenchKey::LaunchBadgeTrusted)
                     } else {
-                        view.fmt(WorkbenchKey::launch_tabs_panes_summary(
-                            cfg.tab_count,
-                            cfg.pane_count,
-                        ))
+                        view.msg(WorkbenchKey::LaunchBadgeUntrusted)
                     },
                     comp,
                 )
-                .tone(if is_repo {
-                    if cfg.trusted {
-                        Tone::Success
-                    } else {
-                        Tone::Warning
-                    }
+                .tone(if cfg.trusted {
+                    Tone::Success
                 } else {
-                    Tone::Neutral
+                    Tone::Warning
                 })
-                .size(ControlSize::Xs),
-            );
+                .size(ControlSize::Xs)
+                .into_any_element()
+            } else {
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_rem(10.5))
+                    .text_color(theme.text_muted)
+                    .whitespace_nowrap()
+                    .child(view.fmt(WorkbenchKey::launch_tabs_panes_summary(
+                        cfg.tab_count,
+                        cfg.pane_count,
+                    )))
+                    .into_any_element()
+            });
         if !exiting {
             row = row
                 .cursor_pointer()

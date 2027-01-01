@@ -75,7 +75,6 @@ pawsh_core::define_catalog! {
         SettingsAlertsToggleCurrentSilence => "settings.alerts.toggle_current_silence",
         SettingsAlertsToggleCurrentActivity => "settings.alerts.toggle_current_activity",
         SettingsSectionPush => "settings.section.push",
-        SettingsPushSecurityBadge => "settings.push.security_badge",
         SettingsPushRoutingTitle => "settings.push.routing.title",
         SettingsPushOnCommandTitle => "settings.push.on_command.title",
         SettingsPushOnTriggerTitle => "settings.push.on_trigger.title",

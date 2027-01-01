@@ -420,20 +420,19 @@ pub(crate) fn render_signature_badge(
     }
 }
 
-pub(crate) fn render_runtime_badge(
+pub(crate) fn format_inline_plugin_meta(
     runtime: PluginRuntimeBadgeKind,
+    api_version: u32,
+    min_pawsh_version: Option<&str>,
     i18n: &I18nSnapshot,
-    comp: &pawsh_components::ComponentTheme,
-) -> AnyElement {
-    let key = match runtime {
+) -> gpui_kit::SharedString {
+    let runtime_key = match runtime {
         PluginRuntimeBadgeKind::Wasm => ExternalPluginKey::ExtPluginsRuntimeWasm,
         PluginRuntimeBadgeKind::Lua => ExternalPluginKey::ExtPluginsRuntimeLua,
     };
-    Badge::new(i18n.msg_shared(key), comp)
-        .tone(Tone::Accent)
-        .monospace(true)
-        .size(ControlSize::Xs)
-        .into_any_element()
+    let runtime_label = i18n.msg(runtime_key);
+    let compat_label = format_compat_badge_label(api_version, min_pawsh_version, i18n);
+    format!("{runtime_label} · {compat_label}").into()
 }
 
 /// Renders the top Built-in vs External & Browser segmented mode selector inside Preferences -> Plugins.
@@ -717,26 +716,22 @@ fn render_installed_external_card(
         theme.text_muted
     };
 
-    let mut header_badges = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(5.0))
-        .child(render_runtime_badge(plugin.runtime, i18n, comp))
-        .child(
-            Badge::new(
-                format_compat_badge_label(
+    let mut header_badges =
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(ui_rem(6.0))
+            .child(div().text_size(ui_rem(10.5)).text_color(muted_fg).child(
+                format_inline_plugin_meta(
+                    plugin.runtime,
                     plugin.api_version,
                     plugin.min_pawsh_version.as_deref(),
                     i18n,
                 ),
-                comp,
-            )
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs),
-        )
-        .child(render_signature_badge(&plugin.signature, i18n, comp));
+            ))
+            .child(render_signature_badge(&plugin.signature, i18n, comp));
 
     if plugin.fault_reason.is_some() {
         header_badges = header_badges.child(
@@ -920,8 +915,8 @@ fn render_installed_external_card(
                             .flex()
                             .flex_col()
                             .gap(ui_rem(1.0))
-                            .child(
-                                div()
+                            .child({
+                                let mut cap_title_row = div()
                                     .flex()
                                     .items_center()
                                     .flex_wrap()
@@ -932,13 +927,16 @@ fn render_installed_external_card(
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.text)
                                             .child(i18n.msg_shared(title_key)),
-                                    )
-                                    .child(
+                                    );
+                                if !matches!(cap.risk, CapabilityRiskUi::Low) {
+                                    cap_title_row = cap_title_row.child(
                                         Badge::new(i18n.msg_shared(cap.risk.label_key()), comp)
                                             .tone(cap.risk.tone())
                                             .size(ControlSize::Xs),
-                                    ),
-                            )
+                                    );
+                                }
+                                cap_title_row
+                            })
                             .child(
                                 div()
                                     .text_size(ui_rem(10.5))
@@ -1226,43 +1224,41 @@ fn render_catalog_entry_card(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(ui_rem(5.0))
-        .child(render_runtime_badge(entry.runtime, i18n, comp))
-        .child(if entry.compatible {
-            Badge::new(
-                format_compat_badge_label(
-                    entry.api_version,
-                    entry.min_pawsh_version.as_deref(),
-                    i18n,
-                ),
-                comp,
-            )
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs)
-        } else {
+        .gap(ui_rem(6.0))
+        .child(div().text_size(ui_rem(10.5)).text_color(muted_fg).child(
+            format_inline_plugin_meta(
+                entry.runtime,
+                entry.api_version,
+                entry.min_pawsh_version.as_deref(),
+                i18n,
+            ),
+        ));
+    if !entry.compatible {
+        badges = badges.child(
             Badge::new(
                 i18n.msg_shared(ExternalPluginKey::ExtPluginsCompatBad),
                 comp,
             )
             .tone(Tone::Danger)
-            .size(ControlSize::Xs)
-        })
-        .child(if entry.has_signature || entry.index_signature.is_some() {
-            Badge::new(
-                i18n.msg_shared(ExternalPluginKey::ExtPluginsSigSignedUnverified),
-                comp,
-            )
-            .tone(Tone::Accent)
-            .icon(IconName::ShieldAlert)
-            .size(ControlSize::Xs)
-        } else {
-            Badge::new(
-                i18n.msg_shared(ExternalPluginKey::ExtPluginsSigUnsigned),
-                comp,
-            )
-            .tone(Tone::Warning)
-            .size(ControlSize::Xs)
-        });
+            .size(ControlSize::Xs),
+        );
+    }
+    badges = badges.child(if entry.has_signature || entry.index_signature.is_some() {
+        Badge::new(
+            i18n.msg_shared(ExternalPluginKey::ExtPluginsSigSignedUnverified),
+            comp,
+        )
+        .tone(Tone::Accent)
+        .icon(IconName::ShieldAlert)
+        .size(ControlSize::Xs)
+    } else {
+        Badge::new(
+            i18n.msg_shared(ExternalPluginKey::ExtPluginsSigUnsigned),
+            comp,
+        )
+        .tone(Tone::Warning)
+        .size(ControlSize::Xs)
+    });
 
     if is_update {
         badges = badges.child(

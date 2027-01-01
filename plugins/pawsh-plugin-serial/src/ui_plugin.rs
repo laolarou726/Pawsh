@@ -21,8 +21,8 @@ use crate::{
     TAB_SERIAL,
 };
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
-    SharedString, Styled, Window, div, px,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    ParentElement, SharedString, Styled, Window, div, px,
 };
 use parking_lot::RwLock;
 use pawsh_core::{CoreKey, PluginId, SessionId};
@@ -31,8 +31,8 @@ use pawsh_plugin_api::{
     SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
 };
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
-    ListRow, Modal, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup,
+    Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton, ListRow,
+    Modal, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup,
     TextEditOutcome, TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
@@ -1808,7 +1808,7 @@ impl UiPlugin for SerialUiPlugin {
         &self,
         align: StatusAlign,
         view: &WorkspaceRenderView<'_>,
-        sink: &HostActionSink,
+        _sink: &HostActionSink,
     ) -> Vec<AnyElement> {
         if align != StatusAlign::Left {
             return Vec::new();
@@ -1820,115 +1820,25 @@ impl UiPlugin for SerialUiPlugin {
             return Vec::new();
         };
 
-        let ct = &view.theme.components;
-        let motion = view.effective_motion();
-        let mut segments = Vec::new();
-
-        segments.push(
-            Badge::new(
-                format!("{} · {} {}", status.port, status.baud_rate, status.framing),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .into_any_element(),
-        );
-
-        if status.hex_view {
-            let hex_sink = Rc::clone(sink);
-            segments.push(
-                Chip::new("serial-status-hex", view.msg(SerialKey::StatusHexBadge), ct)
-                    .active(true)
-                    .tone(Tone::Warning)
-                    .size(ControlSize::Xs)
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        hex_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SerialUiMsg::SendControl {
-                                    session_id,
-                                    control: SerialTransportControl::ToggleHexView,
-                                },
-                            ),
-                            w,
-                            cx,
-                        );
-                    })
-                    .into_any_element(),
-            );
-        }
-
-        let dtr_sink = Rc::clone(sink);
-        segments.push(
-            Chip::new(
-                "serial-status-dtr",
-                view.msg(if status.dtr {
-                    SerialKey::StatusDtrOn
-                } else {
-                    SerialKey::StatusDtrOff
-                }),
-                ct,
-            )
-            .active(status.dtr)
-            .tone(if status.dtr {
-                Tone::Success
-            } else {
-                Tone::Neutral
-            })
-            .size(ControlSize::Xs)
-            .motion(motion)
-            .on_click(move |w, cx| {
-                dtr_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SerialUiMsg::SendControl {
-                            session_id,
-                            control: SerialTransportControl::ToggleDtr,
-                        },
-                    ),
-                    w,
-                    cx,
-                );
-            })
-            .into_any_element(),
-        );
-
-        let rts_sink = Rc::clone(sink);
-        segments.push(
-            Chip::new(
-                "serial-status-rts",
-                view.msg(if status.rts {
-                    SerialKey::StatusRtsOn
-                } else {
-                    SerialKey::StatusRtsOff
-                }),
-                ct,
-            )
-            .active(status.rts)
-            .tone(if status.rts {
-                Tone::Success
-            } else {
-                Tone::Neutral
-            })
-            .size(ControlSize::Xs)
-            .motion(motion)
-            .on_click(move |w, cx| {
-                rts_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SerialUiMsg::SendControl {
-                            session_id,
-                            control: SerialTransportControl::ToggleRts,
-                        },
-                    ),
-                    w,
-                    cx,
-                );
-            })
-            .into_any_element(),
-        );
-
-        segments
+        let theme = view.theme;
+        vec![
+            div()
+                .id("serial-status-segment")
+                .h(ui_rem(view.chrome_metrics().status_segment_h))
+                .px(ui_rem(7.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_muted)
+                .child(format!(
+                    "{} · {} {}",
+                    status.port, status.baud_rate, status.framing
+                ))
+                .into_any_element(),
+        ]
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {

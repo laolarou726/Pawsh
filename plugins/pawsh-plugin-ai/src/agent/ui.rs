@@ -26,7 +26,7 @@ use gpui_kit::{
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, CollapsibleSection, ComponentTheme,
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, CollapsibleSection, ComponentTheme,
     ControlSize, Divider, TextInput, Tone, VirtualList,
 };
 use pawsh_ui::motion::SmoothScrollExt;
@@ -165,52 +165,41 @@ pub fn render_agent_section(
     } else {
         view.msg(AiAgentKey::AgentMcpNone)
     };
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+    let status_summary = format!(
+        "{} · {} · {}",
+        view.fmt(AiAgentKey::agent_step_counter(
+            snap.run.steps.len(),
+            snap.run.max_steps,
+        )),
+        view.fmt(AiAgentKey::agent_timeout_badge(snap.max_timeout_secs)),
+        mcp_label,
+    );
     let status_strip = div()
         .w_full()
         .min_w(ui_rem(0.0))
         .flex()
         .items_center()
         .justify_between()
-        .flex_wrap()
-        .gap(ui_rem(5.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap(ui_rem(5.0))
-                .child(
-                    Badge::new(
-                        view.fmt(AiAgentKey::agent_step_counter(
-                            snap.run.steps.len(),
-                            snap.run.max_steps,
-                        )),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-                )
-                .child(
-                    Chip::new(
-                        "ai-agent-timeout-chip",
-                        view.fmt(AiAgentKey::agent_timeout_badge(snap.max_timeout_secs)),
-                        ct,
-                    )
-                    .bordered(true)
-                    .size(ControlSize::Xs)
-                    .tooltip(view.msg(AiAgentKey::AgentTimeoutChipTooltip))
-                    .motion(motion)
-                    .on_click(dispatch(sink, AiMessage::OpenSettings)),
-                )
-                .child(
-                    Chip::new("ai-agent-mcp-chip", mcp_label, ct)
-                        .bordered(true)
-                        .active(snap.enabled_mcp_servers > 0)
-                        .size(ControlSize::Xs)
-                        .tooltip(view.msg(AiKey::TooltipOpenSettings))
-                        .motion(motion)
-                        .on_click(dispatch(sink, AiMessage::OpenSettings)),
-                ),
+                .id("ai-agent-status-summary")
+                .flex_1()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.0))
+                .text_color(muted_color)
+                .truncate()
+                .cursor_pointer()
+                .on_click({
+                    let open_settings = dispatch(sink, AiMessage::OpenSettings);
+                    move |_, window, cx| open_settings(window, cx)
+                })
+                .child(status_summary),
         )
         .child(if snap.run.status != AgentRunStatus::Idle && !is_active {
             Button::new(
@@ -257,14 +246,16 @@ pub fn render_agent_section(
     match &snap.run.status {
         AgentRunStatus::Planning => {
             col = col.child(
-                Banner::new(
-                    "ai-agent-planning-banner",
-                    view.msg(AiAgentKey::AgentStatusPlanning),
-                    ct,
-                )
-                .icon(IconName::Activity)
-                .tone(Tone::Accent)
-                .motion(motion),
+                div()
+                    .id("ai-agent-planning-status")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(ui_rem(6.0))
+                    .text_size(ui_rem(11.5))
+                    .text_color(ct.accent)
+                    .child(render_icon(IconName::Activity, ICON_SM, ct.accent))
+                    .child(view.msg(AiAgentKey::AgentStatusPlanning)),
             );
             if snap.stream.has_reasoning() {
                 col = col.child(render_reasoning_disclosure(
@@ -293,34 +284,54 @@ pub fn render_agent_section(
         }
         AgentRunStatus::ExecutingStep => {
             col = col.child(
-                Banner::new(
-                    "ai-agent-executing-banner",
-                    view.msg(AiAgentKey::AgentStatusExecuting),
-                    ct,
-                )
-                .icon(IconName::Activity)
-                .tone(Tone::Accent)
-                .motion(motion),
+                div()
+                    .id("ai-agent-executing-status")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(ui_rem(6.0))
+                    .text_size(ui_rem(11.5))
+                    .text_color(ct.accent)
+                    .child(render_icon(IconName::Activity, ICON_SM, ct.accent))
+                    .child(view.msg(AiAgentKey::AgentStatusExecuting)),
             );
         }
         AgentRunStatus::Completed { summary } => {
+            let (_, success_fg, _) = ct.tone_colors(Tone::Success);
             col = col.child(
-                Banner::new("ai-agent-completed-banner", summary.clone(), ct)
-                    .title(view.msg(AiAgentKey::AgentStatusCompleted))
-                    .icon(IconName::ShieldCheck)
-                    .tone(Tone::Success)
-                    .motion(motion),
+                div()
+                    .id("ai-agent-completed-status")
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui_rem(5.0))
+                            .text_size(ui_rem(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(success_fg)
+                            .child(render_icon(IconName::ShieldCheck, ICON_SM, success_fg))
+                            .child(view.msg(AiAgentKey::AgentStatusCompleted)),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_rem(11.5))
+                            .text_color(ct.text)
+                            .child(summary.clone()),
+                    ),
             );
         }
         AgentRunStatus::StoppedByUser => {
             col = col.child(
-                Banner::new(
-                    "ai-agent-stopped-user-banner",
-                    view.msg(AiAgentKey::AgentStatusStoppedUser),
-                    ct,
-                )
-                .tone(Tone::Neutral)
-                .motion(motion),
+                div()
+                    .id("ai-agent-stopped-user-status")
+                    .w_full()
+                    .text_size(ui_rem(11.5))
+                    .text_color(muted_color)
+                    .child(view.msg(AiAgentKey::AgentStatusStoppedUser)),
             );
         }
         AgentRunStatus::StoppedOnFailure { reason } => {
@@ -832,21 +843,21 @@ fn render_step_history_card(
 
     let mut rows = div().w_full().flex().flex_col().gap(ui_rem(5.0));
     for rec in &snap.run.steps {
-        let mut badge_row = div()
+        let mut meta_row = div()
             .w_full()
             .flex()
             .items_center()
             .flex_wrap()
-            .gap(ui_rem(4.0))
+            .gap(ui_rem(6.0))
             .child(
-                Badge::new(format!("#{}", rec.step_index), ct)
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-            )
-            .child(
-                Badge::new(view.msg(step_kind_key(rec.kind)), ct)
-                    .tone(Tone::Accent)
-                    .size(ControlSize::Xs),
+                div()
+                    .text_size(ui_rem(10.5))
+                    .text_color(muted_color)
+                    .child(format!(
+                        "#{} · {}",
+                        rec.step_index,
+                        view.msg(step_kind_key(rec.kind))
+                    )),
             )
             .child(
                 Badge::new(view.msg(decision_key(rec.decision)), ct)
@@ -854,15 +865,21 @@ fn render_step_history_card(
                     .size(ControlSize::Xs),
             );
         if let Some(code) = rec.outcome.as_ref().and_then(|o| o.exit_code) {
-            badge_row = badge_row.child(
-                Badge::new(view.fmt(AiAgentKey::agent_exit_code(code)), ct)
-                    .tone(if code == 0 {
-                        Tone::Success
-                    } else {
-                        Tone::Danger
-                    })
-                    .size(ControlSize::Xs),
-            );
+            if code == 0 {
+                meta_row = meta_row.child(
+                    div()
+                        .text_size(ui_rem(10.5))
+                        .font_family("monospace")
+                        .text_color(muted_color)
+                        .child(view.fmt(AiAgentKey::agent_exit_code(code))),
+                );
+            } else {
+                meta_row = meta_row.child(
+                    Badge::new(view.fmt(AiAgentKey::agent_exit_code(code)), ct)
+                        .tone(Tone::Danger)
+                        .size(ControlSize::Xs),
+                );
+            }
         }
 
         let mut item = div()
@@ -876,7 +893,7 @@ fn render_step_history_card(
             .flex()
             .flex_col()
             .gap(ui_rem(3.0))
-            .child(badge_row)
+            .child(meta_row)
             .child(
                 div()
                     .w_full()
@@ -1005,8 +1022,6 @@ fn render_audit_log_card(
         struct AuditRowData {
             decision_label: SharedString,
             decision_tone: Tone,
-            hazard_label: SharedString,
-            hazard_tone: Tone,
             meta: String,
             target: String,
         }
@@ -1016,9 +1031,12 @@ fn render_audit_log_card(
                 .map(|entry| AuditRowData {
                     decision_label: view.msg(decision_key(entry.decision)),
                     decision_tone: decision_tone(entry.decision),
-                    hazard_label: view.msg(hazard_level_key(entry.hazard_level)),
-                    hazard_tone: hazard_tone(entry.hazard_level),
-                    meta: format!("{} · {}", entry.env_tag, entry.outcome),
+                    meta: format!(
+                        "{} · {} · {}",
+                        view.msg(hazard_level_key(entry.hazard_level)),
+                        entry.env_tag,
+                        entry.outcome
+                    ),
                     target: entry.target.clone(),
                 })
                 .collect(),
@@ -1056,15 +1074,10 @@ fn render_audit_log_card(
                                     .overflow_hidden()
                                     .flex()
                                     .items_center()
-                                    .gap(ui_rem(4.0))
+                                    .gap(ui_rem(6.0))
                                     .child(
                                         Badge::new(entry.decision_label.clone(), &comp_copy)
                                             .tone(entry.decision_tone)
-                                            .size(ControlSize::Xs),
-                                    )
-                                    .child(
-                                        Badge::new(entry.hazard_label.clone(), &comp_copy)
-                                            .tone(entry.hazard_tone)
                                             .size(ControlSize::Xs),
                                     )
                                     .child(

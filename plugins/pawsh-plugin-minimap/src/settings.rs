@@ -8,7 +8,7 @@ use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_core::ScrollbarMode;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Button, ButtonVariant, Chip, ControlSize, NumericStepper, SectionHeader, SegmentedControl,
+    Button, ButtonVariant, ControlSize, NumericStepper, SectionHeader, SegmentedControl,
     SegmentedItem, SettingRow, SettingsGroup, ToggleRow,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, ui_rem};
@@ -44,31 +44,6 @@ pub fn render_settings_tab(
                     );
                 }
             });
-
-    let width_presets: [f32; 4] = [56.0, 72.0, 88.0, 104.0];
-    let mut width_chips = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(5.0));
-    for (idx, w) in width_presets.into_iter().enumerate() {
-        let active = (config.width_px - w).abs() < 1.0;
-        let s_w = Rc::clone(sink);
-        width_chips = width_chips.child(
-            Chip::new(("minimap-width-chip", idx), format!("{w:.0} px"), comp)
-                .size(ControlSize::Sm)
-                .active(active)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    s_w(
-                        HostAction::plugin_message(PLUGIN_ID, MinimapMessage::SetWidth(w)),
-                        window,
-                        cx,
-                    );
-                }),
-        );
-    }
 
     let s_dec = Rc::clone(sink);
     let dec_w = (config.width_px - 8.0).max(MinimapConfig::MIN_WIDTH_PX);
@@ -107,29 +82,37 @@ pub fn render_settings_tab(
 
     let opacity_presets: [(f32, &'static str); 4] =
         [(0.50, "50%"), (0.75, "75%"), (0.85, "85%"), (1.00, "100%")];
-    let mut opacity_chips = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(5.0));
-    for (idx, (val, label)) in opacity_presets.into_iter().enumerate() {
-        let active = (config.opacity - val).abs() < 0.04;
-        let s_op = Rc::clone(sink);
-        opacity_chips = opacity_chips.child(
-            Chip::new(("minimap-opacity-chip", idx), label, comp)
-                .size(ControlSize::Sm)
-                .active(active)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    s_op(
-                        HostAction::plugin_message(PLUGIN_ID, MinimapMessage::SetOpacity(val)),
-                        window,
-                        cx,
-                    );
-                }),
-        );
-    }
+    let active_opacity_idx = opacity_presets
+        .iter()
+        .enumerate()
+        .min_by(|(_, (a, _)), (_, (b, _))| {
+            (config.opacity - a)
+                .abs()
+                .total_cmp(&(config.opacity - b).abs())
+        })
+        .map_or(0, |(idx, _)| idx);
+    let opacity_items: Vec<SegmentedItem> = opacity_presets
+        .iter()
+        .map(|(_, label)| SegmentedItem::new(*label))
+        .collect();
+    let s_op = Rc::clone(sink);
+    let opacity_segmented = SegmentedControl::new(
+        "minimap-opacity-segmented",
+        opacity_items,
+        active_opacity_idx,
+        comp,
+    )
+    .size(ControlSize::Sm)
+    .motion(motion)
+    .on_change(move |idx, window, cx| {
+        if let Some(&(val, _)) = opacity_presets.get(idx) {
+            s_op(
+                HostAction::plugin_message(PLUGIN_ID, MinimapMessage::SetOpacity(val)),
+                window,
+                cx,
+            );
+        }
+    });
 
     let s_reserve = Rc::clone(sink);
     let next_reserve = !config.reserve_space;
@@ -186,7 +169,6 @@ pub fn render_settings_tab(
                         comp,
                     )
                     .control(width_stepper)
-                    .footer(width_chips)
                     .motion(motion),
                 )
                 .child(
@@ -196,7 +178,7 @@ pub fn render_settings_tab(
                         comp,
                     )
                     .stacked(true)
-                    .control(opacity_chips)
+                    .control(opacity_segmented)
                     .motion(motion),
                 )
                 .child(

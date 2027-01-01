@@ -307,7 +307,7 @@ impl PawshPlugin for HighlighterPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Output Highlighting",
             version: env!("CARGO_PKG_VERSION"),
-            description: "High-performance keyword and regex output highlighting with Aho-Corasick and RegexSet.",
+            description: "Keyword and regex terminal output highlighting.",
             author: "Pawsh",
             category: PluginCategory::Appearance,
             capabilities: plugin_capabilities(),

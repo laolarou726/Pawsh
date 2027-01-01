@@ -383,9 +383,7 @@ impl PawshPlugin for MotionPlugin {
         }
         ctx.register_command(
             CommandSpec::new(CMD_CYCLE_PRESET, PLUGIN_ID, "Cycle Motion Preset")
-                .with_description(
-                    "Cycle animation performance preset (Ultra -> Balanced -> Low-End -> Minimal -> Off)",
-                )
+                .with_description("Cycle animation preset")
                 .with_category("Appearance")
                 .with_icon(IconName::Spline.asset_path()),
         )?;
@@ -395,9 +393,7 @@ impl PawshPlugin for MotionPlugin {
                 PLUGIN_ID,
                 "Toggle Low-End PC Motion Mode",
             )
-            .with_description(
-                "Quickly switch between Low-End PC (30 FPS fade-only) and your previous preset",
-            )
+            .with_description("Toggle low-end PC motion preset")
             .with_category("Appearance")
             .with_icon(IconName::Spline.asset_path()),
         )?;
@@ -407,15 +403,13 @@ impl PawshPlugin for MotionPlugin {
                 PLUGIN_ID,
                 "Toggle Smooth Scrolling",
             )
-            .with_description(
-                "Switch between smooth spring scrolling and instant step scrolling across the app",
-            )
+            .with_description("Toggle smooth or instant scrolling")
             .with_category("Appearance")
             .with_icon(IconName::Spline.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_TOGGLE_REDUCE_MOTION, PLUGIN_ID, "Toggle Reduce Motion")
-                .with_description("Switch between smooth animations and instant 0ms transitions")
+                .with_description("Toggle animations on or off")
                 .with_category("Appearance")
                 .with_icon(IconName::Spline.asset_path()),
         )?;
@@ -425,15 +419,13 @@ impl PawshPlugin for MotionPlugin {
                 PLUGIN_ID,
                 "Toggle Breathing Cursor",
             )
-            .with_description("Switch between smooth sine-breathing cursor and binary blink")
+            .with_description("Toggle smooth fade or standard cursor blink")
             .with_category("Appearance")
             .with_icon(IconName::Spline.asset_path()),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Motion Settings")
-                .with_description(
-                    "Open Preferences directly to the Motion & Low-End PC Performance tab",
-                )
+                .with_description("Configure animation presets and effects")
                 .with_category("Appearance")
                 .with_icon(IconName::Spline.asset_path()),
         )?;

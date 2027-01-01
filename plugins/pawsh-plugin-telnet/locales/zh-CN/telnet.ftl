@@ -1,6 +1,6 @@
 # Fluent translation catalog `TelnetKey` (`telnet.*`) — Simplified Chinese (`zh-CN`)
 telnet-dialog-title = Telnet 与 Raw TCP 连接
-telnet-dialog-title_edit = 编辑 Telnet / 原始 TCP 连接
+telnet-dialog-title_edit = 编辑 Telnet / Raw TCP 连接
 telnet-dialog-mode_telnet = Telnet
 telnet-dialog-mode_raw_tcp = Raw TCP
 telnet-dialog-sec_target = 目标地址与协议
@@ -31,8 +31,8 @@ telnet-dialog-err_host_required = 请输入主机名或 IP 地址。
 telnet-dialog-err_host_invalid = 主机名不能包含空白字符。
 telnet-dialog-err_port_invalid = 端口必须在 1 至 65535 之间。
 telnet-dialog-footer_hint = Tab 切换字段 · ↵ 连接
-telnet-bar-mode_telnet = TELNET
-telnet-bar-mode_raw_tcp = RAW TCP
+telnet-bar-mode_telnet = Telnet
+telnet-bar-mode_raw_tcp = Raw TCP
 telnet-bar-echo_auto = 回显：自动
 telnet-bar-echo_on = 回显：开启
 telnet-bar-echo_off = 回显：关闭
@@ -71,4 +71,4 @@ telnet-sidebar-short_name = Telnet/TCP
 telnet-menu-new_telnet = Telnet 连接
 telnet-menu-new_telnet_desc = 交互式 Telnet 会话
 telnet-menu-new_raw_tcp = Raw TCP 套接字
-telnet-menu-new_raw_tcp_desc = 原始 TCP 连接
+telnet-menu-new_raw_tcp_desc = 直接 TCP 字节流连接

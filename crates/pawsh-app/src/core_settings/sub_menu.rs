@@ -22,15 +22,14 @@ use gpui_kit::{
     Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, div,
 };
 use pawsh_components::{
-    Badge, Button, ButtonVariant, Card, ComponentTheme, ControlSize, Divider, GroupRowPosition,
-    Icon, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup, SettingsNavRow, Tone,
+    Button, ButtonVariant, Card, ComponentTheme, ControlSize, Divider, GroupRowPosition, Icon,
+    SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup, SettingsNavRow, Tone,
 };
 use pawsh_config::{
-    AudioBellMode, CURRENT_CONFIG_VERSION, LogConfig, QuakeEdge, SettingsLayoutMode,
-    ShellIntegrationMode, TerminalSettings, UiSettings, UpdateChannel, UpdateSettings,
-    WindowSettings, WindowStartupSizeMode, WorkspaceSettings,
+    LogConfig, QuakeEdge, SettingsLayoutMode, ShellIntegrationMode, TerminalSettings, UiSettings,
+    UpdateSettings, WindowSettings, WorkspaceSettings,
 };
-use pawsh_core::{I18nSnapshot, LogLevel};
+use pawsh_core::I18nSnapshot;
 use pawsh_motion::{MotionPolicy, lerp_hsla, with_hover_motion};
 use pawsh_plugin_api::SettingsSubSectionDescriptor;
 use pawsh_term::LocalProfileCatalog;
@@ -390,173 +389,60 @@ pub fn build_sub_menu_rows(
     i18n: &I18nSnapshot,
 ) -> Vec<SubMenuRowSpec> {
     match tab_id {
-        TAB_TERMINAL => {
-            let profile_name =
-                resolve_default_profile_label(ctx.terminal_settings, ctx.local_profiles, i18n);
-            let shell_mode =
-                resolve_shell_integration_short(ctx.terminal_settings.shell_integration, i18n);
-            let general_badge = SharedString::from(format!("{profile_name} · {shell_mode}"));
-
-            let primary_font = resolve_primary_font_name(ctx.terminal_settings);
-            let display_badge = SharedString::from(format!(
-                "{primary_font} · {:.0}px",
-                ctx.terminal_settings.font_size.round()
-            ));
-
-            let has_sound = !matches!(ctx.terminal_settings.audio_bell, AudioBellMode::Off);
-            let bell_key = match (ctx.terminal_settings.visual_bell, has_sound) {
-                (true, true) => AppSettingsKey::TermBadgeBellBoth,
-                (true, false) => AppSettingsKey::TermBadgeBellVisual,
-                (false, true) => AppSettingsKey::TermBadgeBellSound,
-                (false, false) => AppSettingsKey::TermBadgeBellOff,
-            };
-            let bell_label = i18n.msg(bell_key);
-            let input_badge = if ctx.terminal_settings.paste_safety.confirm_multiline {
-                SharedString::from(format!(
-                    "{bell_label} · {}",
-                    i18n.msg(AppSettingsKey::TermBadgePasteGuard)
-                ))
-            } else {
-                SharedString::from(bell_label.into_owned())
-            };
-
-            let scrollback_short = format_scrollback_short(ctx.terminal_settings.scrollback_lines);
-            let history_badge = SharedString::from(format!(
-                "{scrollback_short} · {}",
-                ctx.terminal_settings.effective_term()
-            ));
-
-            let (system_badge, system_tone) = if ctx.log_config.enabled {
-                let level_key = match ctx.log_config.level {
-                    LogLevel::Error => AppSettingsKey::LoggingLevelError,
-                    LogLevel::Warn => AppSettingsKey::LoggingLevelWarn,
-                    LogLevel::Info => AppSettingsKey::LoggingLevelInfo,
-                    LogLevel::Debug => AppSettingsKey::LoggingLevelDebug,
-                    LogLevel::Trace => AppSettingsKey::LoggingLevelTrace,
-                };
-                let tone = match ctx.log_config.level {
-                    LogLevel::Debug | LogLevel::Trace => Tone::Warning,
-                    _ => Tone::Neutral,
-                };
-                (Some(i18n.msg_shared(level_key)), tone)
-            } else {
-                (
-                    Some(i18n.msg_shared(AppSettingsKey::TermBadgeLogOff)),
-                    Tone::Neutral,
-                )
-            };
-
-            vec![
-                SubMenuRowSpec {
-                    sub_section: SettingsSubSection::Terminal(TerminalSettingsCategory::General),
-                    badge_text: Some(general_badge),
-                    badge_tone: Tone::Neutral,
-                },
-                SubMenuRowSpec {
-                    sub_section: SettingsSubSection::Terminal(TerminalSettingsCategory::Display),
-                    badge_text: Some(display_badge),
-                    badge_tone: Tone::Neutral,
-                },
-                SubMenuRowSpec {
-                    sub_section: SettingsSubSection::Terminal(TerminalSettingsCategory::Input),
-                    badge_text: Some(input_badge),
-                    badge_tone: Tone::Neutral,
-                },
-                SubMenuRowSpec {
-                    sub_section: SettingsSubSection::Terminal(TerminalSettingsCategory::History),
-                    badge_text: Some(history_badge),
-                    badge_tone: Tone::Neutral,
-                },
-                SubMenuRowSpec {
-                    sub_section: SettingsSubSection::Terminal(TerminalSettingsCategory::System),
-                    badge_text: system_badge,
-                    badge_tone: system_tone,
-                },
-            ]
-        }
-        TAB_WORKSPACE => {
-            let density_label = i18n.msg(if ctx.ui_settings.ui_density.is_compact() {
-                AppSettingsKey::WorkspaceUiDensityCompact
-            } else {
-                AppSettingsKey::WorkspaceUiDensityComfortable
-            });
-            let interface_badge = SharedString::from(format!(
-                "{}% · {density_label}",
-                ctx.ui_settings.ui_scale_percent()
-            ));
-
-            let restore_label = i18n.msg(if ctx.workspace_settings.restore_workspace {
-                AppSettingsKey::WsBadgeRestoreOn
-            } else {
-                AppSettingsKey::WsBadgeRestoreOff
-            });
-            let size_label = match ctx.window_settings.startup_size_mode {
-                WindowStartupSizeMode::RememberLast => i18n
-                    .msg(AppSettingsKey::WorkspaceStartupSizeModeRemember)
-                    .into_owned(),
-                WindowStartupSizeMode::Maximized => i18n
-                    .msg(AppSettingsKey::WorkspaceStartupSizeModeMaximized)
-                    .into_owned(),
-                WindowStartupSizeMode::Custom => {
-                    let clamped = ctx.window_settings.clamped();
-                    format!("{}×{}", clamped.startup_width, clamped.startup_height)
-                }
-            };
-            let window_badge = SharedString::from(format!("{restore_label} · {size_label}"));
-
-            let (quake_badge, quake_tone) = resolve_quake_summary(ctx.window_settings, i18n);
-
-            vec![
-                SubMenuRowSpec {
-                    sub_section: SettingsSubSection::Workspace(
-                        WorkspaceSettingsCategory::Interface,
-                    ),
-                    badge_text: Some(interface_badge),
-                    badge_tone: Tone::Neutral,
-                },
-                SubMenuRowSpec {
-                    sub_section: SettingsSubSection::Workspace(WorkspaceSettingsCategory::Window),
-                    badge_text: Some(window_badge),
-                    badge_tone: if ctx.workspace_settings.restore_workspace {
-                        Tone::Accent
-                    } else {
-                        Tone::Neutral
-                    },
-                },
-                SubMenuRowSpec {
-                    sub_section: SettingsSubSection::Workspace(WorkspaceSettingsCategory::Quake),
-                    badge_text: Some(quake_badge),
-                    badge_tone: quake_tone,
-                },
-            ]
-        }
+        TAB_TERMINAL => vec![
+            SubMenuRowSpec {
+                sub_section: SettingsSubSection::Terminal(TerminalSettingsCategory::General),
+                badge_text: None,
+                badge_tone: Tone::Neutral,
+            },
+            SubMenuRowSpec {
+                sub_section: SettingsSubSection::Terminal(TerminalSettingsCategory::Display),
+                badge_text: None,
+                badge_tone: Tone::Neutral,
+            },
+            SubMenuRowSpec {
+                sub_section: SettingsSubSection::Terminal(TerminalSettingsCategory::Input),
+                badge_text: None,
+                badge_tone: Tone::Neutral,
+            },
+            SubMenuRowSpec {
+                sub_section: SettingsSubSection::Terminal(TerminalSettingsCategory::History),
+                badge_text: None,
+                badge_tone: Tone::Neutral,
+            },
+            SubMenuRowSpec {
+                sub_section: SettingsSubSection::Terminal(TerminalSettingsCategory::System),
+                badge_text: None,
+                badge_tone: Tone::Neutral,
+            },
+        ],
+        TAB_WORKSPACE => vec![
+            SubMenuRowSpec {
+                sub_section: SettingsSubSection::Workspace(WorkspaceSettingsCategory::Interface),
+                badge_text: None,
+                badge_tone: Tone::Neutral,
+            },
+            SubMenuRowSpec {
+                sub_section: SettingsSubSection::Workspace(WorkspaceSettingsCategory::Window),
+                badge_text: None,
+                badge_tone: Tone::Neutral,
+            },
+            SubMenuRowSpec {
+                sub_section: SettingsSubSection::Workspace(WorkspaceSettingsCategory::Quake),
+                badge_text: None,
+                badge_tone: Tone::Neutral,
+            },
+        ],
         TAB_PLUGINS => {
-            let (builtin_badge, builtin_tone) = if ctx.total_plugins > 0 {
-                let text = i18n.fmt_shared(AppSettingsKey::plugins_group_count(
-                    ctx.active_plugins,
-                    ctx.total_plugins,
-                ));
-                let tone = if ctx.faulted_plugins > 0 {
-                    Tone::Danger
-                } else if ctx.active_plugins > 0 {
-                    Tone::Accent
-                } else {
-                    Tone::Neutral
-                };
-                (Some(text), tone)
-            } else {
+            let (builtin_badge, builtin_tone) = if ctx.faulted_plugins > 0 {
                 (
-                    Some(i18n.msg_shared(AppSettingsKey::PluginsOverviewCoreOnly)),
-                    Tone::Neutral,
+                    Some(i18n.fmt_shared(AppSettingsKey::plugins_overview_faulted(
+                        ctx.faulted_plugins,
+                    ))),
+                    Tone::Danger,
                 )
-            };
-            let external_badge = Some(i18n.fmt_shared(
-                AppSettingsKey::prefs_submenu_installed_count(ctx.installed_external_plugins),
-            ));
-            let external_tone = if ctx.installed_external_plugins > 0 {
-                Tone::Accent
             } else {
-                Tone::Neutral
+                (None, Tone::Neutral)
             };
             vec![
                 SubMenuRowSpec {
@@ -566,42 +452,45 @@ pub fn build_sub_menu_rows(
                 },
                 SubMenuRowSpec {
                     sub_section: SettingsSubSection::Plugins(PluginsManagerTabMode::External),
-                    badge_text: external_badge,
-                    badge_tone: external_tone,
+                    badge_text: None,
+                    badge_tone: Tone::Neutral,
                 },
             ]
         }
         TAB_ABOUT | TAB_UPDATES => {
-            let update_badge = resolve_about_nav_badge(ctx.update_snapshot, ctx.update_settings);
-            let (updates_text, updates_tone) = if let Some(avail) = update_badge {
-                if matches!(ctx.update_snapshot.status, UpdateStatus::ReadyToInstall(_)) {
+            let (updates_text, updates_tone) = match &ctx.update_snapshot.status {
+                UpdateStatus::Installing { .. }
+                    if ctx.update_snapshot.is_auto_updater_enabled() =>
+                {
+                    (
+                        Some(i18n.msg_shared(AppSettingsKey::UpdatesBadgeInstalling)),
+                        Tone::Accent,
+                    )
+                }
+                UpdateStatus::ReadyToInstall(_)
+                    if ctx.update_snapshot.is_auto_updater_enabled() =>
+                {
                     (
                         Some(i18n.msg_shared(AppSettingsKey::UpdatesBadgeReady)),
                         Tone::Success,
                     )
-                } else {
-                    let version_clean = avail.trim_start_matches(['v', 'V']);
-                    (
-                        Some(
-                            i18n.fmt_shared(AppSettingsKey::updates_badge_available(version_clean)),
-                        ),
-                        Tone::Accent,
-                    )
                 }
-            } else {
-                let ch_name = match ctx.update_settings.channel {
-                    UpdateChannel::Stable => i18n.msg(AppSettingsKey::UpdatesChannelStable),
-                    UpdateChannel::Prerelease => i18n.msg(AppSettingsKey::UpdatesChannelPrerelease),
-                };
-                let label = if ctx.update_settings.auto_check {
-                    i18n.fmt_shared(AppSettingsKey::about_channel_auto(ch_name.as_ref()))
-                } else {
-                    i18n.fmt_shared(AppSettingsKey::about_channel_manual(ch_name.as_ref()))
-                };
-                (Some(label), Tone::Neutral)
+                _ => {
+                    if let Some(avail) =
+                        resolve_about_nav_badge(ctx.update_snapshot, ctx.update_settings)
+                    {
+                        let version_clean = avail.trim_start_matches(['v', 'V']);
+                        (
+                            Some(i18n.fmt_shared(AppSettingsKey::updates_badge_available(
+                                version_clean,
+                            ))),
+                            Tone::Accent,
+                        )
+                    } else {
+                        (None, Tone::Neutral)
+                    }
+                }
             };
-            let schema_badge =
-                i18n.fmt_shared(AppSettingsKey::about_schema_badge(CURRENT_CONFIG_VERSION));
             vec![
                 SubMenuRowSpec {
                     sub_section: SettingsSubSection::About(AboutSettingsCategory::Updates),
@@ -610,7 +499,7 @@ pub fn build_sub_menu_rows(
                 },
                 SubMenuRowSpec {
                     sub_section: SettingsSubSection::About(AboutSettingsCategory::Backup),
-                    badge_text: Some(schema_badge),
+                    badge_text: None,
                     badge_tone: Tone::Neutral,
                 },
             ]
@@ -694,25 +583,23 @@ fn render_overview_summary_strip(
                     .truncate()
                     .child(label.clone()),
             );
-        if let Some(tone) = badge_tone {
-            cell = cell.child(
-                div().flex().items_center().child(
-                    Badge::new(value.clone(), comp)
-                        .tone(*tone)
-                        .size(ControlSize::Xs),
-                ),
-            );
-        } else {
-            cell = cell.child(
-                div()
-                    .text_size(ui_rem(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text)
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(value.clone()),
-            );
-        }
+        let value_color = match badge_tone {
+            Some(Tone::Danger) => comp.danger,
+            Some(Tone::Warning) => comp.warning,
+            Some(Tone::Success) => comp.success,
+            Some(Tone::Accent) => theme.accent,
+            Some(Tone::Neutral) => theme.text_muted,
+            None => theme.text,
+        };
+        cell = cell.child(
+            div()
+                .text_size(ui_rem(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(value_color)
+                .whitespace_nowrap()
+                .truncate()
+                .child(value.clone()),
+        );
         row = row.child(cell);
     }
 
@@ -1036,15 +923,6 @@ pub(crate) fn render_sub_menu_overview(
         .gap(ui_rem(10.0))
         .when_some(overview_header, ParentElement::child)
         .child(group)
-        .child(
-            div()
-                .w_full()
-                .min_w(ui_rem(0.0))
-                .px(ui_rem(4.0))
-                .text_size(ui_rem(11.0))
-                .text_color(theme.text_muted.alpha(0.78))
-                .child(i18n.msg_shared(AppSettingsKey::PrefsSubMenuHint)),
-        )
         .into_any_element()
 }
 
@@ -1136,15 +1014,6 @@ pub(crate) fn render_plugin_sub_menu_overview(
         .gap(ui_rem(10.0))
         .when_some(overview_header, ParentElement::child)
         .child(group)
-        .child(
-            div()
-                .w_full()
-                .min_w(ui_rem(0.0))
-                .px(ui_rem(4.0))
-                .text_size(ui_rem(11.0))
-                .text_color(theme.text_muted.alpha(0.78))
-                .child(i18n.msg_shared(AppSettingsKey::PrefsSubMenuHint)),
-        )
         .into_any_element()
 }
 
@@ -1613,47 +1482,85 @@ mod tests {
             for row in &term_rows {
                 assert_ne!(row.sub_section.title(&i18n).trim(), "");
                 assert_ne!(row.sub_section.description(&i18n).trim(), "");
-                let badge = row
-                    .badge_text
-                    .as_deref()
-                    .expect("Terminal sub-menu rows must display live badges");
-                assert!(
-                    !badge.contains("sections") && !badge.contains("项分组"),
-                    "generic section count badge leaked: {badge}"
+                assert_eq!(
+                    row.badge_text, None,
+                    "Terminal sub-menu rows should omit routine informational badges"
                 );
             }
 
             let ws_rows = build_sub_menu_rows(TAB_WORKSPACE, &ctx, &i18n);
             assert_eq!(ws_rows.len(), 3);
-            assert_eq!(ws_rows[2].badge_tone, Tone::Success); // Quake enabled
-            assert!(
-                ws_rows[2]
-                    .badge_text
-                    .as_deref()
-                    .is_some_and(|b| b.contains('%')),
-                "Quake badge should display edge + height percent"
-            );
+            for row in &ws_rows {
+                assert_eq!(
+                    row.badge_text, None,
+                    "Workspace sub-menu rows should omit routine informational badges"
+                );
+            }
 
             let plugin_rows = build_sub_menu_rows(TAB_PLUGINS, &ctx, &i18n);
             assert_eq!(plugin_rows.len(), 2);
-            assert_eq!(plugin_rows[0].badge_text.as_deref(), Some("12 / 20"));
+            assert_eq!(plugin_rows[0].badge_text, None);
+            assert_eq!(plugin_rows[1].badge_text, None);
+
+            let faulted_ctx = SubMenuOverviewContext {
+                faulted_plugins: 2,
+                ..ctx
+            };
+            let faulted_plugin_rows = build_sub_menu_rows(TAB_PLUGINS, &faulted_ctx, &i18n);
+            assert_eq!(faulted_plugin_rows[0].badge_tone, Tone::Danger);
             assert!(
-                plugin_rows[1]
+                faulted_plugin_rows[0]
                     .badge_text
                     .as_deref()
-                    .is_some_and(|b| b.contains('0')),
-                "External plugins row must show '0 installed' instead of blank"
+                    .is_some_and(|b| b.contains('2')),
+                "Faulted built-in plugins must still show a danger alert badge"
             );
 
             let about_rows = build_sub_menu_rows(TAB_ABOUT, &ctx, &i18n);
             assert_eq!(about_rows.len(), 2);
-            assert!(
-                about_rows[1]
-                    .badge_text
-                    .as_deref()
-                    .is_some_and(|b| b.contains("v2")),
-                "Backup & Reset row should show Schema v2 badge"
-            );
+            assert_eq!(about_rows[0].badge_text, None);
+            assert_eq!(about_rows[1].badge_text, None);
+
+            let mut installing_snap = upd_snap.clone();
+            installing_snap.status = UpdateStatus::Installing {
+                version: "2.0.0".to_string(),
+            };
+            let installing_ctx = SubMenuOverviewContext {
+                update_snapshot: &installing_snap,
+                ..ctx
+            };
+            let installing_about = build_sub_menu_rows(TAB_ABOUT, &installing_ctx, &i18n);
+            if installing_snap.is_auto_updater_enabled() {
+                assert!(installing_about[0].badge_text.is_some());
+                assert_eq!(installing_about[0].badge_tone, Tone::Accent);
+            }
+
+            let mut avail_snap = upd_snap.clone();
+            avail_snap.status = UpdateStatus::Available(Box::new(crate::updater::ReleaseInfo {
+                version: "2.0.0".to_string(),
+                tag: "v2.0.0".to_string(),
+                prerelease: false,
+                published_at: "2027-01-01".to_string(),
+                release_url: "https://example.invalid/releases/v2.0.0".to_string(),
+                checksums_url: None,
+                notes: None,
+                notes_zh_cn: None,
+                assets: Vec::new(),
+            }));
+            let avail_ctx = SubMenuOverviewContext {
+                update_snapshot: &avail_snap,
+                ..ctx
+            };
+            let avail_about = build_sub_menu_rows(TAB_ABOUT, &avail_ctx, &i18n);
+            if avail_snap.is_auto_updater_enabled() {
+                assert!(
+                    avail_about[0]
+                        .badge_text
+                        .as_deref()
+                        .is_some_and(|b| b.contains("2.0.0"))
+                );
+                assert_eq!(avail_about[0].badge_tone, Tone::Accent);
+            }
 
             // Single-view tabs produce zero core sub-menu rows.
             assert_eq!(build_sub_menu_rows(TAB_KEYBINDINGS, &ctx, &i18n).len(), 0);

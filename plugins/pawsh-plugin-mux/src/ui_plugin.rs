@@ -22,7 +22,7 @@ use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, OverlayId, PluginActions, PluginCapabilities,
     SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
-use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
+use pawsh_ui::components::{StatusDot, TextEditOutcome, TextEditState, Tone};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     FormKeyAction, FormKeyDispatch, HostActionSink, IconName, UiPlugin, WorkspaceRenderView,
@@ -486,6 +486,12 @@ impl UiPlugin for MuxUiPlugin {
         let tone = if paused { Tone::Warning } else { Tone::Accent };
         let click_sink = Rc::clone(sink);
 
+        let display_label = if paused {
+            format!("{label} · {}", view.msg(MuxKey::StatusPaused))
+        } else {
+            label.to_string()
+        };
+
         let mut pill = div()
             .id("mux-status-badge")
             .h(ui_rem(view.chrome_metrics().status_segment_h))
@@ -501,21 +507,24 @@ impl UiPlugin for MuxUiPlugin {
             .whitespace_nowrap()
             .text_size(ui_rem(11.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text)
+            .text_color(if paused {
+                ct.tone_colors(Tone::Warning).1
+            } else {
+                theme.text
+            })
             .on_click(move |_ev, window, cx| {
                 click_sink(ACTIONS.message(MuxUiMsg::OpenPanel(None)), window, cx);
-            })
-            .child(
-                StatusDot::from_tone(tone, ct)
-                    .size(6.0)
-                    .pulsing("mux-status-dot", paused)
-                    .motion(motion),
-            )
-            .child(label);
+            });
 
         if paused {
-            pill = pill.child(Badge::new(view.msg(MuxKey::StatusPaused), ct).tone(Tone::Warning));
+            pill = pill.child(
+                StatusDot::from_tone(tone, ct)
+                    .size(6.0)
+                    .pulsing("mux-status-dot", true)
+                    .motion(motion),
+            );
         }
+        pill = pill.child(display_label);
 
         vec![pill.into_any_element()]
     }

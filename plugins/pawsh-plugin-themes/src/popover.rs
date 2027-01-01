@@ -10,13 +10,13 @@ use gpui_kit::{
 use pawsh_core::{CoreKey, ThemePalette};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Divider, IconButton, ListRow, Popover, SectionHeader,
-    VirtualList, VirtualScrollHandle,
+    Button, ButtonVariant, Divider, IconButton, ListRow, Popover, SectionHeader, VirtualList,
+    VirtualScrollHandle,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     BASE_UI_REM_PX, ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, PopoverEdge,
-    ResolvedTheme, Tone, WorkspaceRenderView, render_icon, rgb_to_hsla, swatch_dot_border,
+    ResolvedTheme, WorkspaceRenderView, render_icon, rgb_to_hsla, swatch_dot_border,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -104,9 +104,6 @@ pub fn render_theme_popover_with_scroll(
     let theme_count = themes_rc.len();
     let active_id_rc: Rc<str> = Rc::from(active_theme_id);
     let theme_arc = Arc::clone(view.theme);
-    let tone_light_label = i18n.msg_shared(ThemesKey::ToneLight);
-    let tone_dark_label = i18n.msg_shared(ThemesKey::ToneDark);
-    let hc_label = i18n.msg_shared(ThemesKey::BadgeHighContrast);
     let sink_rc = Rc::clone(sink);
 
     let list =
@@ -153,28 +150,12 @@ pub fn render_theme_popover_with_scroll(
                         .border_color(swatch_dot_border(preset.colors.success, theme)),
                 );
 
-            let tone_label = if preset.is_light {
-                tone_light_label.clone()
-            } else {
-                tone_dark_label.clone()
-            };
-
-            let mut trailing = div()
+            let trailing = div()
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .child(mini_swatches);
-            if preset.high_contrast {
-                trailing = trailing.child(
-                    Badge::new(hc_label.clone(), ct)
-                        .size(ControlSize::Xs)
-                        .tone(Tone::Accent)
-                        .bordered(true),
-                );
-            }
-            trailing = trailing
-                .child(Badge::new(tone_label, ct).size(ControlSize::Xs))
+                .child(mini_swatches)
                 .child(active_check_slot(is_active, theme));
 
             ListRow::new(("popover-theme", idx), preset.name.clone(), ct)
@@ -219,21 +200,6 @@ pub fn render_theme_popover_with_scroll(
                 }),
         );
 
-    let follow_badge = Badge::new(
-        i18n.msg_shared(if follow_system {
-            ThemesKey::PopoverOn
-        } else {
-            ThemesKey::PopoverOff
-        }),
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .tone(if follow_system {
-        Tone::Accent
-    } else {
-        Tone::Neutral
-    });
-
     let follow_row = ListRow::new(
         "theme-popover-follow-system",
         i18n.msg_shared(ThemesKey::PopoverFollowSystem),
@@ -242,7 +208,7 @@ pub fn render_theme_popover_with_scroll(
     .icon(IconName::SunMoon)
     .selected(follow_system)
     .compact(true)
-    .trailing(follow_badge)
+    .trailing(active_check_slot(follow_system, theme))
     .motion(motion)
     .on_click(move |window, cx| {
         sink_follow(
@@ -264,30 +230,8 @@ pub fn render_theme_popover_with_scroll(
                 .border_1()
                 .border_color(swatch_dot_border(rgb, theme)),
         );
-        if card_w >= 250.0 {
-            accent_right = accent_right.child(
-                Badge::new(rgb.to_hex(), ct)
-                    .size(ControlSize::Xs)
-                    .monospace(true),
-            );
-        }
     }
-    accent_right = accent_right.child(
-        Badge::new(
-            i18n.msg_shared(if use_system_accent {
-                ThemesKey::PopoverOn
-            } else {
-                ThemesKey::PopoverOff
-            }),
-            ct,
-        )
-        .size(ControlSize::Xs)
-        .tone(if use_system_accent {
-            Tone::Accent
-        } else {
-            Tone::Neutral
-        }),
-    );
+    accent_right = accent_right.child(active_check_slot(use_system_accent, theme));
 
     let system_accent_row = ListRow::new(
         "theme-popover-system-accent",
@@ -321,21 +265,6 @@ pub fn render_theme_popover_with_scroll(
         sink_open(ACTIONS.message(ThemesMessage::OpenColorsTab), window, cx);
     });
 
-    let auto_hc_badge = Badge::new(
-        i18n.msg_shared(if auto_high_contrast {
-            ThemesKey::PopoverOn
-        } else {
-            ThemesKey::PopoverOff
-        }),
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .tone(if auto_high_contrast {
-        Tone::Accent
-    } else {
-        Tone::Neutral
-    });
-
     let auto_hc_row = ListRow::new(
         "theme-popover-auto-hc",
         i18n.msg_shared(ThemesKey::PopoverAutoHighContrast),
@@ -344,7 +273,7 @@ pub fn render_theme_popover_with_scroll(
     .icon(IconName::Eye)
     .selected(auto_high_contrast && shared.system_high_contrast.active)
     .compact(true)
-    .trailing(auto_hc_badge)
+    .trailing(active_check_slot(auto_high_contrast, theme))
     .motion(motion)
     .on_click(move |window, cx| {
         sink_hc(

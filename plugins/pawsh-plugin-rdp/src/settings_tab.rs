@@ -14,7 +14,7 @@ use gpui_kit::{
     div,
 };
 use pawsh_core::CoreKey;
-use pawsh_plugin_api::{HostAction, SettingsBadgeTone, SettingsSubSectionDescriptor};
+use pawsh_plugin_api::{HostAction, SettingsSubSectionDescriptor};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, GroupRowPosition, IconButton,
     ListRow, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, ToggleRow,
@@ -33,25 +33,9 @@ pub const SUB_RDP_DISPLAY: &str = "display";
 
 /// Builds the macOS-style secondary sub-menu descriptors for `Preferences -> RDP`.
 pub fn build_rdp_sub_sections(
-    config: &RdpPluginConfig,
-    view: &WorkspaceRenderView<'_>,
+    _config: &RdpPluginConfig,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let sec_badge = format!(
-        "{} · {}",
-        view.msg(config.default_security_protocol.message_key()),
-        view.msg(config.default_tls_cert_policy.message_key()),
-    );
-    let sec_tone = match config.default_tls_cert_policy {
-        RdpTlsCertPolicy::AcceptInvalid => SettingsBadgeTone::Warning,
-        RdpTlsCertPolicy::Strict => SettingsBadgeTone::Success,
-        RdpTlsCertPolicy::Tofu => SettingsBadgeTone::Neutral,
-    };
-    let display_badge = format!(
-        "{} · {} FPS",
-        view.msg(config.default_graphics_pipeline.message_key()),
-        config.default_target_fps,
-    );
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_RDP_PROFILES,
@@ -59,15 +43,6 @@ pub fn build_rdp_sub_sections(
             RdpKey::SubProfilesDesc.key(),
         )
         .with_icon_path(IconName::Monitor.asset_path())
-        .with_badge(
-            view.fmt(RdpKey::settings_saved_count(config.profiles.len()))
-                .to_string(),
-            if config.profiles.is_empty() {
-                SettingsBadgeTone::Neutral
-            } else {
-                SettingsBadgeTone::Accent
-            },
-        )
         .with_keywords([
             RdpKey::SettingsOpenConnect.key(),
             "profiles",
@@ -80,7 +55,6 @@ pub fn build_rdp_sub_sections(
             RdpKey::SubSecurityDesc.key(),
         )
         .with_icon_path(IconName::ShieldCheck.asset_path())
-        .with_badge(sec_badge, sec_tone)
         .with_keywords([
             RdpKey::DialogFieldSecurity.key(),
             RdpKey::DialogFieldCertPolicy.key(),
@@ -97,7 +71,6 @@ pub fn build_rdp_sub_sections(
             RdpKey::SubDisplayDesc.key(),
         )
         .with_icon_path(IconName::Sliders.asset_path())
-        .with_badge(display_badge, SettingsBadgeTone::Neutral)
         .with_keywords([
             RdpKey::SettingsSecDefaults.key(),
             RdpKey::SettingsSecExperience.key(),
@@ -128,107 +101,64 @@ pub fn render_rdp_overview_header(
     let motion = view.effective_motion();
     let open_sink = Rc::clone(sink);
 
-    let sec_tone = match config.default_tls_cert_policy {
-        RdpTlsCertPolicy::AcceptInvalid => Tone::Warning,
-        RdpTlsCertPolicy::Strict => Tone::Success,
-        RdpTlsCertPolicy::Tofu => Tone::Neutral,
-    };
+    let summary_line = format!(
+        "{} · {} · {} · {} FPS · {}",
+        view.fmt(RdpKey::settings_saved_count(config.profiles.len())),
+        view.msg(config.default_security_protocol.message_key()),
+        view.msg(config.default_tls_cert_policy.message_key()),
+        config.default_target_fps,
+        view.fmt(RdpKey::settings_certs_count(config.known_hosts.len())),
+    );
 
-    let mut body = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(8.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(ui_rem(160.0))
-                        .flex()
-                        .flex_col()
-                        .gap(ui_rem(2.0))
-                        .child(
-                            div()
-                                .text_size(ui_rem(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(view.msg(RdpKey::SidebarSectionTitle)),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_rem(11.5))
-                                .text_color(theme.text_muted)
-                                .child(
-                                    view.fmt(RdpKey::settings_saved_count(config.profiles.len())),
-                                ),
-                        ),
+    let mut body = div().w_full().flex().flex_col().gap(ui_rem(8.0)).child(
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(ui_rem(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(ui_rem(160.0))
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(2.0))
+                    .child(
+                        div()
+                            .text_size(ui_rem(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(view.msg(RdpKey::SidebarSectionTitle)),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_rem(11.5))
+                            .text_color(theme.text_muted)
+                            .truncate()
+                            .child(summary_line),
+                    ),
+            )
+            .child(
+                Button::new(
+                    "rdp-overview-open",
+                    view.msg(RdpKey::SettingsOpenConnect),
+                    ct,
                 )
-                .child(
-                    Button::new(
-                        "rdp-overview-open",
-                        view.msg(RdpKey::SettingsOpenConnect),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::Monitor)
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        open_sink(
-                            HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::OpenConnectModal),
-                            w,
-                            cx,
-                        );
-                    }),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(
-                    Badge::new(
-                        format!(
-                            "{} · {}",
-                            view.msg(config.default_security_protocol.message_key()),
-                            view.msg(config.default_tls_cert_policy.message_key()),
-                        ),
-                        ct,
-                    )
-                    .tone(sec_tone)
-                    .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        format!(
-                            "{} · {} FPS",
-                            view.msg(config.default_graphics_pipeline.message_key()),
-                            config.default_target_fps,
-                        ),
-                        ct,
-                    )
-                    .tone(Tone::Accent)
-                    .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        view.fmt(RdpKey::settings_certs_count(config.known_hosts.len())),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-                ),
-        );
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .icon(IconName::Monitor)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    open_sink(
+                        HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::OpenConnectModal),
+                        w,
+                        cx,
+                    );
+                }),
+            ),
+    );
 
     if config.default_tls_cert_policy == RdpTlsCertPolicy::AcceptInvalid {
         body = body.child(

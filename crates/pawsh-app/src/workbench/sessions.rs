@@ -1538,7 +1538,8 @@ impl PawshWorkbench {
 
         let (hazard, requires_explicit_checkbox) =
             classify_mcp_tool_hazard(&tool, target_env_tag.as_deref());
-        let params_preview = format_mcp_tool_params_preview(&tool);
+        let i18n = self.i18n_snapshot();
+        let params_preview = format_mcp_tool_params_preview(&tool, &i18n);
         let clamped_timeout = timeout_secs.clamp(
             crate::mcp_server::MIN_MCP_APPROVAL_TIMEOUT_SECS,
             crate::mcp_server::MAX_MCP_APPROVAL_TIMEOUT_SECS,

@@ -17,8 +17,8 @@ use gpui_kit::{
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::RemoteCommandRunner;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Modal, SearchInput, TextEditState,
-    Tone, VirtualList,
+    Banner, Button, ButtonVariant, Card, ControlSize, Modal, SearchInput, TextEditState, Tone,
+    VirtualList,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, ui_rem};
 use serde_json::Value;
@@ -919,15 +919,13 @@ pub fn render_inspect_modal(
                 ),
             )
             .child(
-                Badge::new(
-                    view.fmt(ContainersKey::inspect_lines_count(
+                div()
+                    .text_size(ui_rem(11.0))
+                    .text_color(muted_ink)
+                    .child(view.fmt(ContainersKey::inspect_lines_count(
                         filtered.len(),
                         doc.lines.len(),
-                    )),
-                    ct,
-                )
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
+                    ))),
             );
         modal = modal.child(search_row);
 
@@ -1095,15 +1093,13 @@ fn render_summary_header(
     }
     if summary.env_count > 0 || summary.mount_count > 0 {
         chips = chips.child(
-            Badge::new(
-                view.fmt(ContainersKey::inspect_meta_env_mounts(
+            div()
+                .text_size(ui_rem(11.0))
+                .text_color(muted_ink)
+                .child(view.fmt(ContainersKey::inspect_meta_env_mounts(
                     summary.env_count,
                     summary.mount_count,
-                )),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs),
+                ))),
         );
     }
 

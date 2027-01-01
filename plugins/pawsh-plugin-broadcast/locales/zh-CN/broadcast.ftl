@@ -1,6 +1,6 @@
 # Fluent translation catalog `BroadcastKey` (`broadcast.*`) — Simplified Chinese (`zh-CN`)
 broadcast-plugin-name = 多窗口命令广播
-broadcast-plugin-description = 跨标签页与多窗口多选终端窗格，通过统一输入框同步广播命令。
+broadcast-plugin-description = 跨标签页与多窗口向多个终端窗格同步广播命令。
 broadcast-cmd-toggle = 切换命令广播模式
 broadcast-cmd-toggle_desc = 打开或关闭多窗口命令广播栏
 broadcast-cmd-select_all = 广播：全选所有终端

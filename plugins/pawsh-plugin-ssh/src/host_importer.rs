@@ -1337,31 +1337,17 @@ fn render_preview_section(
                 return div().into_any_element();
             };
             let toggle_sink = Rc::clone(&list_sink);
-            let mut badges = div()
-                .flex_shrink_0()
-                .overflow_hidden()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .child(Badge::new(entry.auth_lbl.clone(), &comp_copy));
-
+            let mut meta_parts: Vec<String> = Vec::with_capacity(2 + entry.tags.len());
+            meta_parts.push(entry.auth_lbl.to_string());
             if let Some(ref group) = entry.group {
-                badges = badges.child(
-                    Badge::new(group.clone(), &comp_copy)
-                        .tone(Tone::Accent)
-                        .max_width(110.0),
-                );
+                meta_parts.push(group.clone());
             }
             for tag in &entry.tags {
-                badges = badges.child(Badge::new(tag.clone(), &comp_copy).max_width(84.0));
+                meta_parts.push(tag.clone());
             }
-            if entry.is_duplicate {
-                badges = badges
-                    .child(Badge::new(dup_badge_label.clone(), &comp_copy).tone(Tone::Warning));
-            }
+            let meta_line = meta_parts.join(" · ");
 
-            div()
+            let mut row = div()
                 .id(("ssh-import-host-row", idx))
                 .w_full()
                 .px(px(9.0))
@@ -1428,11 +1414,23 @@ fn render_preview_section(
                                         .text_color(theme_text_muted)
                                         .truncate()
                                         .child(entry.addr.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(ui_rem(10.5))
+                                        .text_color(theme_text_muted)
+                                        .truncate()
+                                        .child(meta_line),
                                 ),
                         ),
-                )
-                .child(badges)
-                .into_any_element()
+                );
+            if entry.is_duplicate {
+                row =
+                    row.child(div().flex_shrink_0().child(
+                        Badge::new(dup_badge_label.clone(), &comp_copy).tone(Tone::Warning),
+                    ));
+            }
+            row.into_any_element()
         },
     )
     .sizing_behavior(ListSizingBehavior::Infer)

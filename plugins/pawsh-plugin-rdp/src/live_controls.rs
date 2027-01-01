@@ -12,12 +12,12 @@ use crate::rdp::session::RdpSessionDiagnostics;
 use crate::ui_plugin::{
     RdpUiMsg, live_extra_bool, live_extra_dpi, live_extra_keyboard, live_extra_reconnect,
 };
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{DesktopLiveSettings, DesktopTelemetry, SessionId};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
-    SettingsGroup, ToggleRow, Tone,
+    Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup,
+    ToggleRow,
 };
 use pawsh_ui::{HostActionSink, WorkspaceRenderView, ui_rem};
 use std::rc::Rc;
@@ -150,52 +150,93 @@ pub fn render_rdp_live_controls(
         dpi_row = dpi_row.subtitle(view.msg(RdpKey::LiveDpiUnavailable));
     }
 
-    // Negotiated diagnostics badges
-    let mut diag_badges = div()
+    // Compact 2-column key-value diagnostics block
+    let theme = view.theme;
+    let kv_row = |label: gpui_kit::SharedString, value: gpui_kit::SharedString, accent_color| {
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .text_size(ui_rem(11.0))
+            .child(div().text_color(theme.text_muted).child(label))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(accent_color)
+                    .truncate()
+                    .child(value),
+            )
+    };
+    let mut diag_rows = div()
         .w_full()
+        .px(ui_rem(10.0))
+        .py(ui_rem(8.0))
+        .rounded(ui_rem(ct.radius_sm))
+        .bg(theme.control_bg)
+        .border_1()
+        .border_color(ct.border_subtle)
         .flex()
-        .flex_wrap()
-        .gap(px(6.0))
-        .child(Badge::new(telemetry.active_encoding.clone(), ct).tone(Tone::Accent))
-        .child(
-            Badge::new(telemetry.security_label.clone(), ct).tone(if telemetry.encrypted {
-                Tone::Success
+        .flex_col()
+        .gap(px(4.0))
+        .child(kv_row(
+            view.msg(RdpKey::DialogFieldGraphics),
+            telemetry.active_encoding.clone().into(),
+            theme.text,
+        ))
+        .child(kv_row(
+            view.msg(RdpKey::DialogFieldSecurity),
+            telemetry.security_label.clone().into(),
+            if telemetry.encrypted {
+                theme.text
             } else {
-                Tone::Warning
-            }),
-        );
+                theme.warning
+            },
+        ));
 
     if let Some(d) = diag {
+        let mut route_parts: Vec<String> = Vec::new();
         if let Some(ref tunnel_badge) = d.via_ssh_badge {
-            diag_badges =
-                diag_badges.child(Badge::new(tunnel_badge.clone(), ct).tone(Tone::Accent));
+            route_parts.push(tunnel_badge.clone());
         }
         if let Some(ref gw_badge) = d.gateway_badge {
-            diag_badges = diag_badges.child(Badge::new(gw_badge.clone(), ct).tone(Tone::Accent));
+            route_parts.push(gw_badge.clone());
         }
+        if !route_parts.is_empty() {
+            diag_rows = diag_rows.child(kv_row(
+                view.msg(RdpKey::DialogFieldViaSsh),
+                route_parts.join(" · ").into(),
+                theme.text,
+            ));
+        }
+
+        let mut caps: Vec<String> = Vec::new();
         if d.egfx_active {
-            diag_badges = diag_badges
-                .child(Badge::new(view.msg(RdpKey::LiveEgfxActive), ct).tone(Tone::Success));
+            caps.push(view.msg(RdpKey::LiveEgfxActive).to_string());
         }
         if d.disp_ready {
-            diag_badges = diag_badges
-                .child(Badge::new(view.msg(RdpKey::LiveDispReady), ct).tone(Tone::Success));
+            caps.push(view.msg(RdpKey::LiveDispReady).to_string());
         }
         if d.cliprdr_ready {
-            diag_badges = diag_badges
-                .child(Badge::new(view.msg(RdpKey::LiveClipReady), ct).tone(Tone::Success));
+            caps.push(view.msg(RdpKey::LiveClipReady).to_string());
         }
         if d.rdpsnd_ready {
-            diag_badges = diag_badges
-                .child(Badge::new(view.msg(RdpKey::LiveAudioReady), ct).tone(Tone::Success));
+            caps.push(view.msg(RdpKey::LiveAudioReady).to_string());
         }
         if d.audio_muted {
-            diag_badges = diag_badges
-                .child(Badge::new(view.msg(RdpKey::LiveAudioMutedBadge), ct).tone(Tone::Warning));
+            caps.push(view.msg(RdpKey::LiveAudioMutedBadge).to_string());
         }
         if d.rdpdr_ready {
-            diag_badges = diag_badges
-                .child(Badge::new(view.msg(RdpKey::LiveDriveReady), ct).tone(Tone::Success));
+            caps.push(view.msg(RdpKey::LiveDriveReady).to_string());
+        }
+        if !caps.is_empty() {
+            diag_rows = diag_rows.child(kv_row(
+                view.msg(RdpKey::LiveSessionDiag),
+                caps.join(" · ").into(),
+                theme.text_muted,
+            ));
         }
     }
 
@@ -323,6 +364,6 @@ pub fn render_rdp_live_controls(
                 ),
         )
         .child(SectionHeader::new(view.msg(RdpKey::LiveSessionDiag), ct))
-        .child(diag_badges)
+        .child(diag_rows)
         .into_any_element()
 }

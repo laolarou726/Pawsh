@@ -22,7 +22,6 @@ shortcuts_hud-trigger-ctrl_shift = Ctrl + Shift
 # Overlay HUD chrome
 shortcuts_hud-hud-title = Keyboard Shortcuts
 shortcuts_hud-hud-release_to_dismiss = Release to dismiss
-shortcuts_hud-hud-pinned_badge = Pinned
 shortcuts_hud-hud-pin_btn = Pin
 shortcuts_hud-hud-pin_tooltip = Pin overlay to search
 shortcuts_hud-hud-settings_tooltip = Shortcuts HUD Settings
@@ -40,12 +39,9 @@ shortcuts_hud-hud-conflict_badge =
        *[other] { $n } conflicts
     }
 shortcuts_hud-hud-conflict_row_badge = Conflict
-shortcuts_hud-hud-custom_row_badge = Custom
 shortcuts_hud-hud-edit_keybindings_btn = Edit Keybindings
 shortcuts_hud-hud-edit_keybindings_tooltip = Edit keybindings in Preferences
 shortcuts_hud-hud-unbound_dash = No key
-shortcuts_hud-hud-footer-hold = Click Pin to keep open & search · Esc to close
-shortcuts_hud-hud-footer-pinned = Click any action to run · Hold { $trigger } anytime to peek
 shortcuts_hud-hud-empty-title = No matching shortcuts
 
 # Categories

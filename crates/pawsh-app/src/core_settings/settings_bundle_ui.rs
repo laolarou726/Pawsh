@@ -17,9 +17,7 @@ use pawsh_components::{
     AcrylicBackdrop, AcrylicSurfaceKind, BackdropQualityTier, Badge, Button, ButtonVariant, Card,
     ControlSize, Divider, IconButton, SectionHeader, Tone,
 };
-use pawsh_config::{
-    BundleWarning, CURRENT_CONFIG_VERSION, DiffChangeKind, FileChangeKind, ImportBundlePreview,
-};
+use pawsh_config::{BundleWarning, DiffChangeKind, FileChangeKind, ImportBundlePreview};
 use pawsh_core::{CoreKey, I18nSnapshot};
 use pawsh_motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::a11y::A11yNodeId;
@@ -82,13 +80,7 @@ pub fn render_settings_bundle_section(
         i18n.msg_shared(AppSettingsKey::AboutSettingsBundleSection),
         comp,
     )
-    .icon(IconName::Download)
-    .badge(
-        Badge::new(format!("v{CURRENT_CONFIG_VERSION}"), comp)
-            .tone(Tone::Neutral)
-            .monospace(true)
-            .size(ControlSize::Xs),
-    );
+    .icon(IconName::Download);
 
     let cb_export = on_action.clone();
     let cb_import = on_action.clone();
@@ -153,22 +145,9 @@ pub fn render_settings_bundle_section(
         .child(
             div()
                 .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(3.0))
-                .child(
-                    div()
-                        .text_size(ui_rem(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child(i18n.msg_shared(AppSettingsKey::AboutSettingsBundleTitle)),
-                )
-                .child(
-                    div()
-                        .text_size(ui_rem(11.5))
-                        .text_color(theme.text_muted)
-                        .child(i18n.msg_shared(AppSettingsKey::AboutSettingsBundleDesc)),
-                ),
+                .text_size(ui_rem(11.5))
+                .text_color(theme.text_muted)
+                .child(i18n.msg_shared(AppSettingsKey::AboutSettingsBundleDesc)),
         )
         .child(actions_row);
 

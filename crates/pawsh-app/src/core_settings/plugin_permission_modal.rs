@@ -5,8 +5,8 @@
 //! interactive per-capability toggles, and declared `NETWORK_IO` / `FILESYSTEM_READ` scopes.
 
 use crate::core_settings::plugin_browser::{
-    PendingPluginPermissionModal, PluginBrowserAction, PluginSignatureBadge, capability_i18n_keys,
-    render_runtime_badge, render_signature_badge,
+    CapabilityRiskUi, PendingPluginPermissionModal, PluginBrowserAction, PluginSignatureBadge,
+    capability_i18n_keys, format_inline_plugin_meta, render_signature_badge,
 };
 use crate::core_settings::plugins_tab::{CorePluginsAction, CorePluginsCallback};
 use crate::i18n::ExternalPluginKey;
@@ -68,30 +68,28 @@ pub fn render_plugin_permission_modal(
         pending.sha256.clone()
     };
 
-    let meta_badges = div()
+    let mut meta_badges = div()
         .w_full()
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(ui_rem(5.0))
-        .child(render_runtime_badge(pending.runtime, i18n, ct))
-        .child(if pending.compatible {
-            Badge::new(
-                crate::core_settings::plugin_browser::format_compat_badge_label(
-                    pending.api_version,
-                    pending.min_pawsh_version.as_deref(),
-                    i18n,
-                ),
-                ct,
-            )
-            .tone(Tone::Success)
-            .size(ControlSize::Xs)
-        } else {
+        .gap(ui_rem(6.0))
+        .child(div().text_size(ui_rem(10.5)).text_color(muted_fg).child(
+            format_inline_plugin_meta(
+                pending.runtime,
+                pending.api_version,
+                pending.min_pawsh_version.as_deref(),
+                i18n,
+            ),
+        ));
+    if !pending.compatible {
+        meta_badges = meta_badges.child(
             Badge::new(i18n.msg_shared(ExternalPluginKey::ExtPluginsCompatBad), ct)
                 .tone(Tone::Danger)
-                .size(ControlSize::Xs)
-        })
-        .child(render_signature_badge(&pending.signature, i18n, ct));
+                .size(ControlSize::Xs),
+        );
+    }
+    meta_badges = meta_badges.child(render_signature_badge(&pending.signature, i18n, ct));
 
     let meta_card = Card::new(ct)
         .padding(10.0)
@@ -245,8 +243,8 @@ pub fn render_plugin_permission_modal(
                             .flex()
                             .flex_col()
                             .gap(ui_rem(1.0))
-                            .child(
-                                div()
+                            .child({
+                                let mut cap_title_row = div()
                                     .flex()
                                     .items_center()
                                     .flex_wrap()
@@ -257,13 +255,16 @@ pub fn render_plugin_permission_modal(
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(ct.text)
                                             .child(i18n.msg_shared(title_key)),
-                                    )
-                                    .child(
+                                    );
+                                if !matches!(cap.risk, CapabilityRiskUi::Low) {
+                                    cap_title_row = cap_title_row.child(
                                         Badge::new(i18n.msg_shared(cap.risk.label_key()), ct)
                                             .tone(cap.risk.tone())
                                             .size(ControlSize::Xs),
-                                    ),
-                            )
+                                    );
+                                }
+                                cap_title_row
+                            })
                             .child(
                                 div()
                                     .text_size(ui_rem(10.5))

@@ -13,9 +13,9 @@ use gpui_kit::{
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, Icon, IconButton,
-    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup, StatusDot,
-    ToggleRow, Tone,
+    Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, Icon, IconButton,
+    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup, ToggleRow,
+    Tone,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
@@ -113,10 +113,16 @@ fn render_auto_configure_card(
     };
 
     let cta: AnyElement = if all_detected_configured {
-        Badge::new(view.msg(CommandBlocksKey::SettingsShellAllConfigured), ct)
-            .tone(Tone::Success)
-            .icon(IconName::Check)
-            .size(ControlSize::Sm)
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .text_size(ui_rem(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ct.success)
+            .child(Icon::new(IconName::Check, 13.0, ct.success))
+            .child(view.msg(CommandBlocksKey::SettingsShellAllConfigured))
             .into_any_element()
     } else {
         Button::new(
@@ -294,7 +300,6 @@ pub fn render_settings_tab(
     let selected_targets = state.targets_for_shell(selected_shell);
     let any_removable = selected_targets.iter().any(|t| t.status.can_remove());
     let selected_status = state.aggregate_shell_status(selected_shell);
-    let (selected_badge_label, selected_badge_tone) = status_badge_info(selected_status, view);
     let copied = state.last_copied_shell == Some(selected_shell);
     let copy_label = if copied {
         view.msg(CommandBlocksKey::SettingsShellCopied)
@@ -427,6 +432,13 @@ pub fn render_settings_tab(
     } else {
         for (idx, target) in selected_targets.into_iter().enumerate() {
             let (t_label, t_tone) = status_badge_info(target.status, view);
+            let t_color = match t_tone {
+                Tone::Success => ct.success,
+                Tone::Warning => ct.warning,
+                Tone::Accent => ct.accent,
+                Tone::Danger => ct.danger,
+                Tone::Neutral => ct.text_muted,
+            };
             target_rows = target_rows.child(
                 div()
                     .id(SharedString::from(format!(
@@ -451,7 +463,6 @@ pub fn render_settings_tab(
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(StatusDot::from_tone(t_tone, ct).size(6.0))
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -472,7 +483,15 @@ pub fn render_settings_tab(
                                     .child(target.path.display().to_string()),
                             ),
                     )
-                    .child(Badge::new(t_label, ct).tone(t_tone).size(ControlSize::Xs)),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_size(ui_rem(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t_color)
+                            .child(t_label),
+                    ),
             );
         }
     }
@@ -512,11 +531,6 @@ pub fn render_settings_tab(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ct.text)
                                 .child(selected_shell.label()),
-                        )
-                        .child(
-                            Badge::new(selected_badge_label, ct)
-                                .tone(selected_badge_tone)
-                                .size(ControlSize::Xs),
                         ),
                 )
                 .child(action_cluster),
@@ -525,14 +539,10 @@ pub fn render_settings_tab(
 
     if selected_status == ProfileIntegrationStatus::ManualDetected {
         snippet_inner = snippet_inner.child(
-            Banner::new(
-                "cmd-blocks-manual-note",
-                view.msg(CommandBlocksKey::SettingsShellManualNote),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .icon(IconName::SquareTerminal)
-            .motion(motion),
+            div()
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .child(view.msg(CommandBlocksKey::SettingsShellManualNote)),
         );
     }
 
@@ -708,14 +718,10 @@ pub fn render_settings_tab(
 
     if auto_inject_active {
         root = root.child(
-            Banner::new(
-                "cmd-blocks-auto-inject-active",
-                view.msg(CommandBlocksKey::SettingsShellAutoInjectActiveNote),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .icon(IconName::Terminal)
-            .motion(motion),
+            div()
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .child(view.msg(CommandBlocksKey::SettingsShellAutoInjectActiveNote)),
         );
     }
 

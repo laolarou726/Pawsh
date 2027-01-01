@@ -78,7 +78,7 @@ pub fn render_panel_positions_section(
                 .child(i18n.msg_shared(AppSettingsKey::WorkspacePanelPositionsEmpty)),
         );
     } else {
-        for (idx, desc) in dockable_panels.iter().enumerate() {
+        for desc in dockable_panels {
             let pid = desc.plugin_id.as_str();
             let effective = plugin_panel_docks
                 .get(pid)
@@ -114,12 +114,9 @@ pub fn render_panel_positions_section(
                 );
             });
 
-            let mut row = SettingRow::new(("ws-panel-dock-row", id_hash), label, ct)
+            let row = SettingRow::new(("ws-panel-dock-row", id_hash), label, ct)
                 .control(seg)
                 .motion(*motion);
-            if idx == 0 {
-                row = row.subtitle(i18n.msg_shared(AppSettingsKey::WorkspacePanelPositionsDesc));
-            }
             group = group.child(row);
         }
     }

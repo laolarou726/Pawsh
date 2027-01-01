@@ -28,7 +28,6 @@ core-prefs-layout-sub_menu = Sub-menu
 core-prefs-layout-flat_tip = Show all sections of a category stacked in one scrollable page
 core-prefs-layout-sub_menu_tip = Browse categories via a macOS-style secondary sub-menu before drilling into a topic
 core-prefs-submenu-back_tip = Back to { $category }
-core-prefs-submenu-hint = Choose a topic above to configure its settings, or switch to Flat view in the header to see all sections together.
 core-prefs-submenu-status_on = On
 core-prefs-submenu-status_off = Off
 core-prefs-submenu-installed_count =
@@ -40,12 +39,12 @@ core-tab-about = About
 core-tab-ai_mcp = AI & MCP
 core-tab-keybindings = Keybindings
 core-tab-workspace = Workspace & Window
-core-tab-desc-terminal = Profiles, shell integration, fonts, cursor, input, bell, command history, and logs
-core-tab-desc-keybindings = Search, record, unbind, and resolve shortcut conflicts
-core-tab-desc-workspace = Language, UI scaling, titlebar, window behavior, close confirmation, sessions, and Quake visor
-core-tab-desc-plugins = Enable built-in features or install external WASM & Lua extensions
-core-tab-desc-about = Version info, updates, release notes, and settings backup or reset
-core-tab-desc-ai_mcp = Local Pawsh MCP server bridge for external AI clients and coding agents
+core-tab-desc-terminal = Profiles, shell, fonts, cursor, input, and logs
+core-tab-desc-keybindings = Search, edit, and resolve shortcut conflicts
+core-tab-desc-workspace = Language, scale, window behavior, and Quake mode
+core-tab-desc-plugins = Built-in features and external extensions
+core-tab-desc-about = Version, updates, release notes, and backup
+core-tab-desc-ai_mcp = Local MCP bridge for external AI tools
 core-ai_mcp-fallback_notice = The built-in AI Assistant plugin is currently inactive. You can still control the local Pawsh MCP server bridge here so external AI tools can connect with approval.
 
 # In-page sub-category filters for multi-section built-in tabs
@@ -67,7 +66,6 @@ core-ws-cat-window = Window & Sessions
 core-ws-cat-window_desc = Session & scrollback restore, startup window size, close confirmation, tab location, always-on-top, and tray
 core-ws-cat-quake = Quake Visor
 core-ws-cat-quake_desc = Quake drop-down visor edge, dimensions, monitor target, blur auto-hide, and layout presets
-core-ws-quake-disabled_hint = Enable Quake Drop-Down above to configure visor options.
 core-plugins-sub-builtin_desc = Enable, disable, and filter Pawsh's built-in modules for appearance, workflow, and remote transports
 core-plugins-sub-external_desc = Install, update, and manage external WASM & Lua extensions, catalogs, and capabilities
 core-about-cat-all = All
@@ -82,20 +80,12 @@ core-term-overview-profile = Profile
 core-term-overview-font = Font
 core-term-overview-scrollback = Scrollback
 core-term-overview-shell = Shell Integration
-core-term-badge-bell_off = Bell Off
-core-term-badge-bell_visual = Visual Bell
-core-term-badge-bell_sound = Audio Bell
-core-term-badge-bell_both = Visual + Audio
-core-term-badge-paste_guard = Paste Guard
-core-term-badge-log_off = Logs Off
 core-term-badge-scrollback_k = { $lines } lines
 core-term-badge-shell_prefix = Shell: { $mode }
 core-ws-overview-scale = Scale & Density
 core-ws-overview-restore = Session Restore
 core-ws-overview-quake = Quake Visor
 core-ws-overview-language = Language
-core-ws-badge-restore_on = Restore On
-core-ws-badge-restore_off = Restore Off
 core-plugins-overview-builtin = Built-in Modules
 core-plugins-overview-external = External Extensions
 core-plugins-overview-faulted =
@@ -105,9 +95,6 @@ core-plugins-overview-faulted =
     }
 core-plugins-overview-core_only = Core Only
 core-about-channel_label = Update Channel
-core-about-channel_auto = { $channel } · Auto
-core-about-channel_manual = { $channel } · Manual
-core-about-schema_badge = Schema v{ $version }
 core-about-release_date = Released { $date }
 
 # Generic settings action
@@ -159,11 +146,11 @@ core-shell_integration-mode-label = Injection Mode
 core-shell_integration-mode-auto = Auto
 core-shell_integration-mode-manual = Manual
 core-shell_integration-mode-off = Off
-core-shell_integration-mode-desc-auto = Injects OSC 133/7/1337 at spawn without editing rc files (new tabs)
+core-shell_integration-mode-desc-auto = Enable shell integration at startup without editing rc files (new tabs)
 core-shell_integration-mode-desc-manual = Skip automatic injection; configure shell rc files manually
 core-shell_integration-mode-desc-off = Disable shell integration for new local tabs
 core-shell_integration-legacy-label = Legacy RC-File Patches
-core-shell_integration-legacy-subtitle = Detect and remove old Pawsh OSC 133 blocks from shell rc files
+core-shell_integration-legacy-subtitle = Detect and remove old Pawsh shell integration blocks from shell rc files
 core-shell_integration-legacy-scan_btn = Scan RC Files
 core-shell_integration-legacy-rescan_btn = Rescan
 core-shell_integration-legacy-scanning = Scanning…
@@ -280,7 +267,7 @@ core-paste_safety-always_protected = Always Confirm in Protected Environments
 # Bell settings (visual + audio)
 core-audio_bell-section = BELL
 core-bell-visual_bell-title = Visual Bell
-core-bell-visual_bell-subtitle = Briefly highlight the terminal pane border when a bell (BEL) is received
+core-bell-visual_bell-subtitle = Briefly highlight the terminal pane border when a bell fires
 core-audio_bell-mode_label = Sound
 core-audio_bell-mode-off = Off
 core-audio_bell-mode-system = System
@@ -322,6 +309,7 @@ core-logging-dir_fallback_warning = Configured log directory "{ $path }" is unav
 
 # Setup wizard (OOBE launcher) & quick links
 core-oobe-section = SETUP WIZARD
+core-oobe-row_title = First-Run Setup
 core-oobe-desc = Choose theme, font, default shell, and plugins
 core-oobe-run_btn = Run Setup Wizard
 core-quick_link-backup-title = Settings Backup & Reset
@@ -395,7 +383,6 @@ core-updates-install_kind-linux_rpm = Linux RPM Package
 core-updates-install_kind-linux_deb = Linux Debian Package
 core-updates-install_kind-linux_aur = Linux AUR Package
 core-updates-install_kind-linux_nix = Linux Nix Flake
-core-updates-pkg_managed-badge = Package Manager
 core-updates-install_kind-development = Development Build
 core-updates-install_kind-manual = Manual Install
 
@@ -479,7 +466,7 @@ core-keybindings-empty = No matching shortcuts
 # Workspace & Window tab
 core-workspace-section-ui_scale = INTERFACE SCALING & DENSITY
 core-workspace-ui_scale-title = Overall UI Scale
-core-workspace-ui_scale-desc = Scales chrome, status bar, settings, tooltips, and command block action pills independently of terminal font size
+core-workspace-ui_scale-desc = Scales the interface independently of terminal font size
 core-workspace-ui_scale-reset = Reset (100%)
 core-workspace-ui_density-title = Interface Density
 core-workspace-ui_density-desc = Choose Comfortable for generous spacing or Compact for tighter bars, controls, and dialogs
@@ -585,14 +572,13 @@ core-prefs-search-matched_prefix = Matched:
 core-prefs-search-plugin_active = Active
 core-prefs-search-plugin_inactive = Inactive
 core-prefs-search-open_hint = Open
-core-prefs-search-matched_section = Matched: { $title }
 core-prefs-search-dismiss_highlight = Dismiss highlight
 core-prefs-search-kbd_hint = ↑↓ Navigate · Enter Open · Esc Close
 
 # Core Terminal -> Command History & Ghost Text settings (P2.4)
 core-history-section = COMMAND HISTORY & GHOST TEXT
 core-history-enabled-title = Record Command History
-core-history-enabled-subtitle = Store completed OSC 133 commands locally with automatic secret redaction
+core-history-enabled-subtitle = Save completed commands locally with automatic secret redaction
 core-history-ghost_text-title = Fish-Style Ghost Text Suggestions
 core-history-ghost_text-subtitle = Show dimmed inline suffix after cursor (Right/End to accept, Alt+Right for next word)
 core-history-ctrl_r_mode-title = Ctrl+R Behavior
@@ -628,19 +614,19 @@ core-terminal-emulation-ambiguous_width-desc = Cell width for ambiguous Unicode 
 core-terminal-emulation-ambiguous_width-narrow = Narrow (1)
 core-terminal-emulation-ambiguous_width-wide = Wide (2)
 core-terminal-emulation-minimum_contrast-title = Minimum Contrast
-core-terminal-emulation-minimum_contrast-desc = Auto-adjust foreground colors to meet WCAG luminance contrast floors
+core-terminal-emulation-minimum_contrast-desc = Auto-adjust foreground colors to maintain readable contrast
 core-terminal-emulation-minimum_contrast-off = Off
 core-terminal-emulation-minimum_contrast-aa = 4.5 AA
 core-terminal-emulation-minimum_contrast-aaa = 7.0 AAA
 core-terminal-emulation-experimental_bidi-title = Experimental Bidi / RTL
-core-terminal-emulation-experimental_bidi-desc = Per-row UAX #9 visual reordering for Hebrew and Arabic scripts
+core-terminal-emulation-experimental_bidi-desc = Per-row bidirectional visual reordering for Hebrew and Arabic scripts
 
 # Workspace Scrollback Persistence (P2.5)
 core-workspace-persist_scrollback-title = Persist Scrollback on Restore
 core-workspace-persist_scrollback-desc = Save compressed per-pane scrollback history for workspace restore
 core-workspace-scrollback_max_lines-title = Saved Scrollback Limit
 core-workspace-encrypt_scrollback-title = Encrypt Scrollback at Rest
-core-workspace-encrypt_scrollback-desc = Encrypt saved scrollback with AES-256-GCM using an OS keychain key
+core-workspace-encrypt_scrollback-desc = Encrypt saved scrollback using a key in your OS keychain
 
 # Workspace Side Panel Positions (Left / Right) (P5.7)
 core-workspace-section-panel_positions = PANEL POSITIONS (LEFT / RIGHT)
@@ -676,8 +662,8 @@ core-about-settings_bundle-import_modal-warn_unknown =
         [one] { $count } unknown key
        *[other] { $count } unknown keys
     } will be ignored: { $keys }
-core-about-settings_bundle-import_modal-warn_migration = Config schema will be upgraded automatically from v{ $from_ver } to v{ $to_ver }.
-core-about-settings_bundle-import_modal-warn_future = Bundle uses newer config schema v{ $file_ver } (supported: v{ $supported_ver }); loaded best-effort.
+core-about-settings_bundle-import_modal-warn_migration = Settings format will be upgraded automatically from v{ $from_ver } to v{ $to_ver }.
+core-about-settings_bundle-import_modal-warn_future = Bundle uses a newer format (v{ $file_ver }, supported: v{ $supported_ver }); unsupported options will be skipped.
 core-about-settings_bundle-import_modal-warn_redacted =
     Bundle contains { $count ->
         [one] { $count } redacted placeholder

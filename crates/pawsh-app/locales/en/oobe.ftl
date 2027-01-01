@@ -27,7 +27,7 @@ oobe-lang-follow_system-badge = Follow System ({ $locale })
 oobe-lang-en-title = English
 oobe-lang-en-preview = Terminal · Themes · Plugins
 oobe-lang-zh-title = 简体中文
-oobe-lang-zh-preview = 终端 · 主题配色 · 插件生态
+oobe-lang-zh-preview = 终端 · 主题配色 · 插件扩展
 oobe-lang-selected_badge = Active
 
 # Step 2 — Theme & Colors
@@ -77,7 +77,7 @@ oobe-theme-blink-pulse = Pulse
 # Motion & Low-End PC Performance
 oobe-motion-section = Motion & Performance
 oobe-motion-header_label = Motion: { $preset }
-oobe-motion-header_tooltip = Click to cycle animation preset (Balanced / Low-End PC / Off)
+oobe-motion-header_tooltip = Click to cycle animation preset (Balanced / Reduced / Off)
 oobe-motion-preset-ultra = Full
 oobe-motion-preset-balanced = Balanced
 oobe-motion-preset-low_end = Reduced
@@ -174,11 +174,11 @@ oobe-summary-plugins-value = { $preset } · { $enabled } of { $total } enabled
 oobe-summary-plugins-none = Core only
 oobe-summary-motion-title = Motion
 oobe-cloud_sync-section-title = Encrypted Cloud Sync (Optional)
-oobe-cloud_sync-auto_toggle-title = Enable debounced auto-sync
-oobe-cloud_sync-auto_toggle-desc = Push encrypted changes after debounce delay once a provider is configured.
-oobe-cloud_sync-interval-label = Debounce interval
+oobe-cloud_sync-auto_toggle-title = Enable auto-sync
+oobe-cloud_sync-auto_toggle-desc = Push encrypted changes after a short delay once a provider is configured.
+oobe-cloud_sync-interval-label = Sync delay
 oobe-cloud_sync-interval-secs = { $secs }s
 oobe-cloud_sync-interval-mins = { $mins }m
 oobe-summary-cloud_sync-title = Cloud Sync
 oobe-summary-cloud_sync-off = Auto-sync off (manual)
-oobe-summary-cloud_sync-on = Auto-sync on · { $interval } debounce
+oobe-summary-cloud_sync-on = Auto-sync on · { $interval } delay

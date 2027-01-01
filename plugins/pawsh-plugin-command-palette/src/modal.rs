@@ -559,10 +559,12 @@ pub(crate) fn render_command_palette_modal_cached(
 
     if metrics.scale.to_design(f32::from(card_w)) >= 380.0 {
         footer = footer.child(
-            Badge::new(view.msg(PaletteKey::FooterCommandsPrefix), components)
-                .tone(Tone::Neutral)
-                .bordered(true)
-                .size(ControlSize::Xs),
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(ui_rem(10.5))
+                .text_color(components.text_muted)
+                .child(view.msg(PaletteKey::FooterCommandsPrefix)),
         );
     }
 
@@ -749,8 +751,7 @@ fn render_palette_item(
         )
         .into_any_element(),
         PaletteItem::Snippet(snippet) => {
-            render_snippet_row(idx, snippet, is_selected, i18n, theme, policy, sink)
-                .into_any_element()
+            render_snippet_row(idx, snippet, is_selected, theme, policy, sink).into_any_element()
         }
         PaletteItem::Command(spec) => render_command_row(
             idx,
@@ -809,7 +810,6 @@ fn render_snippet_row(
     idx: usize,
     snippet: &SnippetSummary,
     is_selected: bool,
-    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     policy: MotionPolicy,
     sink: &HostActionSink,
@@ -823,27 +823,17 @@ fn render_snippet_row(
     } else {
         format!("{} · {}", snippet.command, snippet.description)
     };
-    let badge_text = snippet
+    let folder_label = snippet
         .folder
         .as_deref()
-        .filter(|f| !f.trim().is_empty())
-        .map_or_else(
-            || i18n.msg_shared(PaletteKey::BadgeSnippet),
-            SharedString::new,
-        );
+        .map(str::trim)
+        .filter(|f| !f.is_empty());
 
-    let row = ListRow::new(("cp-item", idx), snippet.title.clone(), &theme.components)
+    let mut row = ListRow::new(("cp-item", idx), snippet.title.clone(), &theme.components)
         .icon(IconName::Code)
         .subtitle(subtitle)
         .selected(is_selected)
         .compact(true)
-        .trailing(
-            Badge::new(badge_text, &theme.components)
-                .tone(Tone::Accent)
-                .bordered(false)
-                .max_width(130.0)
-                .size(ControlSize::Xs),
-        )
         .motion(policy)
         .on_click(move |window, cx| {
             act(
@@ -855,6 +845,18 @@ fn render_snippet_row(
                 cx,
             );
         });
+    if let Some(folder) = folder_label {
+        row = row.trailing(
+            div()
+                .max_w(ui_rem(130.0))
+                .flex_shrink_0()
+                .text_size(ui_rem(11.0))
+                .text_color(theme.components.text_muted)
+                .whitespace_nowrap()
+                .truncate()
+                .child(SharedString::new(folder)),
+        );
+    }
 
     div().w_full().flex_shrink_0().px(ui_rem(8.0)).child(row)
 }
@@ -886,10 +888,7 @@ fn render_command_row(
         LocalizedTextExt::into_shared,
     );
 
-    let badge = spec
-        .shortcut_hint()
-        .map(|s| (SharedString::new(s), true))
-        .or_else(|| (!cat_text.is_empty()).then_some((cat_text, false)));
+    let shortcut_hint = spec.shortcut_hint().map(SharedString::new);
 
     let mut row = ListRow::new(("cp-item", idx), title_text, &theme.components)
         .icon(icon_source)
@@ -911,14 +910,25 @@ fn render_command_row(
         .gap(ui_rem(6.0))
         .flex_shrink_0();
 
-    if let Some((hint, is_shortcut)) = badge {
+    if let Some(hint) = shortcut_hint {
         trailing = trailing.child(
             Badge::new(hint, &theme.components)
                 .tone(Tone::Neutral)
-                .bordered(is_shortcut)
-                .monospace(is_shortcut)
+                .bordered(true)
+                .monospace(true)
                 .max_width(140.0)
                 .size(ControlSize::Xs),
+        );
+    } else if !cat_text.is_empty() {
+        trailing = trailing.child(
+            div()
+                .max_w(ui_rem(140.0))
+                .flex_shrink_0()
+                .text_size(ui_rem(11.0))
+                .text_color(theme.components.text_muted)
+                .whitespace_nowrap()
+                .truncate()
+                .child(cat_text),
         );
     }
 

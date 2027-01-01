@@ -13,7 +13,6 @@ pawsh_core::define_catalog! {
         SectionQuickConnect => "section.quick_connect",
         SectionSnippets => "section.snippets",
         SectionCommands => "section.commands",
-        BadgeSnippet => "badge.snippet",
         FooterWithProviders => "footer.with_providers",
         FooterWithProvidersNoSplit => "footer.with_providers_no_split",
         FooterCommandsOnly => "footer.commands_only",

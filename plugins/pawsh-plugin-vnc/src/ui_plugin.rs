@@ -39,8 +39,7 @@ use pawsh_core::{
 };
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginActions, PluginCapabilities,
-    SettingsBadgeTone, SettingsSearchItem, SettingsSubSectionDescriptor, SettingsTabDescriptor,
-    StatusAlign,
+    SettingsSearchItem, SettingsSubSectionDescriptor, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, IconButton,
@@ -901,14 +900,11 @@ impl VncUiPlugin {
                 let c_sink = Rc::clone(sink);
                 let e_sink = Rc::clone(sink);
                 let d_sink = Rc::clone(sink);
-                let badge = if matches!(
+                let tls_badge = matches!(
                     host.security_mode,
                     VncSecurityMode::TlsWrapper | VncSecurityMode::RequireTls
-                ) {
-                    view.msg(VncKey::QcBadgeVncs)
-                } else {
-                    view.msg(VncKey::QcBadgeVnc)
-                };
+                )
+                .then(|| view.msg(VncKey::QcBadgeVncs));
                 let is_row_editing = self.draft.editing_id.as_deref() == Some(host.id.as_str());
                 saved_col = saved_col.child(
                     ListRow::new(("vnc-saved-row", idx), host.display_name(), ct)
@@ -941,8 +937,10 @@ impl VncUiPlugin {
                                     .tone(Tone::Accent),
                                 );
                             }
+                            if let Some(badge) = tls_badge {
+                                trailing = trailing.child(Badge::new(badge, ct).tone(Tone::Accent));
+                            }
                             trailing
-                                .child(Badge::new(badge, ct).tone(Tone::Accent))
                                 .child(
                                     IconButton::new(("vnc-edit-btn", idx), IconName::Edit, ct)
                                         .variant(ButtonVariant::Ghost)
@@ -1248,30 +1246,27 @@ impl VncUiPlugin {
         }
 
         let allow_insecure_label = view.msg(VncKey::DialogFieldAllowInsecureAuth);
-        modal = modal.child(
-            SettingsGroup::new(ct).motion(motion).child(
-                ToggleRow::new(
-                    "vnc-draft-allow-insecure-auth",
-                    allow_insecure_label.clone(),
-                    self.draft.allow_insecure_auth,
-                    ct,
-                )
-                .subtitle(view.msg(VncKey::DialogHintAllowInsecureAuth))
-                .a11y_label(allow_insecure_label)
-                .size(ControlSize::Sm)
-                .motion(motion)
-                .on_toggle(move |w, cx| {
-                    insecure_auth_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            VncUiMsg::ToggleDraftAllowInsecureAuth,
-                        ),
-                        w,
-                        cx,
-                    );
-                }),
-            ),
-        );
+        let mut insecure_toggle = ToggleRow::new(
+            "vnc-draft-allow-insecure-auth",
+            allow_insecure_label.clone(),
+            self.draft.allow_insecure_auth,
+            ct,
+        )
+        .a11y_label(allow_insecure_label)
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_toggle(move |w, cx| {
+            insecure_auth_sink(
+                HostAction::plugin_message(PLUGIN_ID, VncUiMsg::ToggleDraftAllowInsecureAuth),
+                w,
+                cx,
+            );
+        });
+        if !self.draft.allow_insecure_auth {
+            insecure_toggle =
+                insecure_toggle.subtitle(view.msg(VncKey::DialogHintAllowInsecureAuth));
+        }
+        modal = modal.child(SettingsGroup::new(ct).motion(motion).child(insecure_toggle));
 
         if self.draft.allow_insecure_auth {
             modal = modal.child(
@@ -2114,31 +2109,36 @@ impl UiPlugin for VncUiPlugin {
         let s4 = Rc::clone(sink);
         let s5 = Rc::clone(sink);
 
-        let mut badges = div().w_full().flex().flex_wrap().gap(px(4.0));
+        let mut meta_parts: Vec<String> = Vec::new();
+        let mut security_color = view.theme.text_muted;
         if let Some(ref st) = info {
             if let Some(ref tunnel_badge) = st.via_ssh_badge {
-                badges = badges.child(Badge::new(tunnel_badge.clone(), ct).tone(Tone::Accent));
+                meta_parts.push(tunnel_badge.clone());
             }
             if !st.rfb_version.is_empty() {
-                badges = badges.child(Badge::new(st.rfb_version, ct).tone(Tone::Neutral));
+                meta_parts.push(st.rfb_version.to_string());
             }
             if !st.security_label.is_empty() {
-                badges = badges.child(Badge::new(st.security_label, ct).tone(if st.encrypted {
-                    Tone::Success
-                } else {
-                    Tone::Warning
-                }));
+                meta_parts.push(st.security_label.to_string());
+                if !st.encrypted {
+                    security_color = view.theme.warning;
+                }
             }
             if st.continuous_updates_active {
-                badges = badges.child(Badge::new("Continuous", ct).tone(Tone::Accent));
+                meta_parts.push(view.msg(VncKey::LiveCapContinuous).to_string());
             }
             if st.extended_desktop_size_supported {
-                badges = badges.child(Badge::new("Resize", ct).tone(Tone::Accent));
+                meta_parts.push(view.msg(VncKey::LiveCapResize).to_string());
             }
             if st.qemu_extended_keys_supported {
-                badges = badges.child(Badge::new("Ext Keys", ct).tone(Tone::Neutral));
+                meta_parts.push(view.msg(VncKey::LiveCapExtKeys).to_string());
             }
         }
+        let meta_line = div()
+            .w_full()
+            .text_size(ui_rem(11.0))
+            .text_color(security_color)
+            .child(meta_parts.join(" · "));
 
         let section = div()
             .w_full()
@@ -2146,7 +2146,7 @@ impl UiPlugin for VncUiPlugin {
             .flex_col()
             .gap(px(8.0))
             .child(SectionHeader::new(view.msg(VncKey::LiveSecProtocol), ct))
-            .child(badges)
+            .child(meta_line)
             .child(labeled_field(
                 view.msg(VncKey::LiveEncoding),
                 {
@@ -2345,33 +2345,34 @@ impl UiPlugin for VncUiPlugin {
         let Some(info) = self.shared.read().live_sessions.get(&session.id).cloned() else {
             return Vec::new();
         };
-        let ct = &view.theme.components;
-        let mut pills = Vec::with_capacity(4);
+        let theme = view.theme;
+        let mut parts: Vec<String> = vec!["VNC".to_string()];
         if let Some(tunnel_badge) = info.via_ssh_badge {
-            pills.push(
-                Badge::new(tunnel_badge, ct)
-                    .tone(Tone::Accent)
-                    .into_any_element(),
-            );
+            parts.push(tunnel_badge);
         }
-        pills.push(
-            Badge::new(info.rfb_version, ct)
-                .tone(Tone::Neutral)
-                .into_any_element(),
-        );
-        pills.push(
-            Badge::new(info.security_label, ct)
-                .tone(if info.encrypted {
-                    Tone::Success
-                } else {
-                    Tone::Warning
-                })
-                .into_any_element(),
-        );
-        if info.continuous_updates_active {
-            pills.push(Badge::new("CU", ct).tone(Tone::Accent).into_any_element());
+        if !info.security_label.is_empty() {
+            parts.push(info.security_label.to_string());
         }
-        pills
+        let seg_color = if info.encrypted {
+            theme.text_muted
+        } else {
+            theme.warning
+        };
+        vec![
+            div()
+                .id("vnc-status-segment")
+                .h(ui_rem(view.chrome_metrics().status_segment_h))
+                .px(ui_rem(7.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(seg_color)
+                .child(parts.join(" · "))
+                .into_any_element(),
+        ]
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
@@ -2404,19 +2405,7 @@ impl UiPlugin for VncUiPlugin {
         if tab_id != TAB_VNC {
             return Vec::new();
         }
-        let cfg = self.shared.read().config.clone();
-        let fps_label = format_vnc_fps_label(cfg.default_target_fps, view);
-        let security_badge = format!(
-            "{} · {}",
-            cfg.default_security_mode.label(),
-            cfg.default_tls_cert_policy.label()
-        );
-        let security_tone = match cfg.default_tls_cert_policy {
-            VncTlsCertPolicy::AcceptInvalid => SettingsBadgeTone::Warning,
-            VncTlsCertPolicy::Strict => SettingsBadgeTone::Success,
-            VncTlsCertPolicy::Tofu => SettingsBadgeTone::Neutral,
-        };
-        let display_badge = format!("{} · {fps_label}", cfg.default_encoding_preset.label());
+        let _ = view;
 
         vec![
             SettingsSubSectionDescriptor::new(
@@ -2425,15 +2414,6 @@ impl UiPlugin for VncUiPlugin {
                 VncKey::SubHostsDesc.key(),
             )
             .with_icon_path(IconName::ScreenShare.asset_path())
-            .with_badge(
-                view.fmt(VncKey::settings_saved_count(cfg.hosts.len()))
-                    .to_string(),
-                if cfg.hosts.is_empty() {
-                    SettingsBadgeTone::Neutral
-                } else {
-                    SettingsBadgeTone::Accent
-                },
-            )
             .with_keywords([
                 VncKey::SettingsOpenConnect.key(),
                 "hosts",
@@ -2446,7 +2426,6 @@ impl UiPlugin for VncUiPlugin {
                 VncKey::SubSecurityDesc.key(),
             )
             .with_icon_path(IconName::ShieldCheck.asset_path())
-            .with_badge(security_badge, security_tone)
             .with_keywords([
                 VncKey::DialogFieldSecurity.key(),
                 VncKey::DialogFieldTlsPolicy.key(),
@@ -2464,7 +2443,6 @@ impl UiPlugin for VncUiPlugin {
                 VncKey::SubDisplayDesc.key(),
             )
             .with_icon_path(IconName::Sliders.asset_path())
-            .with_badge(display_badge, SettingsBadgeTone::Neutral)
             .with_keywords([
                 VncKey::SettingsSecCodec.key(),
                 VncKey::DialogFieldEncoding.key(),
@@ -2687,102 +2665,70 @@ fn render_vnc_overview_header(
     let motion = view.effective_motion();
     let open_sink = Rc::clone(sink);
 
-    let sec_tone = match cfg.default_tls_cert_policy {
-        VncTlsCertPolicy::AcceptInvalid => Tone::Warning,
-        VncTlsCertPolicy::Strict => Tone::Success,
-        VncTlsCertPolicy::Tofu => Tone::Neutral,
-    };
     let fps_label = format_vnc_fps_label(cfg.default_target_fps, view);
+    let cert_policy_label = match cfg.default_tls_cert_policy {
+        VncTlsCertPolicy::Tofu => view.msg(VncKey::CertPolicyTofu),
+        VncTlsCertPolicy::Strict => view.msg(VncKey::CertPolicyStrict),
+        VncTlsCertPolicy::AcceptInvalid => view.msg(VncKey::CertPolicyAcceptInvalid),
+    };
+    let summary_line = format!(
+        "{} · {} · {} · {} · {fps_label} · {}",
+        view.fmt(VncKey::settings_saved_count(cfg.hosts.len())),
+        cfg.default_security_mode.label(),
+        cert_policy_label,
+        cfg.default_encoding_preset.label(),
+        view.fmt(VncKey::settings_certs_count(cfg.known_certs.len())),
+    );
 
-    let mut body = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(8.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(ui_rem(160.0))
-                        .flex()
-                        .flex_col()
-                        .gap(ui_rem(2.0))
-                        .child(
-                            div()
-                                .text_size(ui_rem(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(view.msg(VncKey::SidebarSectionTitle)),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui_rem(11.5))
-                                .text_color(theme.text_muted)
-                                .child(view.fmt(VncKey::settings_saved_count(cfg.hosts.len()))),
-                        ),
+    let mut body = div().w_full().flex().flex_col().gap(ui_rem(8.0)).child(
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(ui_rem(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(ui_rem(160.0))
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(2.0))
+                    .child(
+                        div()
+                            .text_size(ui_rem(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(view.msg(VncKey::SidebarSectionTitle)),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui_rem(11.5))
+                            .text_color(theme.text_muted)
+                            .truncate()
+                            .child(summary_line),
+                    ),
+            )
+            .child(
+                Button::new(
+                    "vnc-overview-open-connect",
+                    view.msg(VncKey::SettingsOpenConnect),
+                    ct,
                 )
-                .child(
-                    Button::new(
-                        "vnc-overview-open-connect",
-                        view.msg(VncKey::SettingsOpenConnect),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::ScreenShare)
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        open_sink(
-                            HostAction::plugin_message(PLUGIN_ID, VncUiMsg::OpenConnectDialog),
-                            w,
-                            cx,
-                        );
-                    }),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(
-                    Badge::new(
-                        format!(
-                            "{} · {}",
-                            cfg.default_security_mode.label(),
-                            cfg.default_tls_cert_policy.label()
-                        ),
-                        ct,
-                    )
-                    .tone(sec_tone)
-                    .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        format!("{} · {fps_label}", cfg.default_encoding_preset.label()),
-                        ct,
-                    )
-                    .tone(Tone::Accent)
-                    .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        view.fmt(VncKey::settings_certs_count(cfg.known_certs.len())),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-                ),
-        );
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .icon(IconName::ScreenShare)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    open_sink(
+                        HostAction::plugin_message(PLUGIN_ID, VncUiMsg::OpenConnectDialog),
+                        w,
+                        cx,
+                    );
+                }),
+            ),
+    );
 
     if cfg.default_tls_cert_policy == VncTlsCertPolicy::AcceptInvalid {
         body = body.child(
@@ -2941,14 +2887,11 @@ fn render_vnc_hosts_list(
             let r_sink = Rc::clone(sink);
             let e_sink = Rc::clone(sink);
             let d_sink = Rc::clone(sink);
-            let badge = if matches!(
+            let tls_badge = matches!(
                 host.security_mode,
                 VncSecurityMode::TlsWrapper | VncSecurityMode::RequireTls
-            ) {
-                view.msg(VncKey::QcBadgeVncs)
-            } else {
-                view.msg(VncKey::QcBadgeVnc)
-            };
+            )
+            .then(|| view.msg(VncKey::QcBadgeVncs));
             hosts_col = hosts_col.child(
                 ListRow::new(("vnc-settings-host-row", idx), host.display_name(), ct)
                     .subtitle(host.display_subtitle())
@@ -2964,13 +2907,16 @@ fn render_vnc_hosts_list(
                             cx,
                         );
                     })
-                    .trailing(
-                        div()
+                    .trailing({
+                        let mut trailing = div()
                             .flex()
                             .items_center()
                             .gap(px(4.0))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(Badge::new(badge, ct).tone(Tone::Accent))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                        if let Some(badge) = tls_badge {
+                            trailing = trailing.child(Badge::new(badge, ct).tone(Tone::Accent));
+                        }
+                        trailing
                             .child(
                                 IconButton::new(
                                     ("vnc-settings-host-edit", idx),
@@ -3017,8 +2963,8 @@ fn render_vnc_hosts_list(
                                         cx,
                                     );
                                 }),
-                            ),
-                    ),
+                            )
+                    }),
             );
         }
     }

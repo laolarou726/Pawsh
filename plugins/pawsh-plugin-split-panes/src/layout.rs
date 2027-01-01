@@ -86,14 +86,6 @@ impl Render for PaneDragPreview {
             .gap(ui_rem(6.0))
             .child(
                 div()
-                    .w(ui_rem(7.0))
-                    .h(ui_rem(7.0))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(self.accent),
-            )
-            .child(
-                div()
                     .max_w(ui_rem(180.0))
                     .min_w(ui_rem(0.0))
                     .text_size(ui_rem(12.0))

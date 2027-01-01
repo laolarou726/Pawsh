@@ -53,8 +53,6 @@ pub struct PluginsFilterCache {
     fingerprint: u64,
     structure_hash: u64,
     category_totals: [usize; 4],
-    category_match_counts: [usize; 4],
-    total_matched: usize,
     visible_count: usize,
     effective_category: Option<PluginDisplayCategory>,
     rows: Rc<[PluginVirtualRow]>,
@@ -306,8 +304,6 @@ fn resolve_cached_plugins(
         fingerprint: fp,
         structure_hash,
         category_totals,
-        category_match_counts,
-        total_matched,
         visible_count,
         effective_category,
         rows: Rc::from(rows),
@@ -432,7 +428,6 @@ pub(crate) fn render_plugins_tab_with_options(
     let cached = resolve_cached_plugins(ui_state, descriptors, i18n);
     let query_non_empty = !ui_state.search_input.text().trim().is_empty();
     let effective_category = cached.effective_category;
-    let total_matched = cached.total_matched;
     let visible_count = cached.visible_count;
     let is_filtered = query_non_empty || effective_category.is_some();
 
@@ -452,8 +447,6 @@ pub(crate) fn render_plugins_tab_with_options(
     let category_chips = render_category_filter_bar(
         effective_category,
         &cached.category_totals,
-        &cached.category_match_counts,
-        total_matched,
         i18n,
         comp,
         *motion,
@@ -611,13 +604,11 @@ fn render_search_bar(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "filter chip bar receives category totals, match counts, theme, and callback"
+    reason = "filter chip bar receives category totals, theme, motion, and callback"
 )]
 fn render_category_filter_bar(
     effective_category: Option<PluginDisplayCategory>,
     category_totals: &[usize; 4],
-    category_match_counts: &[usize; 4],
-    total_matched: usize,
     i18n: &I18nSnapshot,
     comp: &pawsh_components::ComponentTheme,
     motion: MotionPolicy,
@@ -633,10 +624,7 @@ fn render_category_filter_bar(
         .child(
             Chip::new(
                 "plugins-cat-all",
-                format!(
-                    "{} ({total_matched})",
-                    i18n.msg(AppSettingsKey::PluginsFilterAll)
-                ),
+                i18n.msg_shared(AppSettingsKey::PluginsFilterAll),
                 comp,
             )
             .active(effective_category.is_none())
@@ -655,11 +643,10 @@ fn render_category_filter_bar(
             continue;
         }
         let cat_cb = Rc::clone(on_action);
-        let match_count = category_match_counts[idx];
         bar = bar.child(
             Chip::new(
                 SharedString::from(format!("plugins-cat-{}", cat.slug())),
-                format!("{} ({match_count})", i18n.msg(cat.i18n_key())),
+                i18n.msg_shared(cat.i18n_key()),
                 comp,
             )
             .icon(cat.icon())
@@ -765,13 +752,6 @@ fn render_plugin_card(
     let is_active = desc.state == PluginState::Active;
     let is_faulted = desc.state == PluginState::Faulted;
 
-    let status_dot_color = if is_faulted {
-        comp.danger
-    } else if is_active {
-        comp.success
-    } else {
-        theme.text_muted.alpha(0.45)
-    };
     let status_label = is_faulted.then(|| i18n.msg_shared(CoreKey::PluginsFaulted));
 
     let plugin_id = manifest.id.clone();
@@ -804,14 +784,6 @@ fn render_plugin_card(
         .gap(ui_rem(6.0))
         .child(
             div()
-                .w(ui_rem(6.0))
-                .h(ui_rem(6.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(status_dot_color),
-        )
-        .child(
-            div()
                 .min_w(ui_rem(0.0))
                 .text_size(ui_rem(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -823,14 +795,6 @@ fn render_plugin_card(
                 .whitespace_nowrap()
                 .truncate()
                 .child(localized_name),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_size(ui_rem(10.0))
-                .text_color(theme.text_muted.alpha(0.75))
-                .child(format!("v{}", manifest.version)),
         );
     if let Some(label) = status_label {
         title_row = title_row.child(

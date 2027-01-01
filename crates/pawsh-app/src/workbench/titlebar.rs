@@ -704,14 +704,6 @@ impl Render for CoreTabDragPreview {
             .gap(ui_rem(6.0))
             .child(
                 div()
-                    .w(ui_rem(7.0))
-                    .h(ui_rem(7.0))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(self.accent),
-            )
-            .child(
-                div()
                     .max_w(ui_rem(180.0))
                     .min_w(px(0.0))
                     .text_size(ui_rem(12.0))
@@ -1140,14 +1132,6 @@ fn render_right_toolbar(
                 .gap(ui_rem(4.0))
                 .flex_shrink_0()
                 .window_control_area(WindowControlArea::Drag)
-                .child(
-                    div()
-                        .w(ui_rem(5.0))
-                        .h(ui_rem(5.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(rgb_to_hsla(badge_rgb, 1.0)),
-                )
                 .child(
                     div()
                         .min_w(px(0.0))

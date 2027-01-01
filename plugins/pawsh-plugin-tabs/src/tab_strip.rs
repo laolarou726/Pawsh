@@ -40,6 +40,7 @@ use std::sync::Arc;
 pub(crate) struct TabDragPreview {
     pub(crate) label: SharedString,
     pub(crate) accent: Hsla,
+    pub(crate) dot_color: Option<Hsla>,
     pub(crate) bg: Hsla,
     pub(crate) fg: Hsla,
     pub(crate) border: Hsla,
@@ -62,30 +63,32 @@ impl Render for TabDragPreview {
             .flex()
             .flex_row()
             .items_center()
-            .gap(ui_rem(6.0))
-            .child(
+            .gap(ui_rem(6.0));
+        if let Some(dot_color) = self.dot_color {
+            pill = pill.child(
                 div()
                     .w(ui_rem(7.0))
                     .h(ui_rem(7.0))
                     .rounded_full()
                     .flex_shrink_0()
-                    .bg(self.accent),
-            )
-            .child(
-                div()
-                    .max_w(ui_rem(180.0))
-                    .min_w(ui_rem(0.0))
-                    .text_size(ui_rem(12.0))
-                    .font_weight(if self.is_group {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(self.fg)
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(self.label.clone()),
+                    .bg(dot_color),
             );
+        }
+        pill = pill.child(
+            div()
+                .max_w(ui_rem(180.0))
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(12.0))
+                .font_weight(if self.is_group {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(self.fg)
+                .whitespace_nowrap()
+                .truncate()
+                .child(self.label.clone()),
+        );
 
         if let Some(count) = self.count {
             pill = pill.child(
@@ -510,6 +513,7 @@ fn render_group_chip(
                     cx.new(|_| TabDragPreview {
                         label: SharedString::from(name),
                         accent: group_color,
+                        dot_color: Some(group_color),
                         bg: preview_bg,
                         fg: preview_fg,
                         border: preview_border,
@@ -667,6 +671,7 @@ fn render_tab_item(
     }
 
     let custom_color = resolve_color_tag(tab.color_tag.as_deref(), theme);
+    let drag_dot_color = custom_color.or_else(|| group_accent.map(|(_, gcolor)| gcolor));
     let env_tab_accent = if tab.is_active {
         view.active_env_style.and_then(|s| s.tab_accent)
     } else {
@@ -912,6 +917,7 @@ fn render_tab_item(
             cx.new(|_| TabDragPreview {
                 label: SharedString::from(label),
                 accent: effective_accent,
+                dot_color: drag_dot_color,
                 bg: preview_bg,
                 fg: preview_fg,
                 border: preview_border,
@@ -1098,17 +1104,6 @@ fn render_compact_pinned_pill(
                         .h(ui_rem(6.0))
                         .rounded_full()
                         .bg(theme_accent),
-                );
-            } else {
-                el = el.child(
-                    div()
-                        .absolute()
-                        .top(ui_rem(3.0))
-                        .right(ui_rem(3.0))
-                        .w(ui_rem(4.0))
-                        .h(ui_rem(4.0))
-                        .rounded_full()
-                        .bg(accent.alpha(0.55)),
                 );
             }
 

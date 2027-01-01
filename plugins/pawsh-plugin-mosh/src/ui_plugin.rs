@@ -21,7 +21,7 @@ use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, OverlayId, PluginActions, PluginCapabilities,
     SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
-use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
+use pawsh_ui::components::{StatusDot, TextEditOutcome, TextEditState, Tone};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     FormKeyAction, FormKeyDispatch, HostActionSink, IconName, UiPlugin, WorkspaceRenderView,
@@ -784,7 +784,15 @@ impl UiPlugin for MoshUiPlugin {
             view.fmt(MoshKey::status_badge_no_rtt(&state_label))
         };
 
-        let mut pill = div()
+        let label_text = if metrics.pending_predictions > 0 {
+            format!(
+                "{pill_text} · {}",
+                view.fmt(MoshKey::status_pending(metrics.pending_predictions))
+            )
+        } else {
+            pill_text.to_string()
+        };
+        let pill = div()
             .id("mosh-status-health-pill")
             .h(ui_rem(view.chrome_metrics().status_segment_h))
             .px(ui_rem(7.0))
@@ -805,17 +813,7 @@ impl UiPlugin for MoshUiPlugin {
                     .pulsing("mosh-status-roaming-dot", pulsing)
                     .motion(motion),
             )
-            .child(pill_text);
-
-        if metrics.pending_predictions > 0 {
-            pill = pill.child(
-                Badge::new(
-                    view.fmt(MoshKey::status_pending(metrics.pending_predictions)),
-                    ct,
-                )
-                .tone(Tone::Accent),
-            );
-        }
+            .child(label_text);
 
         vec![pill.into_any_element()]
     }

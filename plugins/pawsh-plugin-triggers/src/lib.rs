@@ -164,7 +164,7 @@ impl PawshPlugin for TriggersPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Output Triggers & Automation",
             version: env!("CARGO_PKG_VERSION"),
-            description: "High-performance Aho-Corasick + RegexSet output triggers with Expect-style automation, confirmation-gated scripts, keychain webhooks, inline highlights, and Captured Output.",
+            description: "Output triggers with auto-responses, notifications, badges, scripts, webhooks, highlights, and Captured Output.",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,
@@ -232,7 +232,7 @@ impl PawshPlugin for TriggersPlugin {
                 PLUGIN_ID,
                 "Triggers: Toggle Captured Output Panel",
             )
-            .with_description("Show or hide the iTerm2-style Captured Output panel")
+            .with_description("Show or hide the Captured Output panel")
             .with_category("Terminal")
             .with_icon(IconName::Flag.asset_path())
             .with_keybinding(KeybindingSpec::new("cmd-alt-o", "ctrl-alt-o"))

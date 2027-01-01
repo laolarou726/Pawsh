@@ -360,9 +360,11 @@ fn render_manifest_section(
             local_role.can_manage_manifest() && local_role.can_manage_target_role(member.role);
         for (k_idx, key) in member.public_keys.iter().enumerate() {
             keys_row = keys_row.child(
-                Badge::new(key.key_id.clone(), comp)
-                    .tone(Tone::Neutral)
-                    .icon(IconName::Key),
+                div()
+                    .text_size(ui_rem(10.5))
+                    .font_family("monospace")
+                    .text_color(theme.text_muted)
+                    .child(key.key_id.clone()),
             );
             let is_self_only_owner = member.role == TeamMemberRole::Owner
                 && trusted
@@ -468,7 +470,12 @@ fn render_manifest_section(
                                 rev.key_id, rev.member_id
                             )),
                     )
-                    .child(Badge::new(rev.revoked_at.clone(), comp).tone(Tone::Danger)),
+                    .child(
+                        div()
+                            .text_size(ui_rem(10.5))
+                            .text_color(theme.text_muted)
+                            .child(rev.revoked_at.clone()),
+                    ),
             );
         }
         col = col.child(rev_box);

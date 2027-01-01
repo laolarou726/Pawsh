@@ -106,16 +106,16 @@ pub fn classify_mcp_tool_hazard(
     }
 }
 
-/// Formats a human-readable parameter / payload preview for the approval modal.
+/// Formats a localized human-readable parameter / payload preview for the approval modal.
 #[must_use]
-pub fn format_mcp_tool_params_preview(tool: &McpServerToolRequest) -> String {
+pub fn format_mcp_tool_params_preview(tool: &McpServerToolRequest, i18n: &I18nSnapshot) -> String {
     match tool {
-        McpServerToolRequest::ListSessions => {
-            "Read session metadata (ID, title, CWD, env tag) for open tabs.".to_string()
-        }
+        McpServerToolRequest::ListSessions => i18n
+            .msg(WorkbenchKey::McpApprovalPreviewListSessions)
+            .into_owned(),
         McpServerToolRequest::ReadScrollback { lines, .. } => {
             let n = lines.unwrap_or(crate::mcp_server::DEFAULT_MCP_SCROLLBACK_LINES);
-            format!("Read up to {n} recent scrollback lines (P1.5 secret redaction enforced).")
+            i18n.fmt(WorkbenchKey::mcp_approval_preview_read_scrollback(n))
         }
         McpServerToolRequest::SendText {
             text,
@@ -123,13 +123,13 @@ pub fn format_mcp_tool_params_preview(tool: &McpServerToolRequest) -> String {
             ..
         } => {
             let suffix = if *append_newline {
-                "\n[+ Enter / CR will be sent]"
+                i18n.msg(WorkbenchKey::McpApprovalPreviewSendEnter)
             } else if send_text_submits_enter(text, false) {
-                "\n[Contains embedded newline / CR — will submit command(s)]"
+                i18n.msg(WorkbenchKey::McpApprovalPreviewSendEmbeddedNewline)
             } else {
-                "\n[No Enter appended — text only]"
+                i18n.msg(WorkbenchKey::McpApprovalPreviewSendTextOnly)
             };
-            format!("{text}{suffix}")
+            format!("{text}\n{suffix}")
         }
     }
 }
@@ -243,12 +243,14 @@ pub fn render_mcp_approval_modal(
         .flex_row()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .child(
-            Badge::new(pending.tool_name(), ct)
-                .tone(Tone::Accent)
-                .monospace(true)
-                .size(ControlSize::Xs),
+            div()
+                .font_family("monospace")
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ct.text)
+                .child(pending.tool_name()),
         )
         .child(
             Badge::new(i18n.msg_shared(pending.hazard.label_key()), ct)
@@ -257,12 +259,13 @@ pub fn render_mcp_approval_modal(
                 .size(ControlSize::Xs),
         )
         .child(
-            Badge::new(
-                i18n.fmt_shared(WorkbenchKey::mcp_approval_countdown(pending.remaining_secs)),
-                ct,
-            )
-            .tone(Tone::Warning)
-            .size(ControlSize::Xs),
+            div()
+                .text_size(ui_rem(11.0))
+                .text_color(ct.warning)
+                .whitespace_nowrap()
+                .child(
+                    i18n.fmt_shared(WorkbenchKey::mcp_approval_countdown(pending.remaining_secs)),
+                ),
         );
 
     if let Some(env_tag) = pending.target_env_tag.as_deref().filter(|s| !s.is_empty()) {

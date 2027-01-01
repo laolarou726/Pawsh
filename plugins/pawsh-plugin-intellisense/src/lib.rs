@@ -409,7 +409,7 @@ impl PawshPlugin for IntelliSensePlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "IntelliSense",
             version: env!("CARGO_PKG_VERSION"),
-            description: "VSCode-like cursor-anchored command, flag, parameter, live context, history, and path completion popup",
+            description: "Command, flag, parameter, context, history, and path completions",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,
@@ -2114,7 +2114,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         &self,
         tab_id: &str,
         view: &WorkspaceRenderView<'_>,
-        _sink: &HostActionSink,
+        sink: &HostActionSink,
     ) -> Option<AnyElement> {
         if tab_id != TAB_INTELLISENSE {
             return None;
@@ -2128,6 +2128,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
             history_count,
             &fig_report,
             view,
+            sink,
         ))
     }
 
@@ -2351,7 +2352,7 @@ mod tests {
         // EN and zh-CN translations live immediately after init
         assert_eq!(host.i18n().t("intellisense.plugin.name"), "IntelliSense");
         host.i18n().set_locale(Locale::ZhCn);
-        assert_eq!(host.i18n().t("intellisense.plugin.name"), "智能补全");
+        assert_eq!(host.i18n().t("intellisense.plugin.name"), "命令补全");
 
         let cfg = PluginsConfig::default();
         host.activate_plugin(&id, &cfg, &PathBuf::from("/tmp"))

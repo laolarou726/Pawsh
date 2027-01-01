@@ -108,6 +108,7 @@ pawsh_core::define_catalog! {
         QuickSectionTitle => "quick.section_title",
         QuickSectionSubtitle => "quick.section_subtitle",
         QuickViaSshHost => "quick.via_ssh_host",
+        QuickViaHost => "quick.via_host" (fn quick_via_host(host)),
         QuickSshDisabled => "quick.ssh_disabled",
         QuickNoHosts => "quick.no_hosts",
         QuickTemplatePostgres => "quick.template.postgres",

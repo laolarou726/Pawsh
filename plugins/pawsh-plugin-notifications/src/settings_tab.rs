@@ -17,13 +17,12 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div,
 };
 use pawsh_plugin_api::{
-    NotificationUrgency, PluginActions, SettingsBadgeTone, SettingsSubSectionDescriptor,
-    TerminalNotificationSource,
+    NotificationUrgency, PluginActions, SettingsSubSectionDescriptor, TerminalNotificationSource,
 };
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
-    GroupRowPosition, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
-    SettingRow, SettingsGroup, TextInput, ToggleRow, Tone, TooltipView,
+    Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState, GroupRowPosition,
+    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup,
+    Switch, TextInput, ToggleRow, TooltipView,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -83,22 +82,22 @@ fn render_history_row(
         ct.text_muted
     };
 
-    let (source_label, source_tone, urgency_badge) = match &entry.kind {
+    let (source_label, source_color, urgency_meta) = match &entry.kind {
         NotificationHistoryKind::CommandFinished { exit_code, .. } => {
-            let tone = if matches!(exit_code, Some(c) if *c != 0) {
-                Tone::Danger
+            let color = if matches!(exit_code, Some(c) if *c != 0) {
+                ct.danger
             } else {
-                Tone::Success
+                muted_color
             };
             (
                 view.msg(NotificationsKey::SettingsHistorySourceCmd),
-                tone,
+                color,
                 None,
             )
         }
         NotificationHistoryKind::TerminalBell => (
             view.msg(NotificationsKey::SettingsHistorySourceBell),
-            Tone::Warning,
+            ct.warning,
             None,
         ),
         NotificationHistoryKind::TerminalOsc {
@@ -109,62 +108,55 @@ fn render_history_row(
                 TerminalNotificationSource::Osc99 => NotificationsKey::SettingsHistorySourceOsc99,
                 TerminalNotificationSource::Osc777 => NotificationsKey::SettingsHistorySourceOsc777,
             };
-            let (urg_key, urg_tone) = match urgency {
-                NotificationUrgency::Low => {
-                    (NotificationsKey::SettingsOscUrgencyLow, Tone::Neutral)
-                }
+            let (urg_key, urg_color) = match urgency {
+                NotificationUrgency::Low => (NotificationsKey::SettingsOscUrgencyLow, muted_color),
                 NotificationUrgency::Normal => {
-                    (NotificationsKey::SettingsOscUrgencyNormal, Tone::Accent)
+                    (NotificationsKey::SettingsOscUrgencyNormal, muted_color)
                 }
                 NotificationUrgency::Critical => {
-                    (NotificationsKey::SettingsOscUrgencyCritical, Tone::Danger)
+                    (NotificationsKey::SettingsOscUrgencyCritical, ct.danger)
                 }
             };
             (
                 view.msg(src_key),
-                Tone::Accent,
-                Some((view.msg(urg_key), urg_tone)),
+                muted_color,
+                Some((view.msg(urg_key), urg_color)),
             )
         }
         NotificationHistoryKind::SilenceAlert { .. } => (
             view.msg(NotificationsKey::SettingsHistorySourceSilence),
-            Tone::Warning,
+            ct.warning,
             None,
         ),
         NotificationHistoryKind::ActivityAlert => (
             view.msg(NotificationsKey::SettingsHistorySourceActivity),
-            Tone::Accent,
+            muted_color,
             None,
         ),
         NotificationHistoryKind::TriggerMatch => (
             view.msg(NotificationsKey::SettingsHistorySourceTrigger),
-            Tone::Accent,
+            muted_color,
             None,
         ),
         NotificationHistoryKind::Test => (
             view.msg(NotificationsKey::SettingsHistorySourceTest),
-            Tone::Neutral,
+            muted_color,
             None,
         ),
     };
 
-    let mut badges = div()
+    let mut source_meta = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(ui_rem(4.0))
         .flex_shrink_0()
-        .child(
-            Badge::new(source_label, ct)
-                .tone(source_tone)
-                .size(ControlSize::Xs),
-        );
-    if let Some((urg_label, urg_tone)) = urgency_badge {
-        badges = badges.child(
-            Badge::new(urg_label, ct)
-                .tone(urg_tone)
-                .size(ControlSize::Xs),
-        );
+        .text_size(ui_rem(10.5))
+        .child(div().text_color(source_color).child(source_label));
+    if let Some((urg_label, urg_color)) = urgency_meta {
+        source_meta = source_meta
+            .child(div().text_color(muted_color).child("·"))
+            .child(div().text_color(urg_color).child(urg_label));
     }
 
     let top_row = div()
@@ -185,7 +177,7 @@ fn render_history_row(
                 .truncate()
                 .child(entry.title.clone()),
         )
-        .child(badges);
+        .child(source_meta);
 
     let mut row = div()
         .id(("notif-history-row", entry.seq))
@@ -245,14 +237,12 @@ fn render_alerts_section(
         .icon(IconName::Activity);
     if watched_count > 0 {
         header = header.trailing_element(
-            Badge::new(
-                view.fmt(NotificationsKey::settings_alerts_active_count(
+            div()
+                .text_size(ui_rem(10.5))
+                .text_color(ct.text_muted)
+                .child(view.fmt(NotificationsKey::settings_alerts_active_count(
                     watched_count,
-                )),
-                ct,
-            )
-            .tone(Tone::Accent)
-            .size(ControlSize::Xs),
+                ))),
         );
     }
 
@@ -429,52 +419,9 @@ fn render_alerts_section(
 
 /// Builds the 4 macOS-style sub-menu descriptors for Preferences -> Notifications.
 pub fn build_settings_sub_sections(
-    state: &NotificationsState,
-    view: &WorkspaceRenderView<'_>,
+    _state: &NotificationsState,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let cfg = &state.config;
-    let watched = state.alerts.watched_session_count();
-    let enabled_push = cfg.push.enabled_channels().len();
-    let total_push = crate::push::PushChannelKind::ALL.len();
-    let history_count = state.history.len();
-
-    let (master_badge, master_tone) = if cfg.enabled {
-        (
-            view.msg(NotificationsKey::OverviewMasterOn).to_string(),
-            SettingsBadgeTone::Success,
-        )
-    } else {
-        (
-            view.msg(NotificationsKey::OverviewMasterOff).to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    };
-
-    let monitor_badge = view
-        .fmt(NotificationsKey::settings_alerts_active_count(watched))
-        .to_string();
-    let monitor_tone = if watched > 0 || cfg.alerts.activity_watch_all_tabs {
-        SettingsBadgeTone::Accent
-    } else {
-        SettingsBadgeTone::Neutral
-    };
-
-    let push_badge = view
-        .fmt(NotificationsKey::overview_push_channels(
-            enabled_push,
-            total_push,
-        ))
-        .to_string();
-    let push_tone = if enabled_push > 0 {
-        SettingsBadgeTone::Success
-    } else {
-        SettingsBadgeTone::Neutral
-    };
-
-    let history_badge = view
-        .fmt(NotificationsKey::settings_history_count(history_count))
-        .to_string();
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_TRIGGERS,
@@ -482,7 +429,6 @@ pub fn build_settings_sub_sections(
             NotificationsKey::SubTriggersDesc.key(),
         )
         .with_icon_path(IconName::Bell.asset_path())
-        .with_badge(master_badge, master_tone)
         .with_keywords([
             NotificationsKey::SettingsSectionGeneral.key(),
             NotificationsKey::SettingsSectionTriggers.key(),
@@ -500,7 +446,6 @@ pub fn build_settings_sub_sections(
             NotificationsKey::SubMonitoringDesc.key(),
         )
         .with_icon_path(IconName::Activity.asset_path())
-        .with_badge(monitor_badge, monitor_tone)
         .with_keywords([
             NotificationsKey::SettingsSectionAlerts.key(),
             "silence",
@@ -514,7 +459,6 @@ pub fn build_settings_sub_sections(
             NotificationsKey::SubPushDesc.key(),
         )
         .with_icon_path(IconName::Send.asset_path())
-        .with_badge(push_badge, push_tone)
         .with_keywords([
             NotificationsKey::SettingsSectionPush.key(),
             "ntfy",
@@ -529,7 +473,6 @@ pub fn build_settings_sub_sections(
             NotificationsKey::SubHistoryDesc.key(),
         )
         .with_icon_path(IconName::History.asset_path())
-        .with_badge(history_badge, SettingsBadgeTone::Neutral)
         .with_keywords([
             NotificationsKey::SettingsSectionHistory.key(),
             "history",
@@ -553,37 +496,33 @@ pub fn render_settings_overview_header(
     let enabled_push = cfg.push.enabled_channels().len();
     let total_push = crate::push::PushChannelKind::ALL.len();
 
-    let mut top_left = div()
-        .flex_1()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(6.0))
-        .child(
-            Badge::new(
-                view.msg(if cfg.enabled {
-                    NotificationsKey::OverviewMasterOn
-                } else {
-                    NotificationsKey::OverviewMasterOff
-                }),
-                ct,
-            )
-            .tone(if cfg.enabled {
-                Tone::Success
-            } else {
-                Tone::Neutral
-            })
-            .icon(IconName::Bell)
-            .size(ControlSize::Sm),
+    let mut summary_parts: Vec<String> = Vec::with_capacity(5);
+    if cfg.enabled {
+        if state.total_sent > 0 {
+            summary_parts.push(
+                view.fmt(NotificationsKey::settings_sent_count(state.total_sent))
+                    .to_string(),
+            );
+        }
+        summary_parts.push(
+            view.fmt(NotificationsKey::settings_alerts_active_count(watched))
+                .to_string(),
         );
-    if state.test_sent_feedback {
-        top_left = top_left.child(
-            Badge::new(view.msg(NotificationsKey::SettingsTestSent), ct)
-                .tone(Tone::Success)
-                .icon(IconName::Check)
-                .size(ControlSize::Xs),
+        summary_parts.push(
+            view.fmt(NotificationsKey::overview_push_channels(
+                enabled_push,
+                total_push,
+            ))
+            .to_string(),
         );
+        summary_parts.push(
+            view.fmt(NotificationsKey::settings_history_count(
+                state.history.len(),
+            ))
+            .to_string(),
+        );
+    } else {
+        summary_parts.push(view.msg(NotificationsKey::OverviewMasterOff).to_string());
     }
 
     let test_btn = Button::new(
@@ -600,68 +539,25 @@ pub fn render_settings_overview_header(
         NotificationsMessage::SendTestNotification,
     ));
 
-    let badges_row = div()
+    let mut summary_line = div()
         .w_full()
-        .min_w(ui_rem(0.0))
         .flex()
-        .items_center()
         .flex_wrap()
+        .items_center()
         .gap(ui_rem(6.0))
-        .child(
-            Badge::new(
-                view.fmt(NotificationsKey::settings_sent_count(state.total_sent)),
-                ct,
-            )
-            .tone(if state.total_sent > 0 {
-                Tone::Accent
-            } else {
-                Tone::Neutral
-            })
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(NotificationsKey::settings_alerts_active_count(watched)),
-                ct,
-            )
-            .tone(if watched > 0 {
-                Tone::Accent
-            } else {
-                Tone::Neutral
-            })
-            .icon(IconName::Activity)
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(NotificationsKey::overview_push_channels(
-                    enabled_push,
-                    total_push,
-                )),
-                ct,
-            )
-            .tone(if enabled_push > 0 {
-                Tone::Success
-            } else {
-                Tone::Neutral
-            })
-            .icon(IconName::Send)
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(NotificationsKey::settings_history_count(
-                    state.history.len(),
-                )),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .icon(IconName::History)
-            .size(ControlSize::Xs),
+        .text_size(ui_rem(11.5))
+        .text_color(ct.text_muted)
+        .child(summary_parts.join(" · "));
+    if state.test_sent_feedback {
+        summary_line = summary_line.child("·").child(
+            div()
+                .text_color(ct.success)
+                .child(view.msg(NotificationsKey::SettingsTestSent)),
         );
+    }
 
     Card::new(ct)
-        .gap(m.card_pad.min(8.0))
+        .gap(m.card_pad.min(6.0))
         .motion(motion)
         .child(
             div()
@@ -672,10 +568,31 @@ pub fn render_settings_overview_header(
                 .justify_between()
                 .flex_wrap()
                 .gap(ui_rem(8.0))
-                .child(top_left)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(8.0))
+                        .child(
+                            div()
+                                .text_size(ui_rem(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ct.text)
+                                .child(view.msg(NotificationsKey::SettingsEnabledTitle)),
+                        )
+                        .child(
+                            Switch::new("notif-overview-master-sw", cfg.enabled, ct)
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_toggle(dispatch_msg(
+                                    sink,
+                                    NotificationsMessage::SetEnabled(!cfg.enabled),
+                                )),
+                        ),
+                )
                 .child(test_btn),
         )
-        .child(badges_row)
+        .child(summary_line)
         .into_any_element()
 }
 
@@ -998,18 +915,29 @@ fn render_settings_sections(
             .motion(motion),
         );
 
-    let mut osc133_banner = Banner::new(
-        "notif-osc133-banner",
-        view.msg(NotificationsKey::SettingsOsc133Hint),
-        ct,
-    )
-    .tone(Tone::Accent)
-    .icon(IconName::SquareTerminal)
-    .motion(motion);
+    let mut osc133_hint = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(ui_rem(6.0))
+        .text_size(ui_rem(11.0))
+        .text_color(ct.text_muted)
+        .child(view.msg(NotificationsKey::SettingsOsc133Hint));
     if view.is_plugin_active("pawsh.command_blocks") {
-        osc133_banner = osc133_banner.action(
-            view.msg(NotificationsKey::SettingsOpenCommandBlocks),
-            dispatch_msg(sink, NotificationsMessage::OpenCommandBlocksSettings),
+        osc133_hint = osc133_hint.child(
+            Button::new(
+                "notif-open-command-blocks",
+                view.msg(NotificationsKey::SettingsOpenCommandBlocks),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                NotificationsMessage::OpenCommandBlocksSettings,
+            )),
         );
     }
 
@@ -1017,26 +945,28 @@ fn render_settings_sections(
         SectionHeader::new(view.msg(NotificationsKey::SettingsSectionGeneral), ct)
             .icon(IconName::Bell);
     if state.total_sent > 0 || state.test_sent_feedback {
-        let mut header_badges = div().flex().items_center().flex_wrap().gap(ui_rem(6.0));
+        let mut header_meta = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(ui_rem(6.0))
+            .text_size(ui_rem(10.5))
+            .text_color(ct.text_muted);
         if state.total_sent > 0 {
-            header_badges = header_badges.child(
-                Badge::new(
-                    view.fmt(NotificationsKey::settings_sent_count(state.total_sent)),
-                    ct,
-                )
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
-            );
+            header_meta = header_meta
+                .child(view.fmt(NotificationsKey::settings_sent_count(state.total_sent)));
         }
         if state.test_sent_feedback {
-            header_badges = header_badges.child(
-                Badge::new(view.msg(NotificationsKey::SettingsTestSent), ct)
-                    .tone(Tone::Success)
-                    .icon(IconName::Check)
-                    .size(ControlSize::Xs),
+            if state.total_sent > 0 {
+                header_meta = header_meta.child("·");
+            }
+            header_meta = header_meta.child(
+                div()
+                    .text_color(ct.success)
+                    .child(view.msg(NotificationsKey::SettingsTestSent)),
             );
         }
-        general_header = general_header.trailing_element(header_badges);
+        general_header = general_header.trailing_element(header_meta);
     }
 
     // 6. In-app Notification History section
@@ -1050,14 +980,12 @@ fn render_settings_sections(
                 .items_center()
                 .gap(ui_rem(6.0))
                 .child(
-                    Badge::new(
-                        view.fmt(NotificationsKey::settings_history_count(
+                    div()
+                        .text_size(ui_rem(10.5))
+                        .text_color(ct.text_muted)
+                        .child(view.fmt(NotificationsKey::settings_history_count(
                             state.history.len(),
-                        )),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
+                        ))),
                 )
                 .child(
                     Button::new(
@@ -1217,7 +1145,7 @@ fn render_settings_sections(
             .flex_col()
             .gap(gap)
             .child(section(general_header, general_group.into_any_element()))
-            .child(osc133_banner)
+            .child(osc133_hint)
             .child(section(
                 SectionHeader::new(view.msg(NotificationsKey::SettingsSectionTriggers), ct)
                     .icon(IconName::Sliders),
@@ -1250,7 +1178,7 @@ fn render_settings_sections(
             .flex_col()
             .gap(gap)
             .child(section(general_header, general_group.into_any_element()))
-            .child(osc133_banner)
+            .child(osc133_hint)
             .child(section(
                 SectionHeader::new(view.msg(NotificationsKey::SettingsSectionTriggers), ct)
                     .icon(IconName::Sliders),

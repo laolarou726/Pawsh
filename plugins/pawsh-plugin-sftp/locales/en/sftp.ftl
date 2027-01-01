@@ -203,24 +203,24 @@ sftp-settings-section-connection = Connection & Timeouts
 sftp-settings-section-behavior = Transfers & Behavior
 sftp-settings-reset = Reset Defaults
 sftp-settings-timeout-title = Request Timeout
-sftp-settings-timeout-subtitle = Maximum wait time per SFTP request before failing instead of hanging (5–300s).
+sftp-settings-timeout-subtitle = Maximum wait per SFTP request before timing out (5–300s).
 sftp-settings-timeout-value = { $secs } s
 sftp-settings-timeout-decrease = Decrease timeout
 sftp-settings-timeout-increase = Increase timeout
 sftp-settings-conflict-title = Transfer Conflict Policy
-sftp-settings-conflict-subtitle = Default behavior when a destination file already exists during upload or download.
+sftp-settings-conflict-subtitle = Default action when a destination file already exists.
 sftp-settings-follow_ssh-title = Follow Active SSH Session
-sftp-settings-follow_ssh-subtitle = Automatically bind the SFTP drawer to whichever SSH terminal tab is active.
+sftp-settings-follow_ssh-subtitle = Bind the SFTP drawer to the active SSH terminal tab.
 sftp-settings-follow_cwd-title = Follow Terminal Directory
-sftp-settings-follow_cwd-subtitle = Keep the bound SFTP file browser synchronized with your SSH shell working directory.
+sftp-settings-follow_cwd-subtitle = Keep the remote browser synced with your SSH shell directory.
 sftp-settings-show_hidden-title = Show Hidden Files
-sftp-settings-show_hidden-subtitle = Display dotfiles and hidden directories in both local and remote panes.
+sftp-settings-show_hidden-subtitle = Display dotfiles in both local and remote panes.
 sftp-settings-auto_upload-title = Auto-Upload External Edits
-sftp-settings-auto_upload-subtitle = Automatically sync saved changes back to the remote server when editing remotely.
+sftp-settings-auto_upload-subtitle = Upload saved external edits back to the remote server.
 
 # P4.2: Parallel Transfers, ETA, Total Progress & History
 sftp-settings-parallel-title = Max Parallel Transfers
-sftp-settings-parallel-subtitle = Maximum number of files uploaded or downloaded simultaneously over a single SFTP session (1–8).
+sftp-settings-parallel-subtitle = Files uploaded or downloaded simultaneously per session (1–8).
 sftp-settings-parallel-value = { $count } concurrent
 sftp-settings-parallel-decrease = Decrease parallel transfers
 sftp-settings-parallel-increase = Increase parallel transfers
@@ -235,7 +235,7 @@ sftp-history-retry = Retry Transfer
 
 # P4.2: Folder Compare & 1-Way / 2-Way Sync
 sftp-action-compare_sync = Compare & Sync
-sftp-compare-title = Folder Compare & Sync (Dry-Run Preview)
+sftp-compare-title = Folder Compare & Sync
 sftp-compare-dir-upload = 1-Way Upload →
 sftp-compare-dir-download = ← 1-Way Download
 sftp-compare-dir-two_way = 2-Way Sync

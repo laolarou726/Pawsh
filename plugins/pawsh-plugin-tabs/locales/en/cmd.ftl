@@ -2,9 +2,9 @@
 cmd-tabs-toggle_sidebar-title = Toggle Tabs Tree Sidebar
 cmd-tabs-toggle_sidebar-desc = Show or hide the tabs sidebar
 cmd-tabs-pin_active-title = Pin or Unpin Active Tab
-cmd-tabs-pin_active-desc = Pin the focused tab to the left zone or unpin it
+cmd-tabs-pin_active-desc = Pin or unpin the active tab
 cmd-tabs-rename_active-title = Rename Active Tab
-cmd-tabs-rename_active-desc = Set a custom display title for the focused tab
+cmd-tabs-rename_active-desc = Set a custom title for the active tab
 cmd-tabs-new_group_active-title = Add Active Tab to New Group
 cmd-tabs-new_group_active-desc = Create a tab group for the active tab
 cmd-tabs-toggle_watermark_active-title = Toggle Session Watermark

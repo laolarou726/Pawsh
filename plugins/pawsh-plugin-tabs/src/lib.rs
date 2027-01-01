@@ -153,7 +153,7 @@ impl PawshPlugin for TabsPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_TOGGLE_SIDEBAR, PLUGIN_ID, "Toggle Tabs Tree Sidebar")
-                .with_description("Show or hide the collapsible Tabs & Groups tree sidebar")
+                .with_description("Show or hide the tabs sidebar")
                 .with_category("Navigation")
                 .with_icon(IconName::ListTree.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-b", "alt-shift-b"))
@@ -162,7 +162,7 @@ impl PawshPlugin for TabsPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_PIN_ACTIVE, PLUGIN_ID, "Pin or Unpin Active Tab")
-                .with_description("Pin the focused tab to the left zone or unpin it")
+                .with_description("Pin or unpin the active tab")
                 .with_category("Navigation")
                 .with_icon(IconName::Pin.asset_path())
                 .with_keybinding(KeybindingSpec::new("alt-shift-p", "alt-shift-p"))
@@ -171,7 +171,7 @@ impl PawshPlugin for TabsPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_RENAME_ACTIVE, PLUGIN_ID, "Rename Active Tab")
-                .with_description("Set a custom display title for the focused tab")
+                .with_description("Set a custom title for the active tab")
                 .with_category("Navigation")
                 .with_icon(IconName::Edit.asset_path()),
         )?;
@@ -182,7 +182,7 @@ impl PawshPlugin for TabsPlugin {
                 PLUGIN_ID,
                 "Add Active Tab to New Group",
             )
-            .with_description("Create a colored Chrome-like tab group for the focused tab")
+            .with_description("Create a tab group for the active tab")
             .with_category("Navigation")
             .with_icon(IconName::FolderPlus.asset_path()),
         )?;
@@ -193,32 +193,28 @@ impl PawshPlugin for TabsPlugin {
                 PLUGIN_ID,
                 "Toggle Session Watermark",
             )
-            .with_description(
-                "Enable or disable the subtle background watermark for the focused session",
-            )
+            .with_description("Show or hide the session watermark")
             .with_category("Appearance")
             .with_icon(IconName::Stamp.asset_path()),
         )?;
 
         ctx.register_command(
             CommandSpec::new(CMD_REOPEN_CLOSED, PLUGIN_ID, "Reopen Closed Tab")
-                .with_description(
-                    "Restore the most recently closed terminal tab and its split layout",
-                )
+                .with_description("Restore the most recently closed tab")
                 .with_category("Navigation")
                 .with_icon(IconName::RotateCcw.asset_path()),
         )?;
 
         ctx.register_command(
             CommandSpec::new(CMD_DETACH_TAB, PLUGIN_ID, "Move Tab to New Window")
-                .with_description("Tear off the active tab into an independent Pawsh window without terminating sessions")
+                .with_description("Move the active tab to a new window")
                 .with_category("Navigation")
                 .with_icon(IconName::ExternalLink.asset_path()),
         )?;
 
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Tabs Settings")
-                .with_description("Configure tab update hints, animations, and default watermarks")
+                .with_description("Configure tab hints, animations, and watermarks")
                 .with_category("Navigation")
                 .with_icon(IconName::Sliders.asset_path()),
         )?;

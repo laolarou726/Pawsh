@@ -11,10 +11,11 @@ use crate::state::{
 };
 use crate::team::TeamSyncedItemRecord;
 use crate::team_ui::{TeamVaultsRenderSnapshot, render_team_vaults_section};
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
-use pawsh_plugin_api::{
-    HostAction, SettingsBadgeTone, SettingsSubSectionDescriptor, SyncScopeDescriptor,
+use gpui_kit::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    div, px,
 };
+use pawsh_plugin_api::{HostAction, SettingsSubSectionDescriptor, SyncScopeDescriptor};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, SecretInput,
     SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput,
@@ -124,44 +125,9 @@ fn count_enabled_personal_scopes(cfg: &CloudSyncConfig) -> usize {
 
 /// Builds the 4 macOS-style sub-menu descriptors for Preferences -> Cloud Sync.
 pub fn build_settings_sub_sections(
-    snap: &SettingsRenderSnapshot,
-    view: &WorkspaceRenderView<'_>,
+    _snap: &SettingsRenderSnapshot,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let cfg = &snap.config;
-    let enabled_scopes = count_enabled_personal_scopes(cfg);
-    let team_count = cfg.team_vaults.len();
-    let (enc_badge, enc_tone) = if snap.unlocked {
-        (
-            view.msg(CloudSyncKey::StatusReady).to_string(),
-            SettingsBadgeTone::Success,
-        )
-    } else {
-        (
-            view.msg(CloudSyncKey::StatusLocked).to_string(),
-            SettingsBadgeTone::Neutral,
-        )
-    };
-    let provider_badge = view.msg(provider_label_key(cfg.provider)).to_string();
-    let scopes_badge = view
-        .fmt(CloudSyncKey::overview_scopes_badge(enabled_scopes, 8))
-        .to_string();
-    let scopes_tone = if enabled_scopes > 0 {
-        SettingsBadgeTone::Accent
-    } else {
-        SettingsBadgeTone::Neutral
-    };
-    let history_teams_badge = view
-        .fmt(CloudSyncKey::overview_history_teams_badge(
-            snap.personal_history_count,
-            team_count,
-        ))
-        .to_string();
-    let history_teams_tone = if team_count > 0 {
-        SettingsBadgeTone::Accent
-    } else {
-        SettingsBadgeTone::Neutral
-    };
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_ENCRYPTION,
@@ -169,7 +135,6 @@ pub fn build_settings_sub_sections(
             CloudSyncKey::SubEncryptionDesc.key(),
         )
         .with_icon_path(IconName::Lock.asset_path())
-        .with_badge(enc_badge, enc_tone)
         .with_keywords([
             CloudSyncKey::SectionEncryption.key(),
             CloudSyncKey::FieldPassphrase.key(),
@@ -184,7 +149,6 @@ pub fn build_settings_sub_sections(
             CloudSyncKey::SubProviderDesc.key(),
         )
         .with_icon_path(IconName::CloudSync.asset_path())
-        .with_badge(provider_badge, SettingsBadgeTone::Accent)
         .with_keywords([
             CloudSyncKey::SectionProvider.key(),
             "gist",
@@ -198,7 +162,6 @@ pub fn build_settings_sub_sections(
             CloudSyncKey::SubScopesDesc.key(),
         )
         .with_icon_path(IconName::Layers.asset_path())
-        .with_badge(scopes_badge, scopes_tone)
         .with_keywords([
             CloudSyncKey::SectionScopes.key(),
             CloudSyncKey::SectionVault.key(),
@@ -212,7 +175,6 @@ pub fn build_settings_sub_sections(
             CloudSyncKey::SubHistoryTeamsDesc.key(),
         )
         .with_icon_path(IconName::Users.asset_path())
-        .with_badge(history_teams_badge, history_teams_tone)
         .with_keywords([
             CloudSyncKey::SectionHistory.key(),
             CloudSyncKey::SectionTeamVaults.key(),
@@ -525,9 +487,11 @@ fn build_status_banner(
                 |n| localize_notice(n, view),
             );
             (!text.is_empty()).then(|| {
-                Banner::new("cloud-sync-ready-banner", text, comp)
-                    .tone(Tone::Accent)
-                    .motion(motion)
+                div()
+                    .id("cloud-sync-ready-status")
+                    .text_size(ui_rem(11.0))
+                    .text_color(view.theme.text_muted)
+                    .child(text)
                     .into_any_element()
             })
         }
@@ -539,9 +503,11 @@ fn build_status_banner(
                 |n| localize_notice(n, view),
             );
             (!text.is_empty()).then(|| {
-                Banner::new("cloud-sync-synced-banner", text, comp)
-                    .tone(Tone::Success)
-                    .motion(motion)
+                div()
+                    .id("cloud-sync-synced-status")
+                    .text_size(ui_rem(11.0))
+                    .text_color(view.theme.text_muted)
+                    .child(text)
                     .into_any_element()
             })
         }
@@ -571,41 +537,12 @@ pub fn render_settings_overview_header(
     let enabled_scopes = count_enabled_personal_scopes(cfg);
     let team_count = cfg.team_vaults.len();
 
-    let meta_badges = div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(6.0))
-        .child(
-            Badge::new(view.msg(provider_label_key(cfg.provider)), comp)
-                .tone(Tone::Accent)
-                .icon(IconName::CloudSync)
-                .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(CloudSyncKey::overview_scopes_badge(enabled_scopes, 8)),
-                comp,
-            )
-            .tone(if enabled_scopes > 0 {
-                Tone::Neutral
-            } else {
-                Tone::Warning
-            })
-            .icon(IconName::Layers)
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(CloudSyncKey::overview_teams_badge(team_count)),
-                comp,
-            )
-            .tone(Tone::Neutral)
-            .icon(IconName::Users)
-            .size(ControlSize::Xs),
-        );
+    let meta_line = format!(
+        "{} · {} · {}",
+        view.msg(provider_label_key(cfg.provider)),
+        view.fmt(CloudSyncKey::overview_scopes_badge(enabled_scopes, 8)),
+        view.fmt(CloudSyncKey::overview_teams_badge(team_count)),
+    );
 
     let card = Card::new(comp)
         .gap(m.card_pad.min(8.0))
@@ -626,7 +563,15 @@ pub fn render_settings_overview_header(
                         .child(last_sync_line),
                 ),
         )
-        .child(meta_badges)
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.0))
+                .text_color(theme.text_muted)
+                .truncate()
+                .child(meta_line),
+        )
         .child(build_quick_action_bar(
             "cloud-sync-overview-btn",
             snap,
@@ -827,23 +772,19 @@ fn render_settings_sections(
     } else {
         if snap.has_vault_on_disk {
             enc_section = enc_section.child(
-                Banner::new(
-                    "cloud-sync-vault-detected",
-                    view.msg(CloudSyncKey::HintVaultPresent),
-                    comp,
-                )
-                .tone(Tone::Accent)
-                .motion(motion),
+                div()
+                    .id("cloud-sync-vault-detected")
+                    .text_size(ui_rem(11.0))
+                    .text_color(theme.text_muted)
+                    .child(view.msg(CloudSyncKey::HintVaultPresent)),
             );
         } else if snap.has_sealed_session_secrets {
             enc_section = enc_section.child(
-                Banner::new(
-                    "cloud-sync-session-sealed",
-                    view.msg(CloudSyncKey::HintSessionVaultSealed),
-                    comp,
-                )
-                .tone(Tone::Accent)
-                .motion(motion),
+                div()
+                    .id("cloud-sync-session-sealed")
+                    .text_size(ui_rem(11.0))
+                    .text_color(theme.text_muted)
+                    .child(view.msg(CloudSyncKey::HintSessionVaultSealed)),
             );
         }
 
@@ -1258,16 +1199,13 @@ fn render_settings_sections(
         );
     }
 
-    let mut scope_status_strip = div().flex().items_center().flex_wrap().gap(ui_rem(6.0));
+    let mut scope_status_parts: Vec<String> = Vec::new();
     let mut scope_detail_lines = div().flex().flex_col().gap(ui_rem(3.0));
-    let mut has_any_scope_status = false;
     let mut has_any_scope_detail = false;
     for scope in PersonalScopeId::ALL {
         if let Some((badge_text, tone, detail_opt)) = scope_badge(scope) {
-            has_any_scope_status = true;
             let short_label = view.msg(scope_short_key(scope));
-            scope_status_strip = scope_status_strip
-                .child(Badge::new(format!("{short_label}: {badge_text}"), comp).tone(tone));
+            scope_status_parts.push(format!("{short_label}: {badge_text}"));
             if let Some(detail) = detail_opt
                 && !detail.trim().is_empty()
             {
@@ -1296,8 +1234,13 @@ fn render_settings_sections(
             comp,
         ))
         .child(scopes_group);
-    if has_any_scope_status {
-        scopes_section = scopes_section.child(scope_status_strip);
+    if !scope_status_parts.is_empty() {
+        scopes_section = scopes_section.child(
+            div()
+                .text_size(ui_rem(11.0))
+                .text_color(theme.text_muted)
+                .child(scope_status_parts.join(" · ")),
+        );
     }
     if has_any_scope_detail {
         scopes_section = scopes_section.child(scope_detail_lines);
@@ -2256,11 +2199,21 @@ fn render_secret_field(
                 .child(label.into()),
         );
     if let Some((badge_label, badge_tone)) = status_badge {
-        label_row = label_row.child(
-            div()
-                .flex_shrink_0()
-                .child(Badge::new(badge_label, ct).tone(badge_tone)),
-        );
+        if badge_tone == Tone::Warning {
+            label_row = label_row.child(
+                div()
+                    .flex_shrink_0()
+                    .child(Badge::new(badge_label, ct).tone(badge_tone)),
+            );
+        } else {
+            label_row = label_row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_rem(10.5))
+                    .text_color(theme.text_muted)
+                    .child(badge_label),
+            );
+        }
     }
 
     div()

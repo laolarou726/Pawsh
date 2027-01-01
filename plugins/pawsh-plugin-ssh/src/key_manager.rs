@@ -868,9 +868,11 @@ fn render_keys_tab(
 
     if runtime.scanning && runtime.keys.is_empty() {
         col = col.child(
-            Banner::new("ssh-keymgr-scanning", view.msg(SshKey::KeymgrScanning), ct)
-                .tone(Tone::Neutral)
-                .motion(motion),
+            div()
+                .w_full()
+                .text_size(ui_rem(11.5))
+                .text_color(theme.text_muted)
+                .child(view.msg(SshKey::KeymgrScanning)),
         );
         return col.into_any_element();
     }
@@ -925,7 +927,13 @@ fn render_keys_tab(
             .flex_wrap()
             .items_center()
             .gap(px(4.0))
-            .child(Badge::new(alg_label, ct).tone(Tone::Accent));
+            .child(
+                div()
+                    .font_family(platform_mono_font())
+                    .text_size(ui_rem(10.5))
+                    .text_color(theme.text_muted)
+                    .child(alg_label),
+            );
 
         if info.is_encrypted {
             badges = badges
@@ -1395,13 +1403,11 @@ fn render_copy_id_tab(
 
     if connected_sessions.is_empty() && saved_profiles.is_empty() && imported_profiles.is_empty() {
         col = col.child(
-            Banner::new(
-                "ssh-keymgr-no-targets",
-                view.msg(SshKey::KeymgrCopyidNoTargets),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .motion(motion),
+            div()
+                .w_full()
+                .text_size(ui_rem(11.5))
+                .text_color(theme.text_muted)
+                .child(view.msg(SshKey::KeymgrCopyidNoTargets)),
         );
         return col.into_any_element();
     }
@@ -1481,10 +1487,6 @@ fn render_copy_id_tab(
                                                     .child(session.profile().display_address()),
                                             ),
                                     ),
-                            )
-                            .child(
-                                Badge::new(view.msg(SshKey::KeymgrCopyidBadgeLive), ct)
-                                    .tone(Tone::Success),
                             ),
                     ),
             );
@@ -1514,11 +1516,48 @@ fn render_copy_id_tab(
             let is_selected = km.selected_target.as_ref() == Some(&target);
             let sel_sink = Rc::clone(sink);
             let click_target = target;
-            let badge_lbl = if is_imported {
-                view.msg(SshKey::KeymgrCopyidBadgeConfig)
-            } else {
-                view.msg(SshKey::KeymgrCopyidBadgeSaved)
-            };
+            let mut prof_row = div()
+                .w_full()
+                .pr(ui_rem(22.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .text_size(ui_rem(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(profile.display_name()),
+                        )
+                        .child(
+                            div()
+                                .font_family(platform_mono_font())
+                                .text_size(ui_rem(10.5))
+                                .text_color(theme.text_muted)
+                                .truncate()
+                                .child(profile.display_address()),
+                        ),
+                );
+            if is_imported {
+                prof_row = prof_row.child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(platform_mono_font())
+                        .text_size(ui_rem(10.0))
+                        .text_color(theme.text_muted)
+                        .child(view.msg(SshKey::KeymgrCopyidBadgeConfig)),
+                );
+            }
 
             col = col.child(
                 SelectableCard::new(("ssh-keymgr-prof-tgt", idx), is_selected, ct)
@@ -1536,41 +1575,7 @@ fn render_copy_id_tab(
                             cx,
                         );
                     })
-                    .child(
-                        div()
-                            .w_full()
-                            .pr(ui_rem(22.0))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(ui_rem(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.0))
-                                    .child(
-                                        div()
-                                            .text_size(ui_rem(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .truncate()
-                                            .child(profile.display_name()),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(platform_mono_font())
-                                            .text_size(ui_rem(10.5))
-                                            .text_color(theme.text_muted)
-                                            .truncate()
-                                            .child(profile.display_address()),
-                                    ),
-                            )
-                            .child(Badge::new(badge_lbl, ct)),
-                    ),
+                    .child(prof_row),
             );
         }
     }

@@ -441,16 +441,8 @@ pub(crate) fn render_hero_card(
                             .items_center()
                             .gap(ui_rem(6.0))
                             .child(
-                                Badge::new(
-                                    i18n.msg_shared(AppSettingsKey::UpdatesPkgManagedBadge),
-                                    comp,
-                                )
-                                .tone(Tone::Accent)
-                                .size(ControlSize::Xs),
-                            )
-                            .child(
                                 Badge::new(pkg_notice.manager_label, comp)
-                                    .tone(Tone::Neutral)
+                                    .tone(Tone::Accent)
                                     .size(ControlSize::Xs),
                             ),
                     )
@@ -1242,14 +1234,8 @@ fn render_current_release_notes_section(
     );
     let cb_open = on_action.clone();
 
-    let badge_label = if let Some(date) = current_release_date() {
-        format!("v{} · {date}", snapshot.current_version)
-    } else {
-        format!("v{}", snapshot.current_version)
-    };
     let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::AboutWhatsNewSection), comp)
         .icon(IconName::FileText)
-        .badge(Badge::new(badge_label, comp).tone(Tone::Accent))
         .trailing_element(
             Button::new(
                 "about-full-changelog-btn",
@@ -1336,7 +1322,7 @@ fn render_release_notes_markdown(
                                 .mt(ui_rem(6.0))
                                 .flex_shrink_0()
                                 .rounded_full()
-                                .bg(theme.accent),
+                                .bg(theme.text_muted),
                         )
                         .child(
                             div()
@@ -1691,11 +1677,7 @@ pub(crate) fn render_about_overview_build_summary(
         UpdateChannel::Stable => i18n.msg(AppSettingsKey::UpdatesChannelStable),
         UpdateChannel::Prerelease => i18n.msg(AppSettingsKey::UpdatesChannelPrerelease),
     };
-    let channel_value = if settings.auto_check {
-        i18n.fmt_shared(AppSettingsKey::about_channel_auto(channel_name.as_ref()))
-    } else {
-        i18n.fmt_shared(AppSettingsKey::about_channel_manual(channel_name.as_ref()))
-    };
+    let channel_value = SharedString::from(channel_name.to_string());
     let diagnostic_summary = format!(
         "Pawsh v{} ({}, {}, {})",
         snapshot.current_version, snapshot.platform.target, install_label, plugins_value

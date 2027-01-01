@@ -1564,10 +1564,7 @@ fn ai_settings_sub_menus_overview_mcp_search_and_focus_gating() {
         ids,
         vec!["provider", "limits_pricing", "safety", "agent_mcp"]
     );
-    assert_eq!(
-        subs[3].badge_tone,
-        pawsh_plugin_api::SettingsBadgeTone::Success
-    );
+    assert!(subs.iter().all(|s| s.badge_text.is_none()));
 
     assert!(
         ui.render_settings_overview_header(TAB_AI, &view, &sink)

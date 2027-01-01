@@ -96,7 +96,6 @@ pub fn render_status_bar_settings_tab(
             config.visible,
             ct,
         )
-        .subtitle(view.msg(StatusBarKey::SettingsVisibleDesc))
         .group_position(GroupRowPosition::Only)
         .motion(motion)
         .on_toggle(dispatch_msg(
@@ -193,7 +192,6 @@ pub fn render_status_bar_settings_tab(
                 conn.compact_names,
                 ct,
             )
-            .subtitle(view.msg(StatusBarKey::SettingsConnCompactDesc))
             .group_position(GroupRowPosition::Middle)
             .indent(true)
             .disabled(!conn.enabled)
@@ -210,7 +208,6 @@ pub fn render_status_bar_settings_tab(
                 conn.show_for_local,
                 ct,
             )
-            .subtitle(view.msg(StatusBarKey::SettingsConnLocalDesc))
             .group_position(GroupRowPosition::Last)
             .indent(true)
             .disabled(!conn.enabled)

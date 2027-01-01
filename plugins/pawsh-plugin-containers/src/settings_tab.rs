@@ -11,7 +11,7 @@ use gpui_kit::{
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, ControlSize, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
+    SegmentedItem, SettingRow, SettingsGroup, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -83,40 +83,38 @@ pub fn render_containers_settings_tab(
                         .flex_1()
                         .min_w_0()
                         .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(ui_rem(8.0))
-                        .child(StatusDot::from_tone(tone, ct).size(6.5))
+                        .flex_col()
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_size(ui_rem(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .truncate()
-                                        .child(label),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_size(ui_rem(11.0))
-                                        .text_color(theme.text_muted)
-                                        .truncate()
-                                        .child(binary.to_string()),
-                                ),
+                                .text_size(ui_rem(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(ui_rem(11.0))
+                                .text_color(theme.text_muted)
+                                .truncate()
+                                .child(binary.to_string()),
                         ),
                 )
-                .child(
+                .child(if available {
                     div()
                         .flex_shrink_0()
-                        .child(Badge::new(view.msg(badge_key), ct).tone(tone)),
-                ),
+                        .child(Badge::new(view.msg(badge_key), ct).tone(tone))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_shrink_0()
+                        .text_size(ui_rem(11.0))
+                        .text_color(theme.text_muted)
+                        .child(view.msg(badge_key))
+                        .into_any_element()
+                }),
         );
     }
 

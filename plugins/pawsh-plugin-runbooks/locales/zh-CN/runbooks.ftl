@@ -1,6 +1,6 @@
 # Fluent translation catalog `RunbooksKey` (`runbooks.*`) — Simplified Chinese (`zh-CN`)
 runbooks-plugin-name = 工作流与操作手册
-runbooks-plugin-description = 支持参数化受保护分步执行与 Warp 工作流 YAML 导入的交互式 Markdown 操作手册。
+runbooks-plugin-description = 支持参数化分步执行与 Warp YAML 导入的 Markdown 操作手册。
 runbooks-sync-label = 操作手册与工作流
 runbooks-drawer-title = 操作手册
 runbooks-drawer-search_placeholder = 搜索手册、标签或命令…

@@ -88,7 +88,7 @@ impl PawshPlugin for ShortcutsHudPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Shortcuts Quick Reference HUD",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Hold a modifier key briefly to peek at all active Pawsh shortcuts, or pin the overlay to search and run actions.",
+            description: "Hold a modifier to peek at shortcuts, or pin to search and run actions.",
             author: "Pawsh",
             category: PluginCategory::Navigation,
             capabilities: CAPABILITIES,
@@ -108,9 +108,7 @@ impl PawshPlugin for ShortcutsHudPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_TOGGLE_HUD, PLUGIN_ID, "Show Keyboard Shortcuts")
-                .with_description(
-                    "Open or close the pinned Keyboard Shortcuts quick reference overlay",
-                )
+                .with_description("Show or hide the shortcuts overlay")
                 .with_category("Navigation")
                 .with_icon(IconName::Keyboard.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-/", "ctrl-alt-/"))
@@ -119,9 +117,7 @@ impl PawshPlugin for ShortcutsHudPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Shortcuts HUD Settings")
-                .with_description(
-                    "Configure hold-to-peek trigger key, hold delay, and shortcut display options",
-                )
+                .with_description("Configure trigger key and delay")
                 .with_category("Preferences")
                 .with_icon(IconName::Keyboard.asset_path()),
         )?;

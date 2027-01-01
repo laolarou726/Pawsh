@@ -13,7 +13,7 @@ use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, ControlSize, IconButton, ListRow, SectionHeader,
-    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -79,21 +79,11 @@ pub fn render_mosh_settings_tab(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(ui_rem(8.0))
-                            .child(StatusDot::from_tone(tone, ct).size(7.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(ui_rem(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .truncate()
-                                    .child(config.mosh_binary.clone()),
-                            ),
+                            .text_size(ui_rem(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .truncate()
+                            .child(config.mosh_binary.clone()),
                     )
                     .child(
                         div()
@@ -299,16 +289,19 @@ pub fn render_mosh_settings_tab(
                         cx,
                     );
                 })
-                .trailing(
-                    div()
+                .trailing({
+                    let mut trailing = div()
                         .flex()
                         .items_center()
                         .gap(ui_rem(4.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                    if profile.predict != MoshPredictMode::Adaptive {
+                        trailing = trailing.child(
                             Badge::new(view.msg(profile.predict.message_key()), ct)
                                 .tone(Tone::Neutral),
-                        )
+                        );
+                    }
+                    trailing
                         .child(
                             IconButton::new(
                                 ("mosh-settings-profile-edit", idx),
@@ -355,8 +348,8 @@ pub fn render_mosh_settings_tab(
                                     cx,
                                 );
                             }),
-                        ),
-                ),
+                        )
+                }),
             );
         }
     }
@@ -395,7 +388,6 @@ pub fn render_mosh_settings_tab(
                 view.msg(MoshKey::SettingsAdaptiveMsTitle),
                 ct,
             )
-            .subtitle(view.msg(MoshKey::SettingsAdaptiveMsDesc))
             .stacked(true)
             .control(adaptive_seg)
             .motion(motion),
@@ -406,7 +398,6 @@ pub fn render_mosh_settings_tab(
                 view.msg(MoshKey::SettingsUnderlineMsTitle),
                 ct,
             )
-            .subtitle(view.msg(MoshKey::SettingsUnderlineMsDesc))
             .stacked(true)
             .control(underline_seg)
             .motion(motion),

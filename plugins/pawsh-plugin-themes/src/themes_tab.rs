@@ -11,11 +11,12 @@ use gpui_kit::{
     AnyElement, FontWeight, IntoElement, ListSizingBehavior, ParentElement, Styled, div,
 };
 use pawsh_core::{CoreKey, I18nSnapshot, RgbColor, ThemePalette, ThemeTone};
-use pawsh_plugin_api::{SettingsBadgeTone, SettingsSubSectionDescriptor};
+use pawsh_plugin_api::SettingsSubSectionDescriptor;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, Elevation, EmptyState,
-    GroupRowPosition, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
-    SelectableCard, SettingsGroup, StatusDot, SwatchPill, TextInput, ToggleRow, VirtualList,
+    GroupRowPosition, IconButton, SectionHeader, SegmentedControl, SegmentedItem,
+    SegmentedPillStyle, SelectableCard, SettingsGroup, SwatchPill, TextInput, ToggleRow,
+    VirtualList,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
@@ -29,6 +30,22 @@ use std::sync::Arc;
 pub const SUB_GALLERY: &str = "gallery";
 /// Sub-menu slug for Active Theme Management & Community Import.
 pub const SUB_MANAGE: &str = "manage";
+
+#[inline]
+const fn platform_mono_font() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Consolas"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "monospace"
+    }
+}
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -91,11 +108,12 @@ pub(crate) fn render_system_accent_card(
                     ),
             )
             .child(
-                Badge::new(rgb.to_hex(), ct)
-                    .size(ControlSize::Sm)
-                    .monospace(true)
-                    .bordered(true)
-                    .tone(if enabled { Tone::Accent } else { Tone::Neutral }),
+                div()
+                    .flex_shrink_0()
+                    .font_family(platform_mono_font())
+                    .text_size(ui_rem(11.0))
+                    .text_color(if enabled { ct.accent } else { ct.text_muted })
+                    .child(rgb.to_hex()),
             )
     } else {
         div()
@@ -104,8 +122,6 @@ pub(crate) fn render_system_accent_card(
             .py(ui_rem(ct.metrics.row_pad_y))
             .flex()
             .items_center()
-            .gap(ui_rem(6.0))
-            .child(StatusDot::from_tone(Tone::Neutral, ct).size(8.0))
             .child(
                 div()
                     .flex_1()
@@ -170,19 +186,9 @@ pub fn render_toast_banner(
 /// Builds macOS-style secondary sub-menu topics for the `Themes` tab.
 #[must_use]
 pub fn build_sub_sections(
-    shared: &ThemesSharedState,
-    view: &WorkspaceRenderView<'_>,
+    _shared: &ThemesSharedState,
+    _view: &WorkspaceRenderView<'_>,
 ) -> Vec<SettingsSubSectionDescriptor> {
-    let i18n = view.i18n.as_ref();
-    let registry = &shared.registry;
-    let all_themes = registry.list();
-    let builtin_count = all_themes.iter().filter(|t| t.builtin).count();
-    let custom_count = all_themes.len().saturating_sub(builtin_count);
-    let active_theme_id = shared.effective_theme_id_for_tone(view.system_tone);
-    let active_name = registry
-        .get(active_theme_id)
-        .map_or_else(|| view.theme.palette.name.clone(), |t| t.name.clone());
-
     vec![
         SettingsSubSectionDescriptor::new(
             SUB_GALLERY,
@@ -190,7 +196,6 @@ pub fn build_sub_sections(
             ThemesKey::SubGalleryDesc.key(),
         )
         .with_icon_path(IconName::Palette.asset_path())
-        .with_badge(active_name, SettingsBadgeTone::Accent)
         .with_keywords([
             ThemesKey::FollowSystemTitle.key(),
             ThemesKey::SystemAccentTitle.key(),
@@ -205,10 +210,6 @@ pub fn build_sub_sections(
             ThemesKey::SubManageDesc.key(),
         )
         .with_icon_path(IconName::FileInput.asset_path())
-        .with_badge(
-            i18n.fmt(ThemesKey::overview_totals(builtin_count, custom_count)),
-            SettingsBadgeTone::Neutral,
-        )
         .with_keywords([
             ThemesKey::SectionActiveTheme.key(),
             ThemesKey::SectionCommunityImport.key(),
@@ -239,39 +240,21 @@ pub fn render_themes_overview_header(
     let active_theme_id = shared.effective_theme_id_for_tone(view.system_tone);
     let active_palette = registry.get(active_theme_id).unwrap_or(&theme.palette);
 
-    let (tone_label, tone_badge) = if !active_palette.builtin {
-        (i18n.msg_shared(ThemesKey::BadgeCustom), Tone::Accent)
+    let tone_label = if !active_palette.builtin {
+        i18n.msg(ThemesKey::BadgeCustom)
     } else if active_palette.is_light {
-        (i18n.msg_shared(ThemesKey::ToneLight), Tone::Neutral)
+        i18n.msg(ThemesKey::ToneLight)
     } else {
-        (i18n.msg_shared(ThemesKey::ToneDark), Tone::Neutral)
+        i18n.msg(ThemesKey::ToneDark)
     };
 
-    let follow_label = i18n.msg_shared(if shared.follow_system {
+    let follow_label = i18n.msg(if shared.follow_system {
         ThemesKey::OverviewFollowSystemOn
     } else {
         ThemesKey::OverviewFollowSystemOff
     });
-    let follow_tone = if shared.follow_system {
-        Tone::Accent
-    } else {
-        Tone::Neutral
-    };
-
-    let detected_accent = view.system_accent.or(shared.system_accent);
-    let (accent_label, accent_tone) = if shared.use_system_accent {
-        if let Some(rgb) = detected_accent {
-            let hex = rgb.to_hex();
-            (
-                i18n.fmt_shared(ThemesKey::overview_accent_on_hex(hex.as_str())),
-                Tone::Accent,
-            )
-        } else {
-            (i18n.msg_shared(ThemesKey::OverviewAccentOn), Tone::Accent)
-        }
-    } else {
-        (i18n.msg_shared(ThemesKey::OverviewAccentOff), Tone::Neutral)
-    };
+    let totals_label = i18n.fmt(ThemesKey::overview_totals(builtin_count, custom_count));
+    let summary = format!("{tone_label} · {follow_label} · {totals_label}");
 
     let c = &active_palette.colors;
     let swatches = [
@@ -305,58 +288,27 @@ pub fn render_themes_overview_header(
                 .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap(ui_rem(8.0))
+                .child(render_icon(IconName::Palette, 15.0, ct.accent))
                 .child(
                     div()
-                        .flex_1()
                         .min_w(ui_rem(0.0))
-                        .flex()
-                        .items_center()
-                        .gap(ui_rem(8.0))
-                        .child(render_icon(IconName::Palette, 15.0, ct.accent))
-                        .child(
-                            div()
-                                .min_w(ui_rem(0.0))
-                                .text_size(ui_rem(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ct.text)
-                                .truncate()
-                                .child(active_palette.name.clone()),
-                        ),
-                )
-                .child(
-                    Badge::new(tone_label, ct)
-                        .tone(tone_badge)
-                        .size(ControlSize::Sm),
+                        .text_size(ui_rem(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text)
+                        .truncate()
+                        .child(active_palette.name.clone()),
                 ),
         )
         .child(swatch_bar)
         .child(
             div()
                 .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(
-                    Badge::new(follow_label, ct)
-                        .tone(follow_tone)
-                        .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(accent_label, ct)
-                        .tone(accent_tone)
-                        .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        i18n.fmt_shared(ThemesKey::overview_totals(builtin_count, custom_count)),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-                ),
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .truncate()
+                .child(summary),
         );
 
     let mut root = div().w_full().flex().flex_col().gap(ui_rem(8.0));
@@ -803,26 +755,31 @@ fn render_community_import_section(
             ui_s.as_str(),
         ));
 
-        let has_warnings = !fb.warnings.is_empty();
-        card = card.child(
-            Banner::new("theme-import-summary-banner", summary, ct)
-                .tone(if has_warnings {
-                    Tone::Warning
-                } else {
-                    Tone::Success
-                })
-                .icon(if has_warnings {
-                    IconName::AlertTriangle
-                } else {
-                    IconName::Check
-                })
-                .dismiss(
-                    IconName::Close,
-                    dispatch_msg(sink, ThemesMessage::ClearImportFeedback),
-                )
-                .dismiss_tooltip(i18n.msg_shared(CoreKey::CommonClose))
-                .motion(motion),
-        );
+        let summary_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(ui_rem(6.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(ui_rem(0.0))
+                    .text_size(ui_rem(11.0))
+                    .text_color(ct.text_muted)
+                    .truncate()
+                    .child(summary),
+            )
+            .child(
+                IconButton::new("theme-import-summary-dismiss", IconName::Close, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(18.0)
+                    .icon_size(11.0)
+                    .tooltip(i18n.msg_shared(CoreKey::CommonClose))
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, ThemesMessage::ClearImportFeedback)),
+            );
+        card = card.child(summary_row);
 
         if fb.adjusted_slots_count > 0 {
             card = card.child(
@@ -1053,54 +1010,15 @@ fn render_auto_high_contrast_card(
         .py(ui_rem(ct.metrics.row_pad_y))
         .flex()
         .items_center()
-        .justify_between()
-        .gap(ui_rem(8.0))
         .child(
             div()
                 .flex_1()
                 .min_w(ui_rem(0.0))
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(
-                    StatusDot::from_tone(
-                        if hc_state.active {
-                            Tone::Success
-                        } else {
-                            Tone::Neutral
-                        },
-                        ct,
-                    )
-                    .size(8.0),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(ui_rem(0.0))
-                        .text_size(ui_rem(11.0))
-                        .text_color(theme.text_muted)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(status_text),
-                ),
-        )
-        .child(
-            Badge::new(
-                i18n.msg_shared(if hc_state.active {
-                    ThemesKey::BadgeActive
-                } else {
-                    ThemesKey::BadgeInactive
-                }),
-                ct,
-            )
-            .size(ControlSize::Sm)
-            .bordered(true)
-            .tone(if hc_state.active {
-                Tone::Success
-            } else {
-                Tone::Neutral
-            }),
+                .text_size(ui_rem(11.0))
+                .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .truncate()
+                .child(status_text),
         );
 
     let mut group = SettingsGroup::new(ct)
@@ -1321,32 +1239,16 @@ fn render_theme_card(
                             div()
                                 .w_full()
                                 .min_w(ui_rem(0.0))
-                                .flex()
-                                .items_center()
-                                .gap(ui_rem(5.0))
-                                .child(
-                                    div()
-                                        .min_w(ui_rem(0.0))
-                                        .text_size(ui_rem(12.5))
-                                        .font_weight(if is_active {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(app_theme.text)
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .child(preset.name.clone()),
-                                )
-                                .child(if preset.high_contrast {
-                                    Badge::new(i18n.msg_shared(ThemesKey::BadgeHighContrast), ct)
-                                        .size(ControlSize::Xs)
-                                        .tone(Tone::Accent)
-                                        .bordered(true)
-                                        .into_any_element()
+                                .text_size(ui_rem(12.5))
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
                                 } else {
-                                    div().into_any_element()
-                                }),
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(app_theme.text)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(preset.name.clone()),
                         )
                         .child(
                             div()
