@@ -2407,7 +2407,13 @@ mod tests {
                                 panic!("cert auth failed unexpectedly: {error}");
                             }
                             SessionControlEvent::PluginEvent(pe) => {
-                                panic!("unexpected interactive prompt during cert auth: {}", pe.kind);
+                                if !matches!(
+                                    pe.kind,
+                                    pawsh_core::SESSION_EVENT_CONNECTION_INFO
+                                        | pawsh_ssh::SSH_EVENT_CONNECTION_INFO_UPDATED
+                                ) {
+                                    panic!("unexpected interactive prompt during cert auth: {}", pe.kind);
+                                }
                             }
                             _ => {}
                         }

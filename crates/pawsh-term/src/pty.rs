@@ -19,9 +19,10 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
-    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, LocalShellConfig, SessionControlEvent,
-    SessionId, SessionTarget, SessionTransport, TerminalSize, TransportError, TransportStreams,
-    plan_utf8_pty_locale_env,
+    ConnectionDetailKind, ConnectionSecurityLevel, ConnectionState, ConnectionTechDetail,
+    DEFAULT_OUTPUT_CHANNEL_CAPACITY, LOCAL_TRANSPORT_ID, LocalShellConfig, SessionConnectionInfo,
+    SessionControlEvent, SessionId, SessionTarget, SessionTransport, TerminalSize, TransportError,
+    TransportStreams, plan_utf8_pty_locale_env,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -514,6 +515,32 @@ impl SessionTransport for LocalPtyTransport {
         let (control_tx, control_rx) = mpsc::unbounded_channel::<SessionControlEvent>();
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
+        ));
+        let shell_basename = Path::new(&program)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&program)
+            .to_string();
+        let conn_info = SessionConnectionInfo {
+            protocol: "Local".to_string(),
+            endpoint: shell_basename,
+            security_level: ConnectionSecurityLevel::Local,
+            key_exchange: Some("Local PTY".to_string()),
+            cipher: Some(self.default_term.clone()),
+            mac: None,
+            is_aead: false,
+            host_key: None,
+            warnings: Vec::new(),
+            details: vec![
+                ConnectionTechDetail::text(ConnectionDetailKind::Protocol, "Local PTY"),
+                ConnectionTechDetail::mono(ConnectionDetailKind::Shell, program.clone()),
+                ConnectionTechDetail::mono(ConnectionDetailKind::Term, self.default_term.clone()),
+                ConnectionTechDetail::mono(ConnectionDetailKind::Encoding, "UTF-8"),
+            ],
+        };
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            conn_info.into_plugin_event(LOCAL_TRANSPORT_ID, self.session_id),
         ));
 
         let child_arc = Arc::clone(&self.child);

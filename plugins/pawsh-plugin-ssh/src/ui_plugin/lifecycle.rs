@@ -416,6 +416,7 @@ impl SshUiPlugin {
                         actions.push(HostAction::NotifyPluginUi);
                         actions
                     }
+                    SshPluginEvent::ConnectionInfoUpdated(_) => Vec::new(),
                 }
             }
             HostEvent::SessionClosed { session_id } => {

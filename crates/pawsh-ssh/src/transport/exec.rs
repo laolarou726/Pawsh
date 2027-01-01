@@ -158,6 +158,27 @@ impl SessionTransport for SshExecTransport {
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
         ));
+        if let Some(ssh_info) = self.live_session.connection_info() {
+            let profile = self.live_session.profile();
+            let ssh_endpoint = if profile.username.trim().is_empty() {
+                format!("{}:{}", profile.host, profile.port)
+            } else {
+                format!("{}@{}:{}", profile.username, profile.host, profile.port)
+            };
+            let mut info =
+                ssh_info.to_session_connection_info(&ssh_endpoint, profile.jump_host.as_deref());
+            if self.target.transport_id != crate::SSH_TRANSPORT_ID {
+                info.protocol = match self.target.transport_id.as_str() {
+                    "docker" => "Docker (SSH)".to_string(),
+                    "podman" => "Podman (SSH)".to_string(),
+                    "k8s" => "Kubernetes (SSH)".to_string(),
+                    other => format!("{other} (SSH)"),
+                };
+            }
+            let _ = control_tx.send(SessionControlEvent::PluginEvent(
+                info.into_plugin_event(self.target.transport_id.clone(), self.session_id),
+            ));
+        }
 
         let session_id = self.session_id;
         let allocate_pty = self.allocate_pty;

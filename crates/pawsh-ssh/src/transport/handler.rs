@@ -2,6 +2,7 @@
 //! cross-platform agent forwarding, incoming `-R` remote port forwarding, and disconnect reporting.
 
 use crate::agent::{SshAgentPreference, connect_forward_agent_stream};
+use crate::connection_info::SshConnectionInfo;
 use crate::known_hosts::{HostKeyPolicyOutcome, KnownHostsStore};
 use crate::prompts::SshPromptBroker;
 use crate::session::RemoteForwardRegistry;
@@ -10,13 +11,13 @@ use crate::transport::x11::{
     X11_LOCAL_CONNECT_TIMEOUT, X11_SETUP_READ_TIMEOUT, X11ForwardingConfig, proxy_x11_channel,
 };
 use crate::tunnels::CountingIo;
-use crate::types::{HostKeyDecision, HostKeyStatus};
+use crate::types::{HostKeyDecision, HostKeyStatus, SSH_TRANSPORT_ID, SshPluginEvent};
 use bytes::Bytes;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use pawsh_core::{SessionControlEvent, SessionId, TransportError};
 use russh::client::{ChannelOpenHandle, DisconnectReason, Handler, Msg, Session};
 use russh::keys::PublicKeyOrCertificate;
-use russh::{Channel, ChannelOpenFailure};
+use russh::{Channel, ChannelOpenFailure, Names};
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::io::AsyncWriteExt as _;
@@ -78,6 +79,8 @@ pub(crate) struct PawshClientHandler {
     pub(crate) session_id: SessionId,
     pub(crate) host: String,
     pub(crate) port: u16,
+    pub(crate) username: String,
+    pub(crate) jump_host: Option<String>,
     pub(crate) forward_agent: bool,
     pub(crate) agent_preference: SshAgentPreference,
     pub(crate) known_hosts: KnownHostsStore,
@@ -93,6 +96,9 @@ pub(crate) struct PawshClientHandler {
     /// Optional watch channel toggled to `true` while awaiting an interactive host-key prompt so
     /// the outer handshake `ConnectTimeout` pauses instead of killing an active user prompt.
     pub(crate) prompt_active_tx: Option<watch::Sender<bool>>,
+    /// Target-host negotiated KEX metadata slot (`None` for intermediate `ProxyJump` hops so hop
+    /// negotiation never leaks into the target session's status bar).
+    pub(crate) connection_info: Option<Arc<RwLock<Option<SshConnectionInfo>>>>,
 }
 
 impl Handler for PawshClientHandler {
@@ -259,6 +265,36 @@ impl Handler for PawshClientHandler {
                 }
             }
         }
+    }
+
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        names: &Names,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some(ref slot) = self.connection_info else {
+            return Ok(());
+        };
+        let rekey_count = slot
+            .read()
+            .as_ref()
+            .map_or(0, |prev| prev.rekey_count.saturating_add(1));
+        let info = SshConnectionInfo::from_russh_kex(names, session.remote_sshid(), rekey_count);
+        *slot.write() = Some(info.clone());
+        let endpoint = if self.username.trim().is_empty() {
+            format!("{}:{}", self.host, self.port)
+        } else {
+            format!("{}@{}:{}", self.username, self.host, self.port)
+        };
+        let core_info = info.to_session_connection_info(&endpoint, self.jump_host.as_deref());
+        let _ = self.control_tx.send(SessionControlEvent::PluginEvent(
+            core_info.into_plugin_event(SSH_TRANSPORT_ID, self.session_id),
+        ));
+        let _ = self.control_tx.send(SessionControlEvent::PluginEvent(
+            SshPluginEvent::ConnectionInfoUpdated(info).into_plugin_event(self.session_id),
+        ));
+        Ok(())
     }
 
     async fn server_channel_open_agent_forward(
@@ -576,6 +612,8 @@ mod tests {
             session_id: SessionId::new(),
             host: "127.0.0.1".to_string(),
             port: ssh_port,
+            username: "tester".to_string(),
+            jump_host: None,
             forward_agent: false,
             agent_preference: SshAgentPreference::Disabled,
             known_hosts: KnownHostsStore::at_path(&kh_path),
@@ -587,6 +625,7 @@ mod tests {
             x11_forwarding: x11_cfg,
             silent_banner: true,
             prompt_active_tx: None,
+            connection_info: None,
         };
 
         let tcp = TcpStream::connect(("127.0.0.1", ssh_port)).await.unwrap();
@@ -745,6 +784,108 @@ mod tests {
             open_res.is_err(),
             "expired untrusted X11 forwarding must reject channel open immediately"
         );
+
+        let _ = client_handle
+            .disconnect(Disconnect::ByApplication, "done", "en")
+            .await;
+        srv_task.abort();
+        let _ = std::fs::remove_dir_all(&kh_dir);
+    }
+
+    #[tokio::test]
+    async fn kex_done_captures_negotiated_algorithms_and_emits_connection_info_event() {
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+        let server_pub = server_key.public_key().clone();
+        let mut methods = MethodSet::empty();
+        methods.push(MethodKind::Password);
+
+        let mut cfg = server::Config::default();
+        cfg.keys = vec![server_key];
+        cfg.methods = methods;
+        cfg.auth_rejection_time = Duration::from_millis(5);
+        let srv_cfg = Arc::new(cfg);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ssh_port = listener.local_addr().unwrap().port();
+
+        let (handle_tx, _handle_rx) = oneshot::channel();
+        let mut srv = X11TestServer {
+            handle_tx: Arc::new(Mutex::new(Some(handle_tx))),
+        };
+        let srv_task = tokio::spawn(async move {
+            let _ = srv.run_on_socket(srv_cfg, &listener).await;
+        });
+
+        let kh_dir = std::env::temp_dir().join(format!(
+            "pawsh-kex-info-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&kh_dir).unwrap();
+        let kh_path = kh_dir.join("known_hosts");
+        std::fs::write(
+            &kh_path,
+            format!(
+                "[127.0.0.1]:{ssh_port} {}\n",
+                server_pub.to_openssh().unwrap()
+            ),
+        )
+        .unwrap();
+
+        let sid = SessionId::new();
+        let (output_tx, _output_rx) = mpsc::channel(8);
+        let (control_tx, mut control_rx) = mpsc::unbounded_channel();
+        let conn_info_slot = Arc::new(RwLock::new(None));
+        let handler = PawshClientHandler {
+            session_id: sid,
+            host: "127.0.0.1".to_string(),
+            port: ssh_port,
+            username: "tester".to_string(),
+            jump_host: None,
+            forward_agent: false,
+            agent_preference: SshAgentPreference::Disabled,
+            known_hosts: KnownHostsStore::at_path(&kh_path),
+            prompts: Arc::new(SshPromptBroker::new()),
+            output_tx,
+            control_tx,
+            disconnect_reason: Arc::new(Mutex::new(None)),
+            remote_forwards: Arc::new(RemoteForwardRegistry::new()),
+            x11_forwarding: None,
+            silent_banner: true,
+            prompt_active_tx: None,
+            connection_info: Some(Arc::clone(&conn_info_slot)),
+        };
+
+        let tcp = TcpStream::connect(("127.0.0.1", ssh_port)).await.unwrap();
+        let client_handle = client::connect_stream(Arc::new(ClientConfig::default()), tcp, handler)
+            .await
+            .unwrap();
+
+        let captured = conn_info_slot
+            .read()
+            .clone()
+            .expect("kex_done must populate connection_info slot");
+        assert_ne!(captured.kex_algorithm, "");
+        assert_ne!(captured.cipher_c2s, "");
+        assert_ne!(captured.cipher_s2c, "");
+        assert_eq!(captured.host_key_algorithm, "ssh-ed25519");
+        assert!(captured.server_version.is_some());
+        assert_eq!(captured.rekey_count, 0);
+        if SshConnectionInfo::is_aead_cipher(&captured.cipher_c2s) {
+            assert_eq!(captured.mac_c2s, None);
+        }
+
+        let mut saw_event = false;
+        while let Ok(ev) = control_rx.try_recv() {
+            if let SessionControlEvent::PluginEvent(pe) = ev
+                && let Some(SshPluginEvent::ConnectionInfoUpdated(info)) =
+                    SshPluginEvent::from_plugin_event(&pe)
+            {
+                assert_eq!(info, captured);
+                saw_event = true;
+            }
+        }
+        assert!(saw_event, "expected ConnectionInfoUpdated control event");
 
         let _ = client_handle
             .disconnect(Disconnect::ByApplication, "done", "en")

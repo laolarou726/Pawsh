@@ -2373,6 +2373,8 @@ async fn establish_authenticated_generation_once(
             session_id,
             host: hop_profile.host.clone(),
             port: hop_profile.port,
+            username: hop_profile.username.clone(),
+            jump_host: None,
             forward_agent: false,
             agent_preference: hop_profile.agent.clone(),
             known_hosts: hop_known_hosts.clone(),
@@ -2384,6 +2386,7 @@ async fn establish_authenticated_generation_once(
             x11_forwarding: None,
             silent_banner: true,
             prompt_active_tx: Some(hop_prompt_tx),
+            connection_info: None,
         };
 
         let hop_config = tokio::select! {
@@ -2547,11 +2550,14 @@ async fn establish_authenticated_generation_once(
         None
     };
 
+    let target_connection_info = Arc::new(parking_lot::RwLock::new(None));
     let (target_prompt_tx, target_prompt_rx) = watch::channel(false);
     let target_handler = PawshClientHandler {
         session_id,
         host: profile.host.clone(),
         port: profile.port,
+        username: profile.username.clone(),
+        jump_host: profile.jump_host.clone(),
         forward_agent: profile.forward_agent,
         agent_preference: profile.agent.clone(),
         known_hosts: target_known_hosts.clone(),
@@ -2563,6 +2569,7 @@ async fn establish_authenticated_generation_once(
         x11_forwarding: x11_forwarding.clone(),
         silent_banner: silent_mode,
         prompt_active_tx: Some(target_prompt_tx),
+        connection_info: Some(Arc::clone(&target_connection_info)),
     };
 
     let target_config = tokio::select! {
@@ -2630,6 +2637,7 @@ async fn establish_authenticated_generation_once(
         target_handle,
         jump_handles,
         x11_forwarding,
+        target_connection_info,
     ))
 }
 

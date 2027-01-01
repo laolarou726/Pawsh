@@ -1,6 +1,7 @@
 //! Quiet 26px bottom workspace status bar shell hosting core session metadata,
 //! OSC 9;4 terminal progress pills, and plugin-contributed left/right status segments.
 
+use crate::connection_info::{ConnectionInfoSettings, render_connection_info_pill};
 use crate::i18n::StatusBarKey;
 #[cfg(target_os = "macos")]
 use gpui_kit::px;
@@ -8,7 +9,7 @@ use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div,
 };
-use pawsh_core::{ConnectionState, I18nSnapshot, TerminalSize};
+use pawsh_core::{ConnectionState, I18nSnapshot, SessionConnectionInfo, TerminalSize};
 use pawsh_plugin_api::{HostAction, TerminalProgressState, TerminalProgressUpdate};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Chip, ControlSize, Divider, Icon, IconButton, IconSource,
@@ -229,6 +230,36 @@ pub fn render_status_bar_with_progress(
     right_segments: Vec<AnyElement>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    render_status_bar_full(
+        view,
+        active_progress,
+        None,
+        ConnectionInfoSettings::default(),
+        false,
+        left_segments,
+        right_segments,
+        sink,
+    )
+}
+
+/// Renders the quiet 26px native bottom status bar shell with active session dot/icon/label/size,
+/// optional connection technical info pill, optional OSC 9;4 progress indicator pill, dynamically
+/// collected `left_segments` and `right_segments` from other active plugins, optional font zoom
+/// reset chip, and Settings button.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "status bar shell threads progress, connection info, display settings, segments, and action sink"
+)]
+pub fn render_status_bar_full(
+    view: &WorkspaceRenderView<'_>,
+    active_progress: Option<TerminalProgressUpdate>,
+    active_connection_info: Option<&SessionConnectionInfo>,
+    connection_info_settings: ConnectionInfoSettings,
+    conn_info_popover_open: bool,
+    left_segments: Vec<AnyElement>,
+    right_segments: Vec<AnyElement>,
+    sink: &HostActionSink,
+) -> AnyElement {
     let theme = view.theme;
     let components = &theme.components;
     let policy = view.effective_motion();
@@ -412,15 +443,36 @@ pub fn render_status_bar_with_progress(
         );
     }
 
-    if !chrome.hide_status_plugins && !left_segments.is_empty() {
+    let conn_info_pill = if is_connected && !chrome.hide_status_plugins {
+        active_connection_info.and_then(|info| {
+            render_connection_info_pill(
+                info,
+                connection_info_settings,
+                !is_remote,
+                conn_info_popover_open,
+                view,
+                policy,
+                sink,
+            )
+        })
+    } else {
+        None
+    };
+
+    if conn_info_pill.is_some() || (!chrome.hide_status_plugins && !left_segments.is_empty()) {
         left = left.child(
             div()
                 .h(ui_rem(12.0))
                 .flex_shrink_0()
                 .child(Divider::vertical(components).margin(1.0)),
         );
-        for seg in left_segments {
-            left = left.child(seg);
+        if let Some(pill) = conn_info_pill {
+            left = left.child(pill);
+        }
+        if !chrome.hide_status_plugins {
+            for seg in left_segments {
+                left = left.child(seg);
+            }
         }
     }
 

@@ -11,6 +11,7 @@ pub use tracing as __tracing;
 
 pub mod appearance;
 pub mod color;
+pub mod connection_info;
 pub mod desktop;
 pub mod environment;
 pub mod fmt;
@@ -41,6 +42,10 @@ pub use color::{
     WcagLevel, best_contrast_text, contrast_ratio, enforce_minimum_contrast, format_hex_color,
     hsl_to_rgb, meets_wcag_aa, meets_wcag_aaa, parse_hex_color, relative_luminance,
     resolve_xterm_256, rgb_to_hsl, wcag_contrast_level,
+};
+pub use connection_info::{
+    ConnectionDetailKind, ConnectionSecurityLevel, ConnectionSecurityWarning, ConnectionTechDetail,
+    SESSION_EVENT_CONNECTION_INFO, SessionConnectionInfo,
 };
 pub use desktop::{
     DESKTOP_TILE_ATLAS_MAX, DESKTOP_TILE_BORDER, DESKTOP_TILE_INNER, DesktopBackBuffer,

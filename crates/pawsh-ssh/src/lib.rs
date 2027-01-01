@@ -6,6 +6,7 @@
 //! remote host telemetry.
 
 pub mod agent;
+pub mod connection_info;
 pub mod credentials;
 pub mod importers;
 pub mod intellisense;
@@ -31,6 +32,7 @@ pub use agent::{
     SecurityKeyAlgorithm, SecurityKeyHandle, SshAgentPreference, SystemFido2Provider,
     hid_report_descriptor_is_fido,
 };
+pub use connection_info::{SshConnectionInfo, SshSecurityLevel, SshWeakCryptoReason};
 pub use credentials::{
     CredentialBackendKind, CredentialError, CredentialKey, CredentialKind, CredentialPolicy,
     CredentialReadOptions, CredentialStore, InMemoryCredentialStore, SecretString,
@@ -151,10 +153,11 @@ pub use types::{
     HostKeyPrompt, HostKeyPromptKind, HostKeyStatus, ProfileId, ProxyConfig, ProxyKind,
     RemoteShellIntegrationMode, RequestTty, SSH_CONTROL_AUTH_RESPONSE,
     SSH_CONTROL_CANCEL_HARDWARE_TOUCH, SSH_CONTROL_CANCEL_RECONNECT, SSH_CONTROL_HOST_KEY_RESPONSE,
-    SSH_CONTROL_RECONNECT_NOW, SSH_EVENT_AUTH_CHALLENGE, SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED,
-    SSH_EVENT_HARDWARE_KEY_TOUCH_REQUIRED, SSH_EVENT_HOST_KEY_CHALLENGE, SSH_EVENT_PROMPT_EXPIRED,
-    SSH_EVENT_RECONNECT_NOTICE, SSH_EVENT_SESSION_WARNING, SSH_TRANSPORT_ID, SshAuthMethod,
-    SshEnvironmentTag, SshKnownHostAction, SshNoticeKey, SshPluginEvent, SshProfile,
-    SshProfileSource, SshSessionWarning, SshSessionWarningKind, SshTransportControl,
-    StrictHostKeyChecking, expand_remote_command_tokens, is_ssh_target,
+    SSH_CONTROL_RECONNECT_NOW, SSH_EVENT_AUTH_CHALLENGE, SSH_EVENT_CONNECTION_INFO_UPDATED,
+    SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED, SSH_EVENT_HARDWARE_KEY_TOUCH_REQUIRED,
+    SSH_EVENT_HOST_KEY_CHALLENGE, SSH_EVENT_PROMPT_EXPIRED, SSH_EVENT_RECONNECT_NOTICE,
+    SSH_EVENT_SESSION_WARNING, SSH_TRANSPORT_ID, SshAuthMethod, SshEnvironmentTag,
+    SshKnownHostAction, SshNoticeKey, SshPluginEvent, SshProfile, SshProfileSource,
+    SshSessionWarning, SshSessionWarningKind, SshTransportControl, StrictHostKeyChecking,
+    expand_remote_command_tokens, is_ssh_target,
 };

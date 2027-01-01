@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pawsh_core::{
-    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, HexDumpFormatter, SessionControlEvent,
+    ConnectionDetailKind, ConnectionSecurityLevel, ConnectionState, ConnectionTechDetail,
+    DEFAULT_OUTPUT_CHANNEL_CAPACITY, HexDumpFormatter, SessionConnectionInfo, SessionControlEvent,
     SessionId, SessionTarget, SessionTransport, TerminalSize, TransportControl, TransportError,
     TransportPluginEvent, TransportStreams,
 };
@@ -204,6 +205,40 @@ impl SerialTransport {
 
     fn emit_status(&self, control_tx: &mpsc::UnboundedSender<SessionControlEvent>) {
         let snap = self.status_snapshot();
+        let flow_label = match self.profile.flow_control {
+            crate::config::FlowControl::None => None,
+            crate::config::FlowControl::Hardware => Some("RTS/CTS"),
+            crate::config::FlowControl::Software => Some("XON/XOFF"),
+        };
+        let details = vec![
+            ConnectionTechDetail::text(ConnectionDetailKind::Protocol, "Serial UART"),
+            ConnectionTechDetail::mono(ConnectionDetailKind::Port, snap.port.clone()),
+            ConnectionTechDetail::mono(
+                ConnectionDetailKind::BaudRate,
+                format!("{} bps", snap.baud_rate),
+            ),
+            ConnectionTechDetail::mono(ConnectionDetailKind::Framing, snap.framing.clone()),
+            ConnectionTechDetail::mono(
+                ConnectionDetailKind::FlowControl,
+                flow_label.unwrap_or("None"),
+            ),
+            ConnectionTechDetail::mono(ConnectionDetailKind::LineEnding, snap.line_ending.label()),
+        ];
+        let conn_info = SessionConnectionInfo {
+            protocol: "Serial".to_string(),
+            endpoint: snap.port.clone(),
+            security_level: ConnectionSecurityLevel::Local,
+            key_exchange: Some(format!("{} {}", snap.baud_rate, snap.framing)),
+            cipher: flow_label.map(ToString::to_string),
+            mac: None,
+            is_aead: false,
+            host_key: None,
+            warnings: Vec::new(),
+            details,
+        };
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            conn_info.into_plugin_event(SERIAL_TRANSPORT_ID, self.session_id),
+        ));
         let _ = control_tx.send(SessionControlEvent::PluginEvent(
             SerialPluginEvent::StatusUpdated(snap).into_plugin_event(self.session_id),
         ));

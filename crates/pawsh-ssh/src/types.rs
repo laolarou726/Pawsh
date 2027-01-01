@@ -3,6 +3,7 @@
 //! conversion helpers owned exclusively by `pawsh-ssh`.
 
 use crate::agent::SshAgentPreference;
+use crate::connection_info::SshConnectionInfo;
 use crate::reconnect::{ReconnectNotice, ReconnectPolicy};
 use crate::tunnels::TunnelConfig;
 use pawsh_core::{
@@ -38,6 +39,10 @@ pub const SSH_EVENT_SESSION_WARNING: &str = "ssh.session_warning";
 /// [`TransportPluginEvent::kind`] emitted when a pending interactive SSH prompt expires or is
 /// cancelled on the transport side so any stale UI prompt modal closes cleanly.
 pub const SSH_EVENT_PROMPT_EXPIRED: &str = "ssh.prompt_expired";
+
+/// [`TransportPluginEvent::kind`] emitted when SSH key exchange completes (initial handshake or
+/// rekey) with the negotiated cryptographic algorithms and server identification.
+pub const SSH_EVENT_CONNECTION_INFO_UPDATED: &str = "ssh.connection_info_updated";
 
 /// [`TransportControl::kind`] sent back to resolve an active [`HostKeyPrompt`].
 pub const SSH_CONTROL_HOST_KEY_RESPONSE: &str = "ssh.host_key_response";
@@ -1177,6 +1182,7 @@ pub enum SshPluginEvent {
         session_id: SessionId,
         request_id: u64,
     },
+    ConnectionInfoUpdated(SshConnectionInfo),
 }
 
 impl SshPluginEvent {
@@ -1190,6 +1196,7 @@ impl SshPluginEvent {
             Self::ReconnectNotice(_) => SSH_EVENT_RECONNECT_NOTICE,
             Self::SessionWarning(_) => SSH_EVENT_SESSION_WARNING,
             Self::PromptExpired { .. } => SSH_EVENT_PROMPT_EXPIRED,
+            Self::ConnectionInfoUpdated(_) => SSH_EVENT_CONNECTION_INFO_UPDATED,
         };
         TransportPluginEvent::new(SSH_TRANSPORT_ID, session_id, kind, self)
     }
@@ -1213,6 +1220,9 @@ impl SshPluginEvent {
         }
         if let Some(warning) = event.downcast_ref::<SshSessionWarning>() {
             return Some(Self::SessionWarning(warning.clone()));
+        }
+        if let Some(info) = event.downcast_ref::<SshConnectionInfo>() {
+            return Some(Self::ConnectionInfoUpdated(info.clone()));
         }
         None
     }

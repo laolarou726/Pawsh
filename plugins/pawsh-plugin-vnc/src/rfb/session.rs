@@ -751,7 +751,9 @@ async fn run_single_connection(
             .send(SessionControlEvent::TitleChanged(desktop_name));
     }
 
-    // 4. Switch to split buffered reader + buffered writer for the active session loop.
+    // 4. Capture TLS metadata before splitting, then switch to buffered reader/writer.
+    let tls_version = stream.tls_version();
+    let tls_cipher = stream.tls_cipher_suite();
     let (read_half, write_half) = tokio::io::split(stream);
     let mut reader = BufReader::with_capacity(128 * 1024, read_half);
     let mut writer = BufWriter::with_capacity(16 * 1024, write_half);
@@ -777,6 +779,22 @@ async fn run_single_connection(
     let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
         ConnectionState::Connected,
     ));
+    let conn_info = build_vnc_connection_info(
+        ctx.profile.scheme(),
+        &endpoint,
+        version,
+        sec_outcome.security_label,
+        sec_outcome.encrypted,
+        tls_version.as_deref(),
+        tls_cipher.as_deref(),
+        fb_width,
+        fb_height,
+        initial_pf.bits_per_pixel,
+        via_ssh_badge.as_deref(),
+    );
+    let _ = ctx.control_tx.send(SessionControlEvent::PluginEvent(
+        conn_info.into_plugin_event(ctx.profile.scheme(), ctx.session_id),
+    ));
 
     // Initialize worker-exclusive back buffer & session state.
     let mut state = ActiveRfbState::new(
@@ -795,6 +813,116 @@ async fn run_single_connection(
     let res = run_active_loop(ctx, live, &mut reader, &mut writer, &mut tx_buf, &mut state).await;
     drop(active_tunnel);
     res
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "VNC connection info builder captures explicit handshake metadata fields"
+)]
+fn build_vnc_connection_info(
+    scheme: &str,
+    endpoint: &str,
+    version: RfbVersion,
+    security_label: &str,
+    encrypted: bool,
+    tls_version: Option<&str>,
+    tls_cipher: Option<&str>,
+    fb_width: u16,
+    fb_height: u16,
+    bpp: u8,
+    via_ssh_badge: Option<&str>,
+) -> pawsh_core::SessionConnectionInfo {
+    use pawsh_core::{
+        ConnectionDetailKind, ConnectionSecurityLevel, ConnectionSecurityWarning,
+        ConnectionTechDetail, SessionConnectionInfo,
+    };
+
+    let protocol = if scheme == crate::config::VNCS_TRANSPORT_ID {
+        "VNCS"
+    } else {
+        "VNC"
+    };
+    let (security_level, warnings) = if tls_version.is_some() {
+        SessionConnectionInfo::classify_tls_security(tls_version, tls_cipher)
+    } else if via_ssh_badge.is_some() {
+        (ConnectionSecurityLevel::Modern, Vec::new())
+    } else if encrypted {
+        (
+            ConnectionSecurityLevel::Legacy,
+            vec![ConnectionSecurityWarning::LegacyProtocol],
+        )
+    } else {
+        (
+            ConnectionSecurityLevel::Insecure,
+            vec![ConnectionSecurityWarning::PlaintextTransport],
+        )
+    };
+
+    let key_exchange = match tls_version {
+        Some(ver) => format!(
+            "{security_label} · {}",
+            SessionConnectionInfo::format_tls_version(ver)
+        ),
+        None if via_ssh_badge.is_some() => "SSH Tunnel".to_string(),
+        None => security_label.to_string(),
+    };
+    let cipher = tls_cipher.map(ToString::to_string).or_else(|| {
+        if via_ssh_badge.is_some() {
+            Some("SSH Tunnel".to_string())
+        } else if !encrypted {
+            Some("Plaintext".to_string())
+        } else {
+            None
+        }
+    });
+    let is_aead = tls_cipher.is_some_and(SessionConnectionInfo::is_aead_tls_cipher);
+    let host_key = (tls_version.is_some()
+        && (security_label.contains("X509") || security_label.contains("TLS Wrapper")))
+    .then(|| "X.509".to_string());
+
+    let mut details = vec![
+        ConnectionTechDetail::mono(
+            ConnectionDetailKind::Protocol,
+            format!("{protocol} ({version:?})"),
+        ),
+        ConnectionTechDetail::mono(ConnectionDetailKind::Endpoint, endpoint),
+        ConnectionTechDetail::mono(ConnectionDetailKind::AuthScheme, security_label),
+    ];
+    if let Some(ver) = tls_version {
+        details.push(ConnectionTechDetail::mono(
+            ConnectionDetailKind::TlsVersion,
+            SessionConnectionInfo::format_tls_version(ver),
+        ));
+    }
+    if let Some(c) = tls_cipher {
+        details.push(ConnectionTechDetail::mono(
+            ConnectionDetailKind::TlsCipher,
+            c,
+        ));
+    }
+    details.push(ConnectionTechDetail::mono(
+        ConnectionDetailKind::Resolution,
+        format!("{fb_width}×{fb_height} · {bpp}-bit"),
+    ));
+    if let Some(tunnel) = via_ssh_badge {
+        details.push(ConnectionTechDetail::mono(
+            ConnectionDetailKind::Tunnel,
+            tunnel,
+        ));
+    }
+
+    SessionConnectionInfo {
+        protocol: protocol.to_string(),
+        endpoint: endpoint.to_string(),
+        security_level,
+        key_exchange: Some(key_exchange),
+        cipher,
+        mac: None,
+        is_aead,
+        host_key,
+        warnings,
+        details,
+    }
 }
 
 async fn wait_for_vnc_close(cmd_rx: &mut mpsc::UnboundedReceiver<WorkerCmd>, closed: &AtomicBool) {

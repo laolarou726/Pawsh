@@ -9,7 +9,8 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
-    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId,
+    ConnectionDetailKind, ConnectionSecurityLevel, ConnectionState, ConnectionTechDetail,
+    DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionConnectionInfo, SessionControlEvent, SessionId,
     SessionTarget, SessionTransport, TerminalSize, TransportError, TransportStreams,
     plan_utf8_pty_locale_env,
 };
@@ -231,6 +232,10 @@ impl SessionTransport for ContainerPtyTransport {
         tracing::info!(session_id = %self.session_id, "container session started");
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
+        ));
+        let conn_info = build_container_connection_info(&self.target);
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            conn_info.into_plugin_event(self.target.transport_id.clone(), self.session_id),
         ));
 
         let child_arc = Arc::clone(&self.child);
@@ -512,6 +517,113 @@ impl TransportProvider for ContainerTransportProvider {
             target.clone(),
             command,
         )))
+    }
+}
+
+fn build_container_connection_info(target: &SessionTarget) -> SessionConnectionInfo {
+    match ContainerTargetSpec::from_session_target(target) {
+        Ok(ContainerTargetSpec::Container {
+            runtime,
+            container_id,
+            container_name,
+            mode,
+            shell,
+            ..
+        }) => {
+            let label = runtime.display_name().to_string();
+            let target_name = if container_name.trim().is_empty() {
+                container_id
+            } else {
+                container_name
+            };
+            let mode_label = match mode {
+                crate::model::ContainerSessionMode::Exec => "Exec PTY",
+                crate::model::ContainerSessionMode::Logs => "Logs",
+            };
+            let mut details = vec![
+                ConnectionTechDetail::mono(ConnectionDetailKind::Runtime, label.clone()),
+                ConnectionTechDetail::mono(ConnectionDetailKind::Target, target_name.clone()),
+                ConnectionTechDetail::text(ConnectionDetailKind::Transport, "Local Socket"),
+            ];
+            if let Some(sh) = shell.filter(|s| !s.trim().is_empty()) {
+                details.push(ConnectionTechDetail::mono(ConnectionDetailKind::Shell, sh));
+            }
+            SessionConnectionInfo {
+                protocol: label,
+                endpoint: target_name,
+                security_level: ConnectionSecurityLevel::Local,
+                key_exchange: Some("Local Socket".to_string()),
+                cipher: Some(mode_label.to_string()),
+                mac: None,
+                is_aead: false,
+                host_key: None,
+                warnings: Vec::new(),
+                details,
+            }
+        }
+        Ok(ContainerTargetSpec::Kubernetes {
+            context,
+            namespace,
+            pod,
+            container,
+            mode,
+            shell,
+            ..
+        }) => {
+            let mode_label = match mode {
+                crate::model::ContainerSessionMode::Exec => "Exec PTY",
+                crate::model::ContainerSessionMode::Logs => "Logs",
+            };
+            let target_name = match container.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(c) => format!("{pod}/{c}"),
+                None => pod,
+            };
+            let mut details = vec![
+                ConnectionTechDetail::mono(ConnectionDetailKind::Runtime, "Kubernetes"),
+                ConnectionTechDetail::mono(ConnectionDetailKind::Target, target_name.clone()),
+                ConnectionTechDetail::mono(ConnectionDetailKind::Namespace, namespace),
+                ConnectionTechDetail::text(ConnectionDetailKind::Transport, "Kubernetes API TLS"),
+            ];
+            if let Some(ctx) = context.filter(|s| !s.trim().is_empty()) {
+                details.push(ConnectionTechDetail::mono(
+                    ConnectionDetailKind::Endpoint,
+                    ctx,
+                ));
+            }
+            if let Some(sh) = shell.filter(|s| !s.trim().is_empty()) {
+                details.push(ConnectionTechDetail::mono(ConnectionDetailKind::Shell, sh));
+            }
+            SessionConnectionInfo {
+                protocol: "Kubernetes".to_string(),
+                endpoint: target_name,
+                security_level: ConnectionSecurityLevel::Modern,
+                key_exchange: Some("Kube API TLS".to_string()),
+                cipher: Some(mode_label.to_string()),
+                mac: None,
+                is_aead: false,
+                host_key: None,
+                warnings: Vec::new(),
+                details,
+            }
+        }
+        Err(_) => SessionConnectionInfo {
+            protocol: target.transport_id.clone(),
+            endpoint: target.display_label(),
+            security_level: ConnectionSecurityLevel::Local,
+            key_exchange: Some("Local".to_string()),
+            cipher: None,
+            mac: None,
+            is_aead: false,
+            host_key: None,
+            warnings: Vec::new(),
+            details: vec![
+                ConnectionTechDetail::mono(
+                    ConnectionDetailKind::Protocol,
+                    target.transport_id.clone(),
+                ),
+                ConnectionTechDetail::mono(ConnectionDetailKind::Target, target.display_label()),
+            ],
+        },
     }
 }
 

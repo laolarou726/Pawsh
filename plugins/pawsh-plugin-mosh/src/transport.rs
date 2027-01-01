@@ -12,7 +12,8 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
-    CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY,
+    CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionDetailKind, ConnectionSecurityLevel,
+    ConnectionState, ConnectionTechDetail, DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionConnectionInfo,
     SessionControlEvent, SessionId, SessionNotice, SessionReconnectUpdate, SessionTarget,
     SessionTransport, TerminalSize, TransportControl, TransportError, TransportStreams,
     plan_utf8_pty_locale_env,
@@ -202,6 +203,10 @@ impl SessionTransport for MoshTransport {
         tracing::info!(session_id = %self.session_id, "mosh session started");
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
+        ));
+        let conn_info = build_mosh_connection_info(&self.target);
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            conn_info.into_plugin_event(SCHEME_MOSH, self.session_id),
         ));
 
         let initial_metrics = self
@@ -589,6 +594,41 @@ fn terminate_and_reap(child: Option<Box<dyn Child + Send + Sync>>) {
     {
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+fn build_mosh_connection_info(target: &SessionTarget) -> SessionConnectionInfo {
+    let (endpoint, udp_range, predict) = match MoshProfile::from_session_target(target) {
+        Ok(profile) => (
+            profile.display_address(),
+            profile.udp_port_range.to_cli_arg(),
+            profile.predict.cli_value().to_string(),
+        ),
+        Err(_) => (
+            target.label.clone(),
+            "60000:61000".to_string(),
+            "adaptive".to_string(),
+        ),
+    };
+    SessionConnectionInfo {
+        protocol: "Mosh".to_string(),
+        endpoint: endpoint.clone(),
+        security_level: ConnectionSecurityLevel::Modern,
+        key_exchange: Some("SSH Bootstrap".to_string()),
+        cipher: Some("AES-128-OCB3".to_string()),
+        mac: None,
+        is_aead: true,
+        host_key: None,
+        warnings: Vec::new(),
+        details: vec![
+            ConnectionTechDetail::mono(ConnectionDetailKind::Protocol, "Mosh SSP (UDP)"),
+            ConnectionTechDetail::mono(ConnectionDetailKind::Endpoint, endpoint),
+            ConnectionTechDetail::mono(ConnectionDetailKind::KeyExchange, "SSH Bootstrap"),
+            ConnectionTechDetail::mono(ConnectionDetailKind::Cipher, "AES-128-OCB3"),
+            ConnectionTechDetail::mono(ConnectionDetailKind::Mac, "OCB3 AEAD"),
+            ConnectionTechDetail::mono(ConnectionDetailKind::UdpPort, udp_range),
+            ConnectionTechDetail::mono(ConnectionDetailKind::Prediction, predict),
+        ],
     }
 }
 

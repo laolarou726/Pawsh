@@ -190,7 +190,9 @@ impl SettingsNavGroup {
 #[must_use]
 pub fn classify_settings_tab_group(tab: &SettingsTabDescriptor) -> SettingsNavGroup {
     match tab.id.as_str() {
-        "themes" | "colors" | "acrylic" | "motion" | "minimap" => SettingsNavGroup::Appearance,
+        "themes" | "colors" | "acrylic" | "motion" | "minimap" | "status_bar" => {
+            SettingsNavGroup::Appearance
+        }
         "ai" => SettingsNavGroup::AiAgents,
         "highlighter" | "intellisense" | "command_blocks" | "telemetry" | "search" | "recorder"
         | "mux" => SettingsNavGroup::TerminalTools,

@@ -52,6 +52,10 @@ use ironrdp_tokio::{
 };
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
+    ConnectionDetailKind, ConnectionSecurityLevel, ConnectionSecurityWarning, ConnectionTechDetail,
+    SessionConnectionInfo,
+};
+use pawsh_core::{
     ConnectionState, DesktopBackBuffer, DesktopCapabilities, DesktopClipboardMode,
     DesktopCursorState, DesktopFramebuffer, DesktopInputEvent, DesktopLiveSettings,
     DesktopMouseButtons, DesktopSession, DesktopSessionStreams, DesktopSize, SecretString,
@@ -1464,6 +1468,7 @@ async fn run_single_rdp_connection(
         ctx,
         &endpoint,
         &security_label,
+        tls_version.as_deref(),
         tls_cipher.as_deref(),
         &telemetry,
         disp_ready,
@@ -1948,6 +1953,7 @@ async fn run_single_rdp_connection(
                         ctx,
                         &endpoint,
                         &security_label,
+                        tls_version.as_deref(),
                         tls_cipher.as_deref(),
                         &telemetry,
                         active_stage.display_control_ready().unwrap_or(false),
@@ -2251,6 +2257,7 @@ fn emit_diagnostics(
     ctx: &WorkerBootstrap,
     endpoint: &str,
     security_label: &str,
+    tls_version: Option<&str>,
     tls_cipher: Option<&str>,
     telemetry: &RdpTelemetryTracker,
     disp_ready: bool,
@@ -2267,7 +2274,7 @@ fn emit_diagnostics(
         endpoint: endpoint.to_string(),
         security_label: security_label.to_string(),
         tls_cipher: tls_cipher.map(ToString::to_string),
-        active_codec: snap.active_encoding,
+        active_codec: snap.active_encoding.clone(),
         disp_ready,
         cliprdr_ready,
         egfx_active,
@@ -2280,6 +2287,95 @@ fn emit_diagnostics(
         via_ssh_badge: via_ssh_badge.map(ToString::to_string),
         gateway_badge: gateway_badge.map(ToString::to_string),
     };
+    let is_standard_rc4 = security_label.contains("Standard RDP");
+    let (security_level, warnings) = if is_standard_rc4 {
+        if via_ssh_badge.is_some() {
+            (ConnectionSecurityLevel::Modern, Vec::new())
+        } else {
+            (
+                ConnectionSecurityLevel::Legacy,
+                vec![
+                    ConnectionSecurityWarning::WeakCipher,
+                    ConnectionSecurityWarning::LegacyProtocol,
+                ],
+            )
+        }
+    } else {
+        SessionConnectionInfo::classify_tls_security(tls_version, tls_cipher)
+    };
+    let auth_scheme = if security_label.contains("NLA") {
+        "NLA/CredSSP"
+    } else if is_standard_rc4 {
+        "Standard RDP (RC4)"
+    } else {
+        "TLS"
+    };
+    let mut details = vec![
+        ConnectionTechDetail::mono(ConnectionDetailKind::Protocol, "RDP"),
+        ConnectionTechDetail::mono(ConnectionDetailKind::Endpoint, endpoint),
+        ConnectionTechDetail::mono(ConnectionDetailKind::AuthScheme, auth_scheme),
+    ];
+    if let Some(ver) = tls_version {
+        details.push(ConnectionTechDetail::mono(
+            ConnectionDetailKind::TlsVersion,
+            SessionConnectionInfo::format_tls_version(ver),
+        ));
+    }
+    if let Some(cipher) = tls_cipher {
+        details.push(ConnectionTechDetail::mono(
+            ConnectionDetailKind::TlsCipher,
+            cipher,
+        ));
+    }
+    details.push(ConnectionTechDetail::mono(
+        ConnectionDetailKind::Codec,
+        snap.active_encoding,
+    ));
+    details.push(ConnectionTechDetail::mono(
+        ConnectionDetailKind::Resolution,
+        format!(
+            "{}×{} · {}-bit",
+            snap.framebuffer_width, snap.framebuffer_height, snap.color_depth_bits
+        ),
+    ));
+    if let Some(gw) = gateway_badge {
+        details.push(ConnectionTechDetail::mono(
+            ConnectionDetailKind::Gateway,
+            gw,
+        ));
+    }
+    if let Some(tunnel) = via_ssh_badge {
+        details.push(ConnectionTechDetail::mono(
+            ConnectionDetailKind::Tunnel,
+            tunnel,
+        ));
+    }
+    let key_exchange = match tls_version {
+        Some(ver) => format!(
+            "{auth_scheme} · {}",
+            SessionConnectionInfo::format_tls_version(ver)
+        ),
+        None => auth_scheme.to_string(),
+    };
+    let cipher = tls_cipher
+        .map(ToString::to_string)
+        .or_else(|| is_standard_rc4.then(|| "RC4".to_string()));
+    let is_aead = tls_cipher.is_some_and(SessionConnectionInfo::is_aead_tls_cipher);
+    let conn_info = SessionConnectionInfo {
+        protocol: "RDP".to_string(),
+        endpoint: endpoint.to_string(),
+        security_level,
+        key_exchange: Some(key_exchange),
+        cipher,
+        mac: None,
+        is_aead,
+        host_key: tls_version.map(|_| "X.509".to_string()),
+        warnings,
+        details,
+    };
+    let _ = ctx.control_tx.send(SessionControlEvent::PluginEvent(
+        conn_info.into_plugin_event(SCHEME_RDP, ctx.session_id),
+    ));
     let _ = ctx.control_tx.send(SessionControlEvent::PluginEvent(
         RdpPluginEvent::DiagnosticsUpdated(diag).into_plugin_event(ctx.session_id),
     ));

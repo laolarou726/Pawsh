@@ -2,6 +2,7 @@
 //! `SshSessionRegistry`, incoming `-R` `RemoteForwardRegistry`, and headless `SshClient::connect`.
 
 use crate::agent::{Fido2Provider, SystemFido2Provider};
+use crate::connection_info::SshConnectionInfo;
 use crate::credentials::{CredentialPolicy, CredentialStore, SystemCredentialStore};
 use crate::known_hosts::KnownHostsStore;
 use crate::prompts::SshPromptBroker;
@@ -118,6 +119,7 @@ pub struct SshHandleGeneration {
     pub(crate) handle: Arc<Handle<PawshClientHandler>>,
     pub(crate) jump_handles: Vec<Arc<Handle<PawshClientHandler>>>,
     pub(crate) x11_forwarding: Option<Arc<X11ForwardingConfig>>,
+    pub(crate) connection_info: Arc<RwLock<Option<SshConnectionInfo>>>,
 }
 
 impl SshHandleGeneration {
@@ -126,13 +128,20 @@ impl SshHandleGeneration {
         handle: Handle<PawshClientHandler>,
         jump_handles: Vec<Handle<PawshClientHandler>>,
         x11_forwarding: Option<Arc<X11ForwardingConfig>>,
+        connection_info: Arc<RwLock<Option<SshConnectionInfo>>>,
     ) -> Self {
         Self {
             epoch,
             handle: Arc::new(handle),
             jump_handles: jump_handles.into_iter().map(Arc::new).collect(),
             x11_forwarding,
+            connection_info,
         }
+    }
+
+    /// Returns the most recently negotiated SSH connection technical info for this generation.
+    pub fn connection_info(&self) -> Option<SshConnectionInfo> {
+        self.connection_info.read().clone()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -283,6 +292,15 @@ impl LiveSshSession {
     /// Returns the shared incoming `-R` forwarding registry bound to this session's `Handler`.
     pub fn remote_forwards(&self) -> &Arc<RemoteForwardRegistry> {
         &self.inner.remote_forwards
+    }
+
+    /// Returns the active negotiated SSH cryptographic metadata for this live session, if any.
+    pub fn connection_info(&self) -> Option<SshConnectionInfo> {
+        self.inner
+            .current
+            .read()
+            .as_ref()
+            .and_then(|generation| generation.connection_info())
     }
 
     /// Returns `true` if a live, open `russh::client::Handle` is currently attached.

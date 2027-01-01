@@ -55,6 +55,26 @@ impl VncStream {
                 .map(AsRef::as_ref),
         }
     }
+
+    /// Returns the negotiated TLS protocol version debug name (e.g. `"TLSv1_3"`).
+    pub fn tls_version(&self) -> Option<String> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Tls(tls) => tls.get_ref().1.protocol_version().map(|v| format!("{v:?}")),
+        }
+    }
+
+    /// Returns the negotiated TLS cipher suite debug name (e.g. `"TLS13_AES_256_GCM_SHA384"`).
+    pub fn tls_cipher_suite(&self) -> Option<String> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Tls(tls) => tls
+                .get_ref()
+                .1
+                .negotiated_cipher_suite()
+                .map(|cs| format!("{:?}", cs.suite())),
+        }
+    }
 }
 
 impl AsyncRead for VncStream {

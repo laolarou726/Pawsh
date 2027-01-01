@@ -11,9 +11,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pawsh_core::{
-    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, HexDumpFormatter, SessionControlEvent,
-    SessionId, SessionTarget, SessionTransport, TerminalSize, TransportControl, TransportError,
-    TransportPluginEvent, TransportStreams,
+    ConnectionDetailKind, ConnectionSecurityLevel, ConnectionSecurityWarning, ConnectionState,
+    ConnectionTechDetail, DEFAULT_OUTPUT_CHANNEL_CAPACITY, HexDumpFormatter, SessionConnectionInfo,
+    SessionControlEvent, SessionId, SessionTarget, SessionTransport, TerminalSize,
+    TransportControl, TransportError, TransportPluginEvent, TransportStreams,
 };
 use pawsh_plugin_api::TransportProvider;
 use std::sync::Arc;
@@ -181,10 +182,73 @@ impl TelnetTcpTransport {
 
     fn emit_status(&self, control_tx: &mpsc::UnboundedSender<SessionControlEvent>) {
         let snap = self.status_snapshot();
+        let conn_info = build_telnet_connection_info(&snap);
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            conn_info.into_plugin_event(self.profile.mode.scheme(), self.session_id),
+        ));
         let _ = control_tx.send(SessionControlEvent::PluginEvent(
             TelnetPluginEvent::StatusUpdated(snap)
                 .into_plugin_event(self.session_id, self.profile.mode),
         ));
+    }
+}
+
+fn build_telnet_connection_info(snap: &TelnetSessionStatus) -> SessionConnectionInfo {
+    let is_telnet = snap.mode == TransportMode::Telnet;
+    let protocol = if is_telnet { "Telnet" } else { "Raw TCP" };
+    let mut details = vec![
+        ConnectionTechDetail::mono(ConnectionDetailKind::Protocol, protocol),
+        ConnectionTechDetail::mono(ConnectionDetailKind::Endpoint, snap.endpoint.clone()),
+        ConnectionTechDetail::text(ConnectionDetailKind::Cipher, "None (Plaintext)"),
+    ];
+    if is_telnet {
+        let mut opts = Vec::new();
+        if snap.negotiated.naws_enabled {
+            opts.push("NAWS");
+        }
+        if snap.negotiated.local_sga || snap.negotiated.remote_sga {
+            opts.push("SGA");
+        }
+        if snap.negotiated.remote_echo {
+            opts.push("Remote Echo");
+        }
+        if snap.negotiated.local_binary || snap.negotiated.remote_binary {
+            opts.push("Binary");
+        }
+        if snap.negotiated.ttype_enabled {
+            opts.push("TTYPE");
+        }
+        if !opts.is_empty() {
+            details.push(ConnectionTechDetail::mono(
+                ConnectionDetailKind::Options,
+                opts.join(", "),
+            ));
+        }
+    }
+    details.push(ConnectionTechDetail::mono(
+        ConnectionDetailKind::LineEnding,
+        snap.line_ending.label(),
+    ));
+    details.push(ConnectionTechDetail::text(
+        ConnectionDetailKind::LocalEcho,
+        if snap.effective_local_echo {
+            "On"
+        } else {
+            "Off"
+        },
+    ));
+
+    SessionConnectionInfo {
+        protocol: protocol.to_string(),
+        endpoint: snap.endpoint.clone(),
+        security_level: ConnectionSecurityLevel::Insecure,
+        key_exchange: Some(if is_telnet { "RFC 854" } else { "TCP" }.to_string()),
+        cipher: Some("Plaintext".to_string()),
+        mac: None,
+        is_aead: false,
+        host_key: None,
+        warnings: vec![ConnectionSecurityWarning::PlaintextTransport],
+        details,
     }
 }
 

@@ -827,9 +827,12 @@ mod tests {
         let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh.clone())
             .with_credential_store(Arc::new(InMemoryCredentialStore::new()));
         let mut streams = transport.start(TerminalSize::new(100, 30)).await.unwrap();
-        let transport: Arc<dyn SessionTransport> = Arc::new(transport);
+        let transport_concrete = Arc::new(transport);
+        let transport: Arc<dyn SessionTransport> = transport_concrete.clone();
 
         let mut saw_connected = false;
+        let mut saw_connection_info = false;
+        let mut saw_core_connection_info = false;
         let mut output_buf = Vec::new();
 
         // Drive host-key challenge + password prompt through generic SessionTransport::send_control
@@ -841,7 +844,18 @@ mod tests {
                 ctrl = tokio::time::timeout(remaining, streams.control_rx.recv()) => {
                     let Some(ev) = ctrl.expect("control timeout") else { break };
                     match ev {
-                        SessionControlEvent::PluginEvent(pe) => match SshPluginEvent::from_plugin_event(&pe) {
+                        SessionControlEvent::PluginEvent(pe) => {
+                            if let Some(core_info) =
+                                pawsh_core::SessionConnectionInfo::from_plugin_event(&pe)
+                            {
+                                assert_eq!(core_info.protocol, "SSH");
+                                assert!(core_info.key_exchange.is_some());
+                                assert!(core_info.cipher.is_some());
+                                assert!(core_info.host_key.is_some());
+                                saw_core_connection_info = true;
+                                continue;
+                            }
+                            match SshPluginEvent::from_plugin_event(&pe) {
                             Some(SshPluginEvent::HostKeyChallenge(prompt)) => {
                                 assert_eq!(prompt.status, HostKeyStatus::Unknown);
                                 assert_eq!(prompt.port, port);
@@ -867,9 +881,18 @@ mod tests {
                                     )
                                     .unwrap();
                             }
+                            Some(SshPluginEvent::ConnectionInfoUpdated(info)) => {
+                                assert_ne!(info.kex_algorithm, "");
+                                assert_ne!(info.cipher_c2s, "");
+                                assert_ne!(info.host_key_algorithm, "");
+                                assert!(info.server_version.is_some());
+                                assert_eq!(info.rekey_count, 0);
+                                saw_connection_info = true;
+                            }
                             Some(_) => {}
                             None => panic!("unexpected plugin event: {pe:?}"),
-                        },
+                        }
+                        }
                         SessionControlEvent::StateChanged(ConnectionState::Connected) => {
                             saw_connected = true;
                         }
@@ -887,6 +910,21 @@ mod tests {
             }
         }
         assert!(saw_connected);
+        assert!(
+            saw_connection_info,
+            "expected ConnectionInfoUpdated event from initial SSH KEX"
+        );
+        assert!(
+            saw_core_connection_info,
+            "expected unified SessionConnectionInfo event from initial SSH KEX"
+        );
+        let live_info = transport_concrete
+            .live_session()
+            .and_then(|s| s.connection_info());
+        assert!(
+            live_info.is_some(),
+            "expected live session to expose negotiated connection info"
+        );
         assert_eq!(
             kh.verify_public_key("127.0.0.1", port, &server_pub)
                 .unwrap(),

@@ -12,7 +12,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
-    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId,
+    ConnectionDetailKind, ConnectionSecurityLevel, ConnectionState, ConnectionTechDetail,
+    DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionConnectionInfo, SessionControlEvent, SessionId,
     SessionNotice, SessionTarget, SessionTransport, SplitDirection, TerminalSize, TransportControl,
     TransportError, TransportPluginEvent, TransportStreams, plan_utf8_pty_locale_env,
 };
@@ -568,6 +569,36 @@ impl SessionTransport for TmuxCcTransport {
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
         ));
+        let is_remote = self.spec.ssh_host.is_some();
+        let conn_info = SessionConnectionInfo {
+            protocol: "tmux -CC".to_string(),
+            endpoint: self.spec.session_name.clone(),
+            security_level: if is_remote {
+                ConnectionSecurityLevel::Modern
+            } else {
+                ConnectionSecurityLevel::Local
+            },
+            key_exchange: Some(if is_remote { "SSH" } else { "Control Mode" }.to_string()),
+            cipher: None,
+            mac: None,
+            is_aead: false,
+            host_key: None,
+            warnings: Vec::new(),
+            details: vec![
+                ConnectionTechDetail::mono(ConnectionDetailKind::Protocol, "tmux -CC"),
+                ConnectionTechDetail::mono(
+                    ConnectionDetailKind::SessionName,
+                    self.spec.session_name.clone(),
+                ),
+                ConnectionTechDetail::text(
+                    ConnectionDetailKind::Transport,
+                    if is_remote { "Remote SSH" } else { "Local" },
+                ),
+            ],
+        };
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            conn_info.into_plugin_event(SCHEME_TMUX_CC, self.session_id),
+        ));
 
         let sid = self.session_id;
         let adapter = Arc::clone(&self.adapter);
@@ -891,6 +922,25 @@ impl SessionTransport for PawshMuxTransport {
         tracing::info!(session_id = %self.session_id, "mux daemon session connected");
         let _ = control_tx.send(SessionControlEvent::StateChanged(
             ConnectionState::Connected,
+        ));
+        let conn_info = SessionConnectionInfo {
+            protocol: "Pawsh Mux".to_string(),
+            endpoint: info.name.clone(),
+            security_level: ConnectionSecurityLevel::Local,
+            key_exchange: Some("Local Daemon".to_string()),
+            cipher: None,
+            mac: None,
+            is_aead: false,
+            host_key: None,
+            warnings: Vec::new(),
+            details: vec![
+                ConnectionTechDetail::mono(ConnectionDetailKind::Protocol, "Pawsh Mux"),
+                ConnectionTechDetail::mono(ConnectionDetailKind::SessionName, info.name.clone()),
+                ConnectionTechDetail::text(ConnectionDetailKind::Transport, "Local"),
+            ],
+        };
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            conn_info.into_plugin_event(SCHEME_MUX, self.session_id),
         ));
 
         if !replay.is_empty() {
