@@ -8,6 +8,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.2.0] - 2027-01-01
+
+### Highlights
+
+Introduces **unified, configurable Connection Info** in the status bar across every Pawsh protocol — SSH (including remote container exec sessions), RDP, VNC/VNCS, Mosh, Telnet/Raw TCP, Serial, Docker/Podman/Kubernetes Containers, `tmux -CC` / Pawsh Mux, and Local PTY — with security-level classification, weak-crypto warnings, a click-to-inspect details popover, and granular Preferences controls (`#42`). Alongside that, this release completes an **app-wide UI and bilingual copy polish** across Core Preferences, modals/overlays, and all 36 built-in plugins, removing redundant badges, decorative dots, informational banners, and verbose or jargon-heavy EN/zh-CN copy for a quieter, sharper interface.
+
+### Added
+
+- **Unified Connection Info Across All Protocols (`pawsh-core`, `pawsh-ssh`, `pawsh-term`, `pawsh.status_bar`, `rdp`, `vnc`, `mosh`, `telnet`, `serial`, `containers`, `mux`; closes #42)**:
+  - Added `SessionConnectionInfo` and `SESSION_EVENT_CONNECTION_INFO` (`core.connection_info`) in `pawsh-core` with security tiers (`PostQuantum`, `Modern`, `Legacy`, `Insecure`, `Local`), weak-crypto warnings, structured detail rows, compact algorithm name formatting, TLS version/cipher helpers, and plain-text clipboard summaries.
+  - Captured negotiated SSH key exchange, cipher, MAC (cleared when AEAD is negotiated), host key, compression, strict KEX, server banner, and rekey count inside `russh::client::Handler::kex_done` (never touching raw shared secrets, keeping `ProxyJump` hops isolated, and preserving metadata across `Authenticating` and rekeys), plus remote-exec protocol labels in `SshExecTransport`.
+  - Emitted transport metadata across Local PTY, RDP (NLA/TLS/Standard RDP, codec, resolution, SSH tunnel, RD Gateway), VNC/VNCS (RFB version, TLS version/cipher, auth/security scheme, SSH tunnel), Mosh (SSH bootstrap, AES-128-OCB3, UDP range, prediction mode), Telnet/Raw TCP (plaintext warning, RFC 854 options, line ending), Serial (port, baud rate, framing, flow control), Containers (Docker/Podman/Kubernetes), and Mux (`tmux -CC` / Pawsh Mux).
+  - Added the `Status Bar` Preferences tab (`status_bar`), Settings Search indexing, Command Palette toggle (`status_bar.toggle_connection_info`), compact clickable status bar pill, and Z4 details popover with **Copy Details** and **Settings** actions, localized in EN and zh-CN.
+
+### Changed
+
+- **App-Wide UI Decluttering & Bilingual Copy Polish (`pawsh-app`, all 36 built-in plugins)**:
+  - Removed routine sub-menu row badges and overview-header badge walls across Core Preferences and sub-menu plugins (retaining badges strictly for actionable alerts such as faulted plugins, available updates, regex compile errors, and security warnings).
+  - Removed decorative static `StatusDot` and `rounded_full` dots on plugin cards, rule rows, static runtime/agent lists, titlebar env pills, and drag ghosts, and collapsed doubled dot+badge indicators so dots represent live state only.
+  - Replaced purely informational/loading/normal-status banners with quiet muted inline text, simplified stacked pills/chips on dense rows (history, cloud sync team cards, command palette, completions, triggers, highlighter, SSH host import, RDP/VNC/Telnet/Serial bars & drawers), and converted single-select chip clouds to segmented controls where appropriate.
+  - Tightened EN and zh-CN copy across FTL catalogs and fallback descriptions to remove redundant subtitles, AI-sounding phrasing, and leaked internal/protocol jargon (`P1.5`, `OSC 133/7/1337`, `Schema v2`, `WCAG`, `Aho-Corasick`, `GPUI`, `debounced`/`防抖`, `TOFU`, etc.), reducing total UI code and copy by over 2,000 net lines across 241 files.
+
 ## [2.1.4] - 2026-12-31
 
 ### Highlights

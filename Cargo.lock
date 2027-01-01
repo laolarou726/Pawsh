@@ -6565,7 +6565,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-app"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -6651,7 +6651,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-components"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "criterion",
  "gpui-kit",
@@ -6663,7 +6663,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-config"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "dirs 7.0.0",
  "flate2",
@@ -6681,7 +6681,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-core"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -6709,7 +6709,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-i18n-macros"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "fluent-syntax",
  "proc-macro2",
@@ -6719,7 +6719,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-motion"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "criterion",
  "gpui-kit",
@@ -6729,7 +6729,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-ai"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -6756,7 +6756,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-api"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -6775,7 +6775,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-broadcast"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "parking_lot 0.13.0",
@@ -6790,7 +6790,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-cloud-sync"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -6822,7 +6822,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-command-blocks"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "dirs 7.0.0",
  "gpui-kit",
@@ -6839,7 +6839,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-command-palette"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "parking_lot 0.13.0",
@@ -6853,7 +6853,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-containers"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6873,7 +6873,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-env-isolation"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "parking_lot 0.13.0",
@@ -6889,7 +6889,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-highlighter"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -6909,7 +6909,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-history"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "parking_lot 0.13.0",
@@ -6928,7 +6928,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-intellisense"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "criterion",
  "dirs 7.0.0",
@@ -6957,7 +6957,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-minimap"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "parking_lot 0.13.0",
@@ -6971,7 +6971,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-mosh"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6991,7 +6991,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-motion"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "pawsh-core",
@@ -7005,7 +7005,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-mux"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -7029,7 +7029,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-notifications"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "jiff 1.1.1",
@@ -7052,7 +7052,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-quick-launch"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "dirs 7.0.0",
  "gpui-kit",
@@ -7071,7 +7071,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-rdp"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -7118,7 +7118,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-recorder"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "dirs 7.0.0",
  "gpui-kit",
@@ -7139,7 +7139,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-runbooks"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "dirs 7.0.0",
  "gpui-kit",
@@ -7157,7 +7157,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-runtime"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -7189,7 +7189,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-scp"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "parking_lot 0.13.0",
@@ -7206,7 +7206,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-sdk"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7214,7 +7214,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-search"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "parking_lot 0.13.0",
@@ -7229,7 +7229,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-serial"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -7249,7 +7249,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-sftp"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "dirs 7.0.0",
  "gpui-kit",
@@ -7268,7 +7268,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-shortcuts-hud"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "parking_lot 0.13.0",
@@ -7283,7 +7283,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-snippets"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "dirs 7.0.0",
  "gpui-kit",
@@ -7305,7 +7305,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-split-panes"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "pawsh-core",
@@ -7318,7 +7318,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-ssh"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "async-trait",
  "gpui-kit",
@@ -7340,7 +7340,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-ssh-tunnels"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "parking_lot 0.13.0",
@@ -7357,7 +7357,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-status-bar"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "pawsh-core",
@@ -7370,7 +7370,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-tabs"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "parking_lot 0.13.0",
@@ -7384,7 +7384,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-telemetry"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "criterion",
  "gpui-kit",
@@ -7401,7 +7401,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-telnet"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -7421,7 +7421,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-themes"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "pawsh-config",
@@ -7438,7 +7438,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-triggers"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -7464,7 +7464,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-vnc"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "aes",
  "arc-swap",
@@ -7503,7 +7503,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-plugin-window-effects"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "gpui-kit",
  "pawsh-config",
@@ -7517,7 +7517,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-ssh"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "aes",
  "async-trait",
@@ -7550,7 +7550,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-term"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "aho-corasick",
  "alacritty_terminal",
@@ -7582,7 +7582,7 @@ dependencies = [
 
 [[package]]
 name = "pawsh-ui"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "criterion",
  "gpui-kit",
